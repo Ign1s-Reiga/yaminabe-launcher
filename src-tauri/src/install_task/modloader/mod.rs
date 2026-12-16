@@ -6,7 +6,7 @@ use super::installer_archive;
 use crate::http_utils::{fetch_json, rejected_status};
 use crate::maven::MavenCoords;
 use crate::{temp_dir, versions_dir};
-use log::info;
+use log::{info, warn};
 use serde::Deserialize;
 use std::path::PathBuf;
 use yaminabe_launcher_shared::datamodels::ModLoader;
@@ -105,6 +105,15 @@ fn forge_maven_version(metadata: &str, mc_version: &str, build: &str) -> Option<
         .map(str::to_string)
 }
 
+async fn fetch_forge_metadata(client: &reqwest::Client) -> Result<String, Error> {
+    let metadata_url = format!("{FORGE_MAVEN}net/minecraftforge/forge/maven-metadata.xml");
+    let resp = client.get(&metadata_url).send().await?;
+    if !resp.status().is_success() {
+        return Err(rejected_status(resp.status(), &metadata_url));
+    }
+    resp.text().await.map_err(Error::InvalidResponse)
+}
+
 pub async fn ensure_forge(
     mc_version: &str,
     loader_version: &str,
@@ -113,14 +122,15 @@ pub async fn ensure_forge(
     let forge_build = loader_version
         .strip_prefix("forge-")
         .unwrap_or(loader_version);
-    let metadata_url = format!("{FORGE_MAVEN}net/minecraftforge/forge/maven-metadata.xml");
-    let resp = client.get(&metadata_url).send().await?;
-    if !resp.status().is_success() {
-        return Err(rejected_status(resp.status(), &metadata_url));
-    }
-    let metadata = resp.text().await.map_err(Error::InvalidResponse)?;
-    let forge_version = forge_maven_version(&metadata, mc_version, forge_build)
-        .ok_or_else(|| Error::Invalid(format!("Forge {forge_build} is not published for Minecraft {mc_version}")))?;
+    let forge_version = match fetch_forge_metadata(client).await {
+        Ok(metadata) => forge_maven_version(&metadata, mc_version, forge_build)
+            .ok_or_else(|| Error::Invalid(format!("Forge {forge_build} is not published for Minecraft {mc_version}")))?,
+        // Most builds carry no suffix, so the plain name still finds their installer.
+        Err(e) => {
+            warn!("cannot read Forge's version list, trying {mc_version}-{forge_build}: {e}");
+            format!("{mc_version}-{forge_build}")
+        }
+    };
 
     // Pre-1.6 (jar-mod era) is unsupported; the installer download 404s for
     // those MC versions, surfacing as a clean network error.
