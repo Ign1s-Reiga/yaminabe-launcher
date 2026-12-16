@@ -178,8 +178,8 @@ pub async fn ensure_neoforge(
 
     let version_id = read_v2_version(&installer_path)?;
 
-    // Version-dir presence only proves install started; always run
-    // pre_download_libraries to backfill anything the installer left out.
+    // The installer writes the version dir last, after its processors ran;
+    // pre_download_libraries still backfills any library it left out.
     if versions_dir().join(&version_id).exists() {
         info!("NeoForge {nf_version} already installed, skipping installer");
     } else {
