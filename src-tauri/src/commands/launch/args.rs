@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use yaminabe_launcher_shared::datamodels::{ArgRule, ArgValue, ArgumentItem, DefaultJvmItem};
 
+#[cfg_attr(test, derive(Default))]
 pub(super) struct LaunchVars<'a> {
     pub natives_directory: &'a str,
     pub classpath: &'a str,
