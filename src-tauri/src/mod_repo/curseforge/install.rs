@@ -137,18 +137,18 @@ fn remove_dropped_mods(
     new_file_names: &[String],
     downloaded: &[ModListEntry],
 ) {
-    let failed: HashSet<&str> = downloaded
+    let failed: HashSet<String> = downloaded
         .iter()
         .filter(|entry| entry.state == ModState::DownloadFailed)
-        .map(|entry| entry.file_name.as_str())
+        .map(|entry| path_key(&entry.file_name))
         .collect();
-    let kept_names: HashSet<&str> = new_file_names
+    let kept_names: HashSet<String> = new_file_names
         .iter()
-        .map(String::as_str)
+        .map(|name| path_key(name))
         .filter(|name| !failed.contains(name))
         .collect();
     for file_name in old_file_names {
-        if kept_names.contains(file_name.as_str()) {
+        if kept_names.contains(&path_key(file_name)) {
             continue;
         }
         // The name is the modlist's, which is a file on disk that could have been
@@ -933,6 +933,21 @@ mod upgrade_tests {
             assert_eq!(entries[0].state, ModState::DownloadFailed);
             std::fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// Windows and macOS reach one file by either spelling, so a mod that comes
+    /// back with other letter case is the file just written, not a dropped one.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_mod_that_only_changed_letter_case_is_kept() {
+        let dir = temp_dir("letter-case");
+        let jar = dir.join("mods").join("core.jar");
+        std::fs::write(&jar, b"new").expect("write jar");
+
+        remove_dropped_mods(&dir, &["Core.jar".to_string()], &["core.jar".to_string()], &[]);
+
+        assert!(jar.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// An unchanged mod is not fetched again, and its state is read off disk
