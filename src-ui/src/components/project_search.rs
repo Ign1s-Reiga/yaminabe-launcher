@@ -104,9 +104,9 @@ pub fn ProjectSearch(
         };
         leptos::task::spawn_local(async move {
             let result = call_search_projects(option).await;
-            // A newer search superseded this one; drop the stale response so it
-            // can't overwrite the current platform's results.
-            if request_id.get_value() != this_request {
+            // A newer search superseded this one, or the page closed; drop the
+            // stale response so it can't overwrite the current platform's results.
+            if request_id.try_get_value() != Some(this_request) {
                 return;
             }
             match result {

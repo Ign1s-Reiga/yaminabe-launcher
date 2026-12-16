@@ -131,11 +131,12 @@ fn LinkModal(
                 Ok(outcome) => {
                     linking.set(false);
                     staged.set(vec![]);
+                    // Leaving the page meanwhile disposed the callbacks.
                     if !outcome.linked.is_empty() {
-                        on_linked.run(());
+                        on_linked.try_run(());
                     }
                     if outcome.unmatched.is_empty() {
-                        on_close.run(());
+                        on_close.try_run(());
                     } else {
                         message.set(Some(format!(
                             "Linked {}. {} file(s) matched no pending mod.",
