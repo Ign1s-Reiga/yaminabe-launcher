@@ -5,7 +5,9 @@ use super::super::pack_files::{
     align_states, disabled_path, installed_entries, path_key, safe_destination, ModStates,
 };
 use super::api::{fetch_project_summaries, resolve_project_files};
-use super::manifest::{manifest_file_ids, read_manifest, resolve_loader, ModpackManifest};
+use super::manifest::{
+    manifest_file_ids, read_manifest, resolve_loader, ManifestFilesItem, ModpackManifest,
+};
 use crate::commands::instance::{
     create_instance_dir, instance_meta_file, is_bare_file_name, is_current_dir, is_launcher_dir,
     is_parent_dir, replace_modlist_entries_for_file_ids, upsert_modlist_entries,
@@ -18,7 +20,8 @@ use crate::AppState;
 use log::{info, warn};
 use tauri::State;
 use yaminabe_launcher_shared::datamodels::{
-    DownloadSource, InstanceMeta, ModListEntry, ModLoader, ModState, ProjectFileInfo, ProjectId,
+    DownloadSource, InstanceMeta, ModListEntry, ModLoader, ModState, ProjectFileInfo,
+    ProjectFileReleaseType, ProjectFileTarget, ProjectId,
 };
 use yaminabe_launcher_shared::error::Error;
 
@@ -50,6 +53,64 @@ fn installed_curseforge_files(previous: &HashMap<String, ModListEntry>) -> HashM
 /// Where a mod the manifest lists sits in the instance.
 fn relative_of(file: &ProjectFileInfo) -> String {
     format!("{}/{}", file.target.directory(), file.file_name)
+}
+
+/// The files the manifest wants that the API did not return: CurseForge drops
+/// a file its author deleted from the answer without saying so.
+fn unserved<'a>(manifest: &'a ModpackManifest, served: &[ProjectFileInfo]) -> Vec<&'a ManifestFilesItem> {
+    let served: HashSet<u32> = served
+        .iter()
+        .filter_map(|file| file.source.curseforge_ids())
+        .map(|(_, file_id)| file_id)
+        .collect();
+    manifest
+        .files
+        .iter()
+        .filter(|file| file.required && !served.contains(&file.file_id))
+        .collect()
+}
+
+/// Stand-ins for the [`unserved`] files. Each has no hash, so it downloads as
+/// failed, and the mod list shows the mod missing instead of the install
+/// finishing without it.
+async fn unserved_files(
+    manifest: &ModpackManifest,
+    served: &[ProjectFileInfo],
+    api_key: &str,
+    client: &reqwest::Client,
+) -> Vec<ProjectFileInfo> {
+    let missing = unserved(manifest, served);
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    // The project usually outlives its deleted file, and its name is what the
+    // user needs to find a replacement; without it the row shows only ids.
+    let project_ids: Vec<u32> = missing.iter().map(|file| file.project_id).collect();
+    let projects = fetch_project_summaries(&project_ids, api_key, client)
+        .await
+        .unwrap_or_else(|e| {
+            warn!("no names for the files CurseForge no longer serves: {e}");
+            HashMap::new()
+        });
+    missing
+        .into_iter()
+        .map(|file| {
+            warn!("CurseForge no longer serves file {} of project {}", file.file_id, file.project_id);
+            let project = projects.get(&file.project_id);
+            ProjectFileInfo {
+                source: DownloadSource::CurseForge { project_id: file.project_id, file_id: file.file_id },
+                target: ProjectFileTarget::Mod,
+                release_type: ProjectFileReleaseType::Unknown,
+                file_name: format!("curseforge-{}-{}.jar", file.project_id, file.file_id),
+                download_url: None,
+                display_name: String::new(),
+                project_name: project.map(|p| p.name.clone()).unwrap_or_default(),
+                icon_url: project.and_then(|p| p.icon_url.clone()),
+                sha1: String::new(),
+                size: 0,
+            }
+        })
+        .collect()
 }
 
 /// Delete the jars the new version dropped, under either name: a mod the user
@@ -363,7 +424,9 @@ async fn finish_install(
 ) -> Result<(), Error> {
     emit_progress(app_handle, id, instance_name, "Downloading mods", false, None);
     let file_ids = manifest_file_ids(&prepared.manifest);
-    let files = resolve_project_files(&file_ids, api_key, &state.http_client).await?;
+    let mut files = resolve_project_files(&file_ids, api_key, &state.http_client).await?;
+    let unserved = unserved_files(&prepared.manifest, &files, api_key, &state.http_client).await;
+    files.extend(unserved);
     let modlist_entries =
         crate::mod_repo::download_project_files(files, instance_path, &state.http_client).await?;
 
@@ -551,7 +614,9 @@ pub async fn upgrade_modpack(
     // One resolve for the whole new file set — `to_add` is a subset of it, so
     // splitting the result here saves a second round of /v1/mods/files (plus its
     // per-chunk /v1/mods fan-out) against the CurseForge rate limit.
-    let new_files = resolve_project_files(&new_ids, &api_key, http_client).await?;
+    let mut new_files = resolve_project_files(&new_ids, &api_key, http_client).await?;
+    let unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
+    new_files.extend(unserved);
     let new_files_names: Vec<String> = new_files.iter().map(|f| f.file_name.clone()).collect();
 
     // `to_add` mixes new mods and (all) resource packs — resource packs are never
@@ -675,7 +740,8 @@ async fn install_from_zip(
 #[cfg(test)]
 mod upgrade_tests {
     use super::super::super::pack_files::{disabled_path, ModStates};
-    use super::{remove_dropped_mods, settle_states};
+    use super::super::manifest::ModpackManifest;
+    use super::{remove_dropped_mods, settle_states, unserved};
     use std::collections::HashMap;
     use std::path::PathBuf;
     use yaminabe_launcher_shared::datamodels::{
@@ -711,6 +777,23 @@ mod upgrade_tests {
         rows.iter()
             .map(|(file, state)| (file.file_name.clone(), file.to_modlist_entry(*state)))
             .collect()
+    }
+
+    /// A file whose author deleted it is missing from the API's answer. It is
+    /// still owed to the instance, unlike an optional file the pack skips.
+    #[test]
+    fn a_file_curseforge_no_longer_serves_is_reported() {
+        let manifest: ModpackManifest = serde_json::from_str(
+            r#"{"minecraft": {"version": "1.20.1"}, "files": [
+                {"projectID": 10, "fileID": 100, "required": true},
+                {"projectID": 20, "fileID": 200, "required": true},
+                {"projectID": 30, "fileID": 300, "required": false}
+            ]}"#,
+        )
+        .expect("manifest");
+        let missing = unserved(&manifest, &[mod_file("a.jar", 10, 100)]);
+        let ids: Vec<(u32, u32)> = missing.iter().map(|file| (file.project_id, file.file_id)).collect();
+        assert_eq!(ids, [(20, 200)]);
     }
 
     /// A mod update arrives as a new file under a new name. The user's choice
