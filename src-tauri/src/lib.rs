@@ -301,8 +301,12 @@ pub fn run() {
                 Err(e) => warn!("failed to register native keyring store: {e}")
             }
 
-            // Initialize and load AppSettings
-            let mut settings: AppSettings = json::read_json(settings_path())?;
+            // A first start has no settings.json yet. An unreadable one costs the
+            // settings, not the launcher: the next save replaces it.
+            let mut settings: AppSettings = json::read_json_or_default(settings_path()).unwrap_or_else(|e| {
+                warn!("cannot read the settings in {}: {e}", settings_path().display());
+                AppSettings::default()
+            });
             if settings.instance_install_dir.is_empty() {
                 settings.instance_install_dir = app.path().local_data_dir()?.join(".yaminabe").join("instances")
                     .to_string_lossy()
