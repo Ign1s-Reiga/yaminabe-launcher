@@ -3,6 +3,21 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.0 — 2026-12-16
+
+- Install Forge 1.7.10 again. Two of its libraries have no checksum file on
+  Forge's server, so the install stopped and every later launch failed.
+  Instances it broke are repaired on their next launch.
+- Install CurseForge and Modrinth modpacks made for Forge 1.7.10, 1.8.9, 1.10
+  and other older Forge versions, instead of failing to find their installer.
+- List mod loader versions newest first, so the create wizard starts at the
+  newest build. For Forge 1.7.10 it picked a pre-release that could not be
+  installed.
+- Open on a PC where the launcher has never run. It closed at once when it
+  found no settings file.
+- Keep a carriage return inside a very long log line when the 1 MiB cut
+  falls a few characters after it. 1.2.15 only kept one right before the cut.
+
 ## 1.2.15 — 2026-11-27
 
 - Keep a carriage return inside a very long log line where the 1 MiB cut
