@@ -122,13 +122,16 @@ pub async fn ensure_forge(
     let forge_build = loader_version
         .strip_prefix("forge-")
         .unwrap_or(loader_version);
-    let forge_version = match fetch_forge_metadata(client).await {
-        Ok(metadata) => forge_maven_version(&metadata, mc_version, forge_build)
-            .ok_or_else(|| Error::Invalid(format!("Forge {forge_build} is not published for Minecraft {mc_version}")))?,
+    let (forge_version, list_error) = match fetch_forge_metadata(client).await {
+        Ok(metadata) => (
+            forge_maven_version(&metadata, mc_version, forge_build)
+                .ok_or_else(|| Error::Invalid(format!("Forge {forge_build} is not published for Minecraft {mc_version}")))?,
+            None,
+        ),
         // Most builds carry no suffix, so the plain name still finds their installer.
         Err(e) => {
             warn!("cannot read Forge's version list, trying {mc_version}-{forge_build}: {e}");
-            format!("{mc_version}-{forge_build}")
+            (format!("{mc_version}-{forge_build}"), Some(e))
         }
     };
 
@@ -138,7 +141,13 @@ pub async fn ensure_forge(
         FORGE_MAVEN,
         &format!("net.minecraftforge:forge:{forge_version}"),
     ).resource_suffix("installer")
-        .download(client, temp_dir()).await?;
+        .download(client, temp_dir()).await
+        .map_err(|e| match list_error {
+            Some(list_error) => Error::Invalid(format!(
+                "Forge {forge_build} for Minecraft {mc_version} was not found ({e}). Forge's version list, which gives the full name of some builds, could not be read: {list_error}"
+            )),
+            None => e,
+        })?;
     let install_type = detect_install_type(&installer_path)?;
 
     let version_id = match install_type {
