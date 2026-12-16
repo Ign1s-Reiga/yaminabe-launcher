@@ -234,14 +234,16 @@ async fn device_code_sign_in(app: &AppHandle, state: &AppState) -> Result<LoginE
     };
 
     let account = minecraft_sign_in(client, token).await?;
-    // Keyring write must succeed before login is reported as successful:
-    // otherwise the account is listed but its next launch finds no tokens.
+    // Both writes must succeed before login is reported as successful: without
+    // the tokens the next launch fails, and without the record a restart loses
+    // the account.
     if let Err(e) = write_account_secret(&account) {
         warn!("keyring write failed for {}: {e}", account.uuid);
         return Err(e);
     }
     if let Err(e) = save_record(&mut state.account_store.lock().unwrap(), &account) {
         warn!("failed to save accounts.json after login: {e}");
+        return Err(e);
     }
     Ok(LoginEnd::SignedIn(account.summary()))
 }
