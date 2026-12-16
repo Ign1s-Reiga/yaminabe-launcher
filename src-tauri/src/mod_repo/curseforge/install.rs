@@ -174,21 +174,29 @@ fn remove_dropped_mods(
 /// A row comes from the download where one ran, and is built from the file
 /// otherwise, since an unchanged mod is not fetched again. Its state is what
 /// disk says once [`align_states`] has run, which matches each mod to its old
-/// version by path, or failing that by its CurseForge project.
+/// version by path, or failing that by its CurseForge project. A mod from
+/// `overrides` gets no row, but is turned off again all the same.
 fn settle_states(
     instance_path: &Path,
     new_files: &[ProjectFileInfo],
     downloaded: Vec<ModListEntry>,
     states: &ModStates,
+    overrides: &[String],
 ) -> Vec<ModListEntry> {
     let mods: Vec<&ProjectFileInfo> = new_files
         .iter()
         .filter(|file| file.target.tracks_modlist())
         .collect();
-    let claimed: HashSet<String> = new_files.iter().map(|file| path_key(&relative_of(file))).collect();
+    let claimed: HashSet<String> = new_files
+        .iter()
+        .map(relative_of)
+        .chain(overrides.iter().cloned())
+        .map(|path| path_key(&path))
+        .collect();
     let placed: Vec<(String, Option<ProjectId>)> = mods
         .iter()
         .map(|file| (relative_of(file), file.source.project_id()))
+        .chain(overrides.iter().map(|path| (path.clone(), None)))
         .collect();
     let turned_off = align_states(
         instance_path,
@@ -583,13 +591,13 @@ pub async fn upgrade_modpack(
     let previous = installed_entries(&instance_path);
     let installed = installed_curseforge_files(&previous);
     let old_ids: Vec<u32> = installed.keys().copied().collect();
-    // Read before the overrides are extracted over the instance: they and the
-    // downloads both rewrite the files that say which mods are off.
-    let states = ModStates::read(&instance_path, &previous, &[]);
     // What the previous version's overrides installed. An instance from before
     // this record has none, and keeps the override files a new version drops.
     let record = pack_files_file(&instance_path);
     let overrides_before: Vec<String> = if record.exists() { read_json(&record)? } else { Vec::new() };
+    // Read before the overrides are extracted over the instance: they and the
+    // downloads both rewrite the files that say which mods are off.
+    let states = ModStates::read(&instance_path, &previous, &overrides_before);
 
     let prepared = prepare_modpack(
         app_handle,
@@ -677,7 +685,7 @@ pub async fn upgrade_modpack(
         &claimed,
         &new_paths,
     );
-    let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states);
+    let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states, &overrides_after);
 
     emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
     replace_modlist_entries_for_file_ids(
@@ -861,6 +869,26 @@ mod upgrade_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A mod the pack ships in its overrides has no mod-list row. Turned off by
+    /// the user, its new build is turned off too instead of loading beside it.
+    #[test]
+    fn an_override_mod_the_user_turned_off_stays_off() {
+        let dir = temp_dir("override-off");
+        let jar = dir.join("mods").join("core.jar");
+        std::fs::write(disabled_path(&jar), b"1.0").expect("write old");
+        let overrides = vec!["mods/core.jar".to_string()];
+        let states = ModStates::read(&dir, &HashMap::new(), &overrides);
+        // The new version's overrides, extracted under the plain name.
+        std::fs::write(&jar, b"1.1").expect("write new");
+
+        let entries = settle_states(&dir, &[], Vec::new(), &states, &overrides);
+
+        assert!(entries.is_empty());
+        assert!(!jar.exists(), "the mod must not come back on");
+        assert_eq!(std::fs::read(disabled_path(&jar)).expect("read twin"), b"1.1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A mod update arrives as a new file under a new name. The user's choice
     /// follows the project: the old version is deleted, and the new one is off.
     #[test]
@@ -877,7 +905,7 @@ mod upgrade_tests {
 
         let downloaded = vec![new.to_modlist_entry(ModState::Enabled)];
         remove_dropped_mods(&dir, &["a-1.0.jar".to_string()], &["a-2.0.jar".to_string()], &downloaded);
-        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states);
+        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
         assert!(!old_twin.exists(), "the old version is gone");
         assert!(!jar.exists() && disabled_path(&jar).exists(), "and the new one is off");
@@ -901,7 +929,7 @@ mod upgrade_tests {
 
         let downloaded = vec![new.to_modlist_entry(ModState::Enabled)];
         remove_dropped_mods(&dir, &["a.jar".to_string()], &["a.jar".to_string()], &downloaded);
-        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states);
+        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
         assert!(!jar.exists());
         assert_eq!(std::fs::read(disabled_path(&jar)).expect("read"), b"new");
@@ -924,7 +952,7 @@ mod upgrade_tests {
 
             let downloaded = vec![new.to_modlist_entry(ModState::DownloadFailed)];
             remove_dropped_mods(&dir, &["a.jar".to_string()], &["a.jar".to_string()], &downloaded);
-            let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states);
+            let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
             assert!(
                 !jar.exists() && !disabled_path(&jar).exists(),
@@ -949,7 +977,7 @@ mod upgrade_tests {
         let previous = listed(&[(&a, ModState::Enabled), (&b, ModState::Disabled)]);
         let states = ModStates::read(&dir, &previous, &[]);
 
-        let entries = settle_states(&dir, &[a.clone(), b.clone()], Vec::new(), &states);
+        let entries = settle_states(&dir, &[a.clone(), b.clone()], Vec::new(), &states, &[]);
 
         let state_of = |name: &str| entries.iter().find(|entry| entry.file_name == name).map(|entry| entry.state);
         assert_eq!(state_of("a.jar"), Some(ModState::Disabled));
@@ -970,7 +998,7 @@ mod upgrade_tests {
         let states = ModStates::read(&dir, &listed(&[(&old, ModState::Disabled)]), &[]);
 
         let downloaded = vec![new.to_modlist_entry(ModState::DownloadFailed)];
-        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states);
+        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
         assert_eq!(entries[0].state, ModState::DownloadFailed);
         std::fs::remove_dir_all(&dir).ok();
