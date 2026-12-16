@@ -3,6 +3,24 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.1 — 2026-12-17
+
+- Use the Memory and JVM arguments settings when the game starts. JVM
+  arguments were never passed, and for some versions Memory was replaced by
+  Mojang's default. An instance's own values win over the global ones.
+- Run a Forge 1.13+ or NeoForge install again after it stopped halfway. The
+  launcher took it as installed, and every launch of that version failed. A
+  version left half installed by an older release has to be deleted from the
+  versions folder once.
+- Stop the window from going blank when a page or dialog closes before its
+  work finishes, such as leaving Library while a new instance installs.
+- Save settings, instances and accounts in full or not at all, so a crash or
+  power loss during a save no longer empties the file.
+- Keep a settings file that cannot be read as settings.json.bak, instead of
+  overwriting it with the defaults on the next save.
+- Install Forge when its version list cannot be downloaded, for every
+  Minecraft version except the few whose Forge needs it, such as 1.7.10.
+
 ## 1.3.0 — 2026-12-16
 
 - Install Forge 1.7.10 again. Two of its libraries have no checksum file on
