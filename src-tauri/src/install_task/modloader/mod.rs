@@ -51,7 +51,7 @@ async fn ensure_fabric_like(
         client,
         &format!("{meta_url}loader/{mc_version}/{loader_version}/profile/json/"),
     ).send::<VersionInfo>().await?.id;
-    fabric_like::pre_download_libraries(&version_id, client).await?;
+    super::ensure_libraries(&version_id, client).await?;
 
     info!("Installed {loader} - {loader_version} for MC {mc_version}");
     Ok(version_id)
@@ -122,7 +122,7 @@ pub async fn ensure_forge(
             // `install_from_parsed` writes the universal jar before the
             // manifest, so a present manifest implies the jar is on disk too.
             if !version_manifest_path(&version_id).exists() {
-                forge_v1::install(&installer_path, client).await?;
+                forge_v1::install(&installer_path)?;
             } else {
                 info!("Forge {forge_build} already installed, skipping");
             }
@@ -135,10 +135,11 @@ pub async fn ensure_forge(
             } else {
                 forge_v2::install(&ModLoader::Forge, &installer_path, client).await?;
             }
-            forge_v2::pre_download_libraries(&version_id, client).await?;
             version_id
         }
     };
+    // Also backfills what an earlier, interrupted install left out.
+    super::ensure_libraries(&version_id, client).await?;
 
     info!("Installed Forge {forge_build} for MC {mc_version}");
     Ok(version_id)
@@ -164,13 +165,13 @@ pub async fn ensure_neoforge(
     let version_id = read_v2_version(&installer_path)?;
 
     // Version-dir presence only proves install started; always run
-    // pre_download_libraries to backfill anything the installer left out.
+    // ensure_libraries to backfill anything the installer left out.
     if versions_dir().join(&version_id).exists() {
         info!("NeoForge {nf_version} already installed, skipping installer");
     } else {
         forge_v2::install(&ModLoader::NeoForge, &installer_path, client).await?;
     }
-    forge_v2::pre_download_libraries(&version_id, client).await?;
+    super::ensure_libraries(&version_id, client).await?;
 
     info!("Installed NeoForge {nf_version} for MC {mc_version}");
     Ok(version_id)
