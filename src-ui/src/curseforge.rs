@@ -121,6 +121,7 @@ pub async fn call_download_mods(
 struct LinkModsArgs {
     instance_id: String,
     file_paths: Vec<String>,
+    entry_name: Option<String>,
 }
 
 /// Outcome of [`call_link_mods`]: jars linked, and supplied paths that matched
@@ -132,15 +133,18 @@ pub struct LinkOutcome {
     pub unmatched: Vec<String>,
 }
 
+/// `entry_name` is the failed entry the user picked the file for, if they did.
 pub async fn call_link_mods(
     instance_id: String,
     file_paths: Vec<String>,
+    entry_name: Option<String>,
 ) -> Result<LinkOutcome, String> {
     ipc::call(
         "link_mods",
         LinkModsArgs {
             instance_id,
             file_paths,
+            entry_name,
         },
     )
     .await
