@@ -301,10 +301,14 @@ pub fn run() {
                 Err(e) => warn!("failed to register native keyring store: {e}")
             }
 
-            // A first start has no settings.json yet. An unreadable one costs the
-            // settings, not the launcher: the next save replaces it.
+            // A first start has no settings.json yet. An unreadable one is moved
+            // to settings.json.bak, so the next save does not overwrite it.
             let mut settings: AppSettings = json::read_json_or_default(settings_path()).unwrap_or_else(|e| {
-                warn!("cannot read the settings in {}: {e}", settings_path().display());
+                let backup = settings_path().with_extension("json.bak");
+                warn!("cannot read the settings in {}, moving it to {}: {e}", settings_path().display(), backup.display());
+                if let Err(e) = std::fs::rename(settings_path(), &backup) {
+                    warn!("cannot move the unreadable settings to {}: {e}", backup.display());
+                }
                 AppSettings::default()
             });
             if settings.instance_install_dir.is_empty() {
