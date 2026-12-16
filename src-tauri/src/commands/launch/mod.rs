@@ -458,10 +458,9 @@ fn build_launch_args(
     jvm_args: &str,
     log_config: Option<String>,
 ) -> Vec<String> {
-    // shortcut: split on whitespace, so a quoted value with spaces breaks; parse quotes if users need them.
     let user_jvm = ["-Xms512M".to_string(), format!("-Xmx{ram_mb}M")]
         .into_iter()
-        .chain(jvm_args.split_whitespace().map(str::to_string));
+        .chain(split_jvm_args(jvm_args));
     let mut launch_args: Vec<String> = Vec::new();
     if let Some(args) = &manifest.arguments {
         launch_args.extend(collect_default_jvm(&args.default_user_jvm));
@@ -484,6 +483,25 @@ fn build_launch_args(
         }
     }
     launch_args
+}
+
+/// Split the user's JVM arguments on whitespace, except inside double quotes,
+/// so `"-javaagent:C:\Users\John Doe\a.jar"` stays one argument, without its
+/// quotes. Backslashes are kept as typed, since Windows paths use them.
+fn split_jvm_args(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in args.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => out.push(std::mem::take(&mut current)),
+            c => current.push(c),
+        }
+    }
+    out.push(current);
+    out.retain(|a| !a.is_empty());
+    out
 }
 
 /// Spawn the Java process, stream its stdout/stderr into the log, wait for exit,
@@ -621,6 +639,12 @@ pub async fn kill_instance(
 mod tests {
     use yaminabe_launcher_shared::datamodels::ClientManifest;
     use super::{build_launch_args, LaunchVars};
+
+    #[test]
+    fn quoted_jvm_arguments_keep_their_spaces() {
+        let args = super::split_jvm_args(r#" -Xss2M  "-javaagent:C:\Users\John Doe\a.jar" -Dp="C:\Program Files\x" "" -Dq"#);
+        assert_eq!(args, [r"-Xss2M", r"-javaagent:C:\Users\John Doe\a.jar", r"-Dp=C:\Program Files\x", "-Dq"]);
+    }
 
     #[test]
     fn the_users_memory_and_jvm_arguments_win_over_the_manifest_defaults() {
