@@ -67,8 +67,8 @@ impl MinecraftAccountRecord {
     }
 }
 
-/// Secret payload written into the OS keyring as a single JSON blob.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The two tokens an account keeps in the OS keyring, one entry each.
+#[derive(Debug, Clone)]
 pub(crate) struct MinecraftAccountSecret {
     pub mc_access_token: String,
     pub ms_refresh_token: String,

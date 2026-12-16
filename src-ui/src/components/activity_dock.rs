@@ -5,7 +5,7 @@ use leptos::{component, view, IntoView};
 use leptos_router::components::A;
 use phosphor_leptos::{Icon, IconWeight, CARET_DOWN, CARET_UP, STOP, X};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, ModLoader};
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode};
 use yaminabe_launcher_shared::ipc::InstallProgress;
 use crate::components::log_viewer::{LogBuffer, LogEntry};
 use crate::ipc;
@@ -102,7 +102,6 @@ struct RowView {
 struct LaunchArgs {
     instance_id: String,
     mc_version: String,
-    mod_loader: ModLoader,
     launch_mode: LaunchMode,
 }
 
@@ -141,7 +140,6 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
     let args = LaunchArgs {
         instance_id: inst.id.clone(),
         mc_version: inst.game_version.clone(),
-        mod_loader: inst.mod_loader.clone(),
         launch_mode: mode,
     };
     let id = inst.id.clone();

@@ -1,4 +1,3 @@
-use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use yaminabe_launcher_shared::datamodels::{GameVersion, LoaderVersion, ReleaseType};
