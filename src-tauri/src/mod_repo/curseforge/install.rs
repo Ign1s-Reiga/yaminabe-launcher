@@ -7,8 +7,8 @@ use super::super::pack_files::{
 use super::api::{fetch_project_summaries, resolve_project_files};
 use super::manifest::{manifest_file_ids, read_manifest, resolve_loader, ModpackManifest};
 use crate::commands::instance::{
-    create_instance_dir, instance_meta_file, is_bare_file_name, is_current_dir, is_launcher_dir,
-    is_parent_dir, replace_modlist_entries_for_file_ids, upsert_modlist_entries,
+    create_instance_dir, instance_meta_file, is_bare_file_name, replace_modlist_entries_for_file_ids,
+    upsert_modlist_entries,
 };
 use crate::emit_progress;
 use crate::http_utils::download_resource;
@@ -164,44 +164,12 @@ fn extract_overrides<R: std::io::Read + std::io::Seek>(
         if rel.is_empty() {
             continue;
         }
-
-        // Entry names come from an untrusted zip. Split on both separators —
-        // Windows treats `\` as one — and refuse any that could climb out:
-        // `..`, and anything holding a drive prefix like `C:`, which `join`
-        // would take as an absolute path replacing everything before it.
-        //
-        // Refused rather than filtered: dropping the `..` from
-        // `overrides/../.launcher/instance.json` writes the instance's own
-        // record instead, which is not what the pack described either.
-        let mut components: Vec<&str> = Vec::new();
-        let mut escapes = false;
-        for part in rel.split(['/', '\\']) {
-            if is_parent_dir(part) || part.contains(':') {
-                escapes = true;
-                break;
-            }
-            if !is_current_dir(part) {
-                components.push(part);
-            }
-        }
-        if escapes {
+        // Entry names come from an untrusted zip: refuse one that climbs out
+        // of the instance or writes into the launcher's own `.launcher/`.
+        let Some(dest) = safe_destination(instance_path, rel) else {
             warn!("skipping override with an unusable path: {entry_name}");
             continue;
-        }
-        if components.is_empty() {
-            continue;
-        }
-        // `.launcher/` is the launcher's own record of the instance, not part
-        // of the pack. Nothing needs `..` to reach it, and a modlist planted
-        // there is merged into the instance's own and renders whatever it
-        // likes in the Mods tab.
-        if is_launcher_dir(components[0]) {
-            warn!("skipping override writing into the launcher's own directory: {entry_name}");
-            continue;
-        }
-        let dest = components
-            .iter()
-            .fold(instance_path.to_path_buf(), |p, c| p.join(c));
+        };
 
         if entry_name.ends_with('/') {
             std::fs::create_dir_all(&dest)?;
