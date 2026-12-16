@@ -56,6 +56,34 @@ fn relative_of(file: &ProjectFileInfo) -> String {
     format!("{}/{}", file.target.directory(), file.file_name)
 }
 
+/// The mods already installed whose file the API no longer returns. Their jars
+/// are still on disk and still wanted, so each keeps what the mod list says.
+fn installed_unserved(
+    previous: &HashMap<String, ModListEntry>,
+    wanted: &HashSet<u32>,
+    served: &[ProjectFileInfo],
+) -> Vec<ProjectFileInfo> {
+    let file_id = |source: &DownloadSource| source.curseforge_ids().map(|(_, file_id)| file_id);
+    let served: HashSet<u32> = served.iter().filter_map(|file| file_id(&file.source)).collect();
+    previous
+        .values()
+        .filter(|entry| entry.state != ModState::DownloadFailed)
+        .filter(|entry| file_id(&entry.source).is_some_and(|id| wanted.contains(&id) && !served.contains(&id)))
+        .map(|entry| ProjectFileInfo {
+            source: entry.source.clone(),
+            target: entry.target,
+            release_type: ProjectFileReleaseType::Unknown,
+            file_name: entry.file_name.clone(),
+            download_url: None,
+            display_name: String::new(),
+            project_name: entry.project_name.clone(),
+            icon_url: entry.icon_url.clone(),
+            sha1: entry.sha1.clone(),
+            size: entry.size,
+        })
+        .collect()
+}
+
 /// The files the manifest wants that the API did not return: CurseForge drops
 /// a file its author deleted from the answer without saying so.
 fn unserved<'a>(manifest: &'a ModpackManifest, served: &[ProjectFileInfo]) -> Vec<&'a ManifestFilesItem> {
@@ -634,6 +662,7 @@ pub async fn upgrade_modpack(
     // splitting the result here saves a second round of /v1/mods/files (plus its
     // per-chunk /v1/mods fan-out) against the CurseForge rate limit.
     let mut new_files = resolve_project_files(&new_ids, &api_key, http_client).await?;
+    new_files.extend(installed_unserved(&previous, &new_set, &new_files));
     let unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
     new_files.extend(unserved);
     let new_files_names: Vec<String> = new_files.iter().map(|f| f.file_name.clone()).collect();
@@ -907,6 +936,21 @@ mod upgrade_tests {
         assert_eq!(std::fs::read(disabled_path(&jar)).expect("read"), b"new");
         assert_eq!(entries[0].state, ModState::Disabled);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The author deleted the file of a mod that is already installed. Its row
+    /// keeps the real jar's name, and a failed or served mod is not repeated.
+    #[test]
+    fn an_installed_mod_curseforge_stopped_serving_keeps_its_row() {
+        let (kept, failed, served) = (mod_file("foo-1.0.jar", 20, 200), mod_file("b.jar", 30, 300), mod_file("a.jar", 10, 100));
+        let previous = listed(&[
+            (&kept, ModState::Disabled),
+            (&failed, ModState::DownloadFailed),
+            (&served, ModState::Enabled),
+        ]);
+        let found = super::installed_unserved(&previous, &HashSet::from([100, 200, 300]), &[served]);
+        let names: Vec<&str> = found.iter().map(|file| file.file_name.as_str()).collect();
+        assert_eq!(names, ["foo-1.0.jar"]);
     }
 
     /// A new file under its old name whose download failed: what sits at that
