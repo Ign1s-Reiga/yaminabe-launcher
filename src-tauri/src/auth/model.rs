@@ -88,9 +88,7 @@ pub struct AccountStore {
 
 impl AccountStore {
     pub(crate) fn save(&self) -> Result<(), Error> {
-        let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(accounts_path(), json)?;
-        Ok(())
+        crate::json::write_json(accounts_path(), self)
     }
 
     pub(crate) fn upsert(&mut self, record: MinecraftAccountRecord) {

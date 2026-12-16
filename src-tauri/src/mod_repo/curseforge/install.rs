@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::super::pack_files::{
-    align_states, disabled_path, installed_entries, path_key, safe_destination, ModStates,
+    align_states, disabled_path, installed_entries, override_paths, pack_files_file, path_key,
+    remove_dropped, safe_destination, ModStates,
 };
 use super::api::{fetch_project_summaries, resolve_project_files};
 use super::manifest::{
@@ -111,6 +112,15 @@ async fn unserved_files(
             }
         })
         .collect()
+}
+
+/// The names a version's overrides put straight into `mods/`, spelled as the
+/// mod list spells a mod.
+fn override_mod_names(shipped_overrides: &[String]) -> impl Iterator<Item = &str> {
+    shipped_overrides
+        .iter()
+        .filter_map(|path| path.strip_prefix("mods/"))
+        .filter(|name| !name.contains('/'))
 }
 
 /// Delete the jars the new version dropped, under either name: a mod the user
@@ -282,6 +292,8 @@ fn extract_overrides<R: std::io::Read + std::io::Seek>(
 /// the install and upgrade paths can finish with their own mod handling.
 struct PreparedModpack {
     manifest: ModpackManifest,
+    /// What the overrides wrote into the directories a pack owns.
+    shipped_overrides: Vec<String>,
     mc_version: String,
     mod_loader: ModLoader,
     loader_version: Option<String>,
@@ -391,10 +403,12 @@ async fn prepare_from_cached_zip(
         None,
     );
     let overrides_prefix = format!("{}/", manifest.overrides.trim_end_matches('/'));
+    let shipped_overrides = override_paths(&mut archive, &[&overrides_prefix], instance_path)?;
     extract_overrides(&mut archive, &overrides_prefix, instance_path)?;
 
     Ok(PreparedModpack {
         manifest,
+        shipped_overrides,
         mc_version,
         mod_loader,
         loader_version,
@@ -432,6 +446,7 @@ async fn finish_install(
 
     emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
     upsert_modlist_entries(instance_path, modlist_entries)?;
+    write_json(pack_files_file(instance_path), &prepared.shipped_overrides)?;
 
     let meta = InstanceMeta {
         id: id.to_string(),
@@ -571,6 +586,10 @@ pub async fn upgrade_modpack(
     // Read before the overrides are extracted over the instance: they and the
     // downloads both rewrite the files that say which mods are off.
     let states = ModStates::read(&instance_path, &previous, &[]);
+    // What the previous version's overrides installed. An instance from before
+    // this record has none, and keeps the override files a new version drops.
+    let record = pack_files_file(&instance_path);
+    let overrides_before: Vec<String> = if record.exists() { read_json(&record)? } else { Vec::new() };
 
     let prepared = prepare_modpack(
         app_handle,
@@ -636,7 +655,28 @@ pub async fn upgrade_modpack(
 
     // Everything the new pack ships is now on disk, so the old versions can go,
     // and only then does each new one take the state its old one was left in.
-    remove_dropped_mods(&instance_path, &old_file_names, &new_files_names, &downloaded);
+    // A mod the new version ships as an override instead was just extracted
+    // under its old name, so it is not one the pack dropped.
+    let kept_names: Vec<String> = new_files_names
+        .iter()
+        .map(String::as_str)
+        .chain(override_mod_names(&prepared.shipped_overrides))
+        .map(str::to_string)
+        .collect();
+    remove_dropped_mods(&instance_path, &old_file_names, &kept_names, &downloaded);
+    let new_paths: Vec<String> = new_files.iter().map(relative_of).collect();
+    let claimed: HashSet<String> = new_paths
+        .iter()
+        .chain(&prepared.shipped_overrides)
+        .map(|path| path_key(path))
+        .collect();
+    let overrides_after = remove_dropped(
+        &instance_path,
+        &overrides_before,
+        prepared.shipped_overrides,
+        &claimed,
+        &new_paths,
+    );
     let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states);
 
     emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
@@ -646,6 +686,7 @@ pub async fn upgrade_modpack(
         &old_file_names,
         new_modlist_entries,
     )?;
+    write_json(pack_files_file(&instance_path), &overrides_after)?;
 
     let mut meta: InstanceMeta = read_json(instance_meta_file(&instance_path))?;
     meta.game_version = prepared.mc_version.clone();
@@ -739,10 +780,10 @@ async fn install_from_zip(
 
 #[cfg(test)]
 mod upgrade_tests {
-    use super::super::super::pack_files::{disabled_path, ModStates};
+    use super::super::super::pack_files::{disabled_path, path_key, remove_dropped, ModStates};
     use super::super::manifest::ModpackManifest;
-    use super::{remove_dropped_mods, settle_states, unserved};
-    use std::collections::HashMap;
+    use super::{override_mod_names, remove_dropped_mods, settle_states, unserved};
+    use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use yaminabe_launcher_shared::datamodels::{
         DownloadSource, ModListEntry, ModState, ProjectFileInfo, ProjectFileReleaseType,
@@ -794,6 +835,30 @@ mod upgrade_tests {
         let missing = unserved(&manifest, &[mod_file("a.jar", 10, 100)]);
         let ids: Vec<(u32, u32)> = missing.iter().map(|file| (file.project_id, file.file_id)).collect();
         assert_eq!(ids, [(20, 200)]);
+    }
+
+    /// A pack can move a mod between its manifest and its overrides, or ship a
+    /// new build of an override jar under a new name. Neither leaves two copies
+    /// of one mod, and neither deletes the copy the new version ships.
+    #[test]
+    fn overrides_replace_what_the_previous_version_shipped() {
+        let dir = temp_dir("overrides");
+        for name in ["moved.jar", "core-1.0.jar", "core-1.1.jar"] {
+            std::fs::write(dir.join("mods").join(name), b"jar").expect("write jar");
+        }
+        let shipped = vec!["mods/moved.jar".to_string(), "mods/core-1.1.jar".to_string(), "mods/sub/x.jar".to_string()];
+        let kept_names: Vec<String> = override_mod_names(&shipped).map(str::to_string).collect();
+        assert_eq!(kept_names, ["moved.jar", "core-1.1.jar"]);
+
+        remove_dropped_mods(&dir, &["moved.jar".to_string()], &kept_names, &[]);
+        let claimed: HashSet<String> = shipped.iter().map(|path| path_key(path)).collect();
+        let record = remove_dropped(&dir, &["mods/core-1.0.jar".to_string()], shipped.clone(), &claimed, &[]);
+
+        assert!(dir.join("mods").join("moved.jar").exists(), "the mod moved into the overrides stays");
+        assert!(!dir.join("mods").join("core-1.0.jar").exists(), "the replaced override build is gone");
+        assert!(dir.join("mods").join("core-1.1.jar").exists());
+        assert_eq!(record, shipped);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A mod update arrives as a new file under a new name. The user's choice

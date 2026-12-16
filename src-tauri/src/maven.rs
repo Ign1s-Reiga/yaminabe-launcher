@@ -13,11 +13,19 @@ pub struct MavenCoords<'a> {
     repo_url: &'a str,
     coords: &'a str,
     resource_suffix: Option<&'a str>,
+    sha1: Option<&'a str>,
 }
 
 impl<'a> MavenCoords<'a> {
     pub fn new(repo_url: &'a str, coords: &'a str) -> Self {
-        Self { repo_url, coords, resource_suffix: None }
+        Self { repo_url, coords, resource_suffix: None, sha1: None }
+    }
+
+    /// Checksum the version manifest pins for the file, used instead of the
+    /// repo's `.sha1`. Forge 1.7.10 pins two Scala jars that have no `.sha1`.
+    pub fn sha1(mut self, sha1: Option<&'a str>) -> Self {
+        self.sha1 = sha1;
+        self
     }
 
     /// Classifier appended to the file name (e.g. `installer`).
@@ -49,8 +57,8 @@ impl<'a> MavenCoords<'a> {
     }
 
     /// Download the artifact into `dest_path` (mirroring the repo's directory
-    /// layout) and verify it against the sibling `.sha1`. Returns the path
-    /// written.
+    /// layout) and verify it against the pinned checksum, or else the sibling
+    /// `.sha1`. Returns the path written.
     pub async fn download(self, client: &Client, dest_path: &Path) -> Result<PathBuf, Error> {
         let relative_path = self.coords_to_relpath()?;
         let url = format!("{}/{}", self.repo_url, relative_path);
@@ -63,11 +71,16 @@ impl<'a> MavenCoords<'a> {
         // answering 200 with an empty body would put unverified bytes on the
         // classpath. Demand a real one.
         let sha1_url = format!("{url}.sha1");
-        let resp = client.get(&sha1_url).send().await?;
-        if !resp.status().is_success() {
-            return Err(rejected_status(resp.status(), &sha1_url));
-        }
-        let sha1 = resp.text().await.map_err(Error::InvalidResponse)?;
+        let sha1 = match self.sha1 {
+            Some(sha1) => sha1.to_string(),
+            None => {
+                let resp = client.get(&sha1_url).send().await?;
+                if !resp.status().is_success() {
+                    return Err(rejected_status(resp.status(), &sha1_url));
+                }
+                resp.text().await.map_err(Error::InvalidResponse)?
+            }
+        };
         let sha1 = sha1.trim();
         if sha1.is_empty() {
             return Err(Error::Invalid(format!("no checksum published for {}", self.coords)));

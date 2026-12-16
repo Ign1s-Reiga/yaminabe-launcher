@@ -3,6 +3,39 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.1 — 2026-12-17
+
+- Use the Memory and JVM arguments settings when the game starts. JVM
+  arguments were never passed, and for some versions Memory was replaced by
+  Mojang's default. An instance's own values win over the global ones.
+- Run a Forge 1.13+ or NeoForge install again after it stopped halfway. The
+  launcher took it as installed, and every launch of that version failed. A
+  version left half installed by an older release has to be deleted from the
+  versions folder once.
+- Stop the window from going blank when a page or dialog closes before its
+  work finishes, such as leaving Library while a new instance installs.
+- Save settings, instances and accounts in full or not at all, so a crash or
+  power loss during a save no longer empties the file.
+- Keep a settings file that cannot be read as settings.json.bak, instead of
+  overwriting it with the defaults on the next save.
+- Install Forge when its version list cannot be downloaded, for every
+  Minecraft version except the few whose Forge needs it, such as 1.7.10.
+
+## 1.3.0 — 2026-12-16
+
+- Install Forge 1.7.10 again. Two of its libraries have no checksum file on
+  Forge's server, so the install stopped and every later launch failed.
+  Instances it broke are repaired on their next launch.
+- Install CurseForge and Modrinth modpacks made for Forge 1.7.10, 1.8.9, 1.10
+  and other older Forge versions, instead of failing to find their installer.
+- List mod loader versions newest first, so the create wizard starts at the
+  newest build. For Forge 1.7.10 it picked a pre-release that could not be
+  installed.
+- Open on a PC where the launcher has never run. It closed at once when it
+  found no settings file.
+- Keep a carriage return inside a very long log line when the 1 MiB cut
+  falls a few characters after it. 1.2.15 only kept one right before the cut.
+
 ## 1.2.15 — 2026-11-27
 
 - Keep a carriage return inside a very long log line where the 1 MiB cut

@@ -6,6 +6,7 @@ use crate::http_utils::sha1_hex;
 use crate::json::read_json_or_default;
 use log::warn;
 use yaminabe_launcher_shared::datamodels::{ModListEntry, ProjectFileTarget, ProjectId};
+use yaminabe_launcher_shared::error::Error;
 
 /// Resolve a path from the index against `instance_path`, refusing one that
 /// would land outside it. The index is attacker-controlled in the same way a
@@ -262,6 +263,142 @@ pub fn align_states<'a>(
         turned_off.insert(path_key(relative));
     }
     turned_off
+}
+
+/// The instance-relative paths an override tree would write **into a directory
+/// the pack owns**, read without writing any of them.
+///
+/// An upgrade needs these before it deletes anything: a file the new version
+/// ships as an override is not a file it dropped, and one the old version
+/// shipped that way can only be removed if it was recorded.
+///
+/// Only `mods/`, `resourcepacks/`, `shaderpacks/` and `datapacks/` are recorded.
+/// A pack may ship a world or a config as an override, but the moment the user
+/// plays or edits it, it is theirs — recording it would let a later version
+/// that stops shipping it delete a month of someone's saves.
+pub fn override_paths<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    prefixes: &[&str],
+    instance_path: &Path,
+) -> Result<Vec<String>, Error> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut paths: Vec<String> = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| Error::Invalid(format!("reading zip entry at index {i}: {e}")))?;
+        let name = entry.name().to_string();
+        if name.ends_with('/') {
+            continue;
+        }
+        // One walk for every tree: a file shipped in each is still one file.
+        let relative = prefixes
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix))
+            .filter(|relative| !relative.is_empty());
+        let Some(relative) = relative else { continue };
+        if target_for(relative).is_none() {
+            continue;
+        }
+        let Some(dest) = safe_destination(instance_path, relative) else {
+            continue;
+        };
+        if let Some(path) = relative_path(instance_path, &dest) {
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// The names a pack owns at `dest`: the file itself, and the twin it is
+/// toggled with where it has one.
+pub fn owned_names(
+    dest: &Path,
+    relative: &str,
+    target: Option<ProjectFileTarget>,
+    claimed: &HashSet<String>,
+) -> Vec<PathBuf> {
+    std::iter::once(dest.to_path_buf())
+        .chain(toggle_twin(dest, relative, target, claimed))
+        .collect()
+}
+
+/// Where the paths a pack installed are recorded. A CurseForge pack records
+/// only its overrides here; its mod list accounts for the rest.
+pub fn pack_files_file(instance_path: &Path) -> PathBuf {
+    instance_path.join(".launcher").join("pack_files.json")
+}
+
+/// A file's location as the pack list records it: instance-relative, with
+/// forward slashes, so a record written on one platform reads on another.
+pub fn relative_path(instance_path: &Path, dest: &Path) -> Option<String> {
+    let relative = dest.strip_prefix(instance_path).ok()?;
+    let joined = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    (!joined.is_empty()).then_some(joined)
+}
+
+/// Delete a file a newer version of the pack no longer ships, under whichever
+/// of its [`owned_names`] it has — a disabled mod sits under its twin, unless
+/// `claimed` says the pack put a file of its own at that name.
+///
+/// The path came from our own record, but it is resolved through the same guard
+/// as one from an index: a record that has been edited by hand cannot direct a
+/// delete outside the instance.
+///
+/// Returns whether the path stays in the record: true when the file may still
+/// be there for a later upgrade to retry, false for one outside the instance.
+pub fn remove_pack_file(instance_path: &Path, relative: &str, claimed: &HashSet<String>) -> bool {
+    let Some(dest) = safe_destination(instance_path, relative) else {
+        warn!("refusing to remove '{relative}': not inside the instance");
+        return false;
+    };
+
+    let mut retry = false;
+    for path in owned_names(&dest, relative, target_for(relative), claimed) {
+        if path.exists() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                warn!("failed to remove dropped file {}: {e}", path.display());
+                retry = true;
+            }
+        }
+    }
+    retry
+}
+
+/// Delete what the version being replaced installed and this one does not, and
+/// return the record to write: `installed_paths`, plus any dropped path whose
+/// file could not be removed — locked by another process, say — so that a later
+/// upgrade tries again rather than leaving it to load against the new pack.
+///
+/// A path in `kept` is left alone even where the old version shipped a file of
+/// its own: an unchanged mod the user turned off is being kept under it, and
+/// that mod's own path answers for it in the record from here on.
+pub fn remove_dropped(
+    instance_path: &Path,
+    installed_before: &[String],
+    installed_paths: Vec<String>,
+    claimed: &HashSet<String>,
+    kept: &[String],
+) -> Vec<String> {
+    let shipped: HashSet<String> = installed_paths.iter().map(|path| path_key(path)).collect();
+    let held: HashSet<String> = kept.iter().map(|path| path_key(path)).collect();
+    let mut kept_paths = installed_paths;
+    for path in installed_before {
+        let key = path_key(path);
+        if shipped.contains(&key) || held.contains(&key) {
+            continue;
+        }
+        if remove_pack_file(instance_path, path, claimed) {
+            kept_paths.push(path.clone());
+        }
+    }
+    kept_paths
 }
 
 #[cfg(test)]

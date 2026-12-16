@@ -345,7 +345,8 @@ fn AddModModal(
                     installed.update(|s| {
                         s.insert(project_id.clone());
                     });
-                    on_installed.run(());
+                    // Leaving the page meanwhile disposed the callback.
+                    on_installed.try_run(());
                 }
                 Err(e) => log::error!("add mod failed: {e}"),
             }

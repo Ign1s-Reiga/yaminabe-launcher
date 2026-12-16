@@ -120,7 +120,8 @@ pub fn StepImport(
         reading.set(true);
         leptos::task::spawn_local(async move {
             let outcome = call_read_modpack_file(path.clone()).await;
-            if reads.get_value() != generation {
+            // Also covers the wizard having closed meanwhile.
+            if reads.try_get_value() != Some(generation) {
                 return;
             }
             reading.set(false);
