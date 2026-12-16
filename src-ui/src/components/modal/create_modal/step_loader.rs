@@ -96,10 +96,14 @@ pub fn StepLoader(
             </Button>
             <Button
                 variant=ButtonVariant::Primary
+                // While its list loads, the version held may be one picked for
+                // another MC version or loader; the list replaces it on arrival.
                 disabled=Signal::derive(move || {
+                    let kind = selected_modloader.get();
                     is_noprofile_forge.get()
-                        || (selected_modloader.get() != "vanilla"
-                            && selected_modloader_version.get().trim().is_empty())
+                        || (kind != "vanilla"
+                            && (loader_pending.with(|pending| pending.contains(&kind))
+                                || selected_modloader_version.get().trim().is_empty()))
                 })
                 on_click=Callback::new(move |_| on_create.run(()))
             >
