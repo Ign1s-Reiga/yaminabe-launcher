@@ -167,6 +167,17 @@ fn remove_dropped_mods(
     }
 }
 
+/// Where the new version's files sit, without the ones that failed to download:
+/// what is under such a name is still the old version's, and must not stay.
+fn arrived_paths(new_files: &[ProjectFileInfo], downloaded: &[ModListEntry]) -> Vec<String> {
+    let failed: HashSet<String> = downloaded
+        .iter()
+        .filter(|entry| entry.state == ModState::DownloadFailed)
+        .map(|entry| format!("{}/{}", entry.target.directory(), entry.file_name))
+        .collect();
+    new_files.iter().map(relative_of).filter(|path| !failed.contains(path)).collect()
+}
+
 /// The new version's mod-list rows, each in the state the user left its old
 /// version in. Run last, once the old versions are gone, so nothing after it
 /// removes what it renames.
@@ -675,7 +686,7 @@ pub async fn upgrade_modpack(
         &overrides_before,
         prepared.shipped_overrides,
         &claimed,
-        &new_paths,
+        &arrived_paths(&new_files, &downloaded),
     );
     let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states);
 
@@ -883,6 +894,27 @@ mod upgrade_tests {
         assert!(!jar.exists() && disabled_path(&jar).exists(), "and the new one is off");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].state, ModState::Disabled);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// v1 shipped `core.jar` as an override and v2 lists another build under the
+    /// same name. Where that build fails to download, the old one goes as well.
+    #[test]
+    fn an_override_whose_replacement_failed_is_removed() {
+        let dir = temp_dir("override-failed");
+        let (core, other) = (mod_file("core.jar", 10, 100), mod_file("other.jar", 20, 200));
+        for name in ["core.jar", "other.jar"] {
+            std::fs::write(dir.join("mods").join(name), b"jar").expect("write jar");
+        }
+        let downloaded = [core.to_modlist_entry(ModState::DownloadFailed), other.to_modlist_entry(ModState::Enabled)];
+        let before = ["mods/core.jar".to_string(), "mods/other.jar".to_string()];
+        let claimed: HashSet<String> = before.iter().map(|path| path_key(path)).collect();
+
+        let arrived = super::arrived_paths(&[core, other], &downloaded);
+        remove_dropped(&dir, &before, Vec::new(), &claimed, &arrived);
+
+        assert!(!dir.join("mods").join("core.jar").exists(), "the old build must not load");
+        assert!(dir.join("mods").join("other.jar").exists(), "the file that arrived stays");
         std::fs::remove_dir_all(&dir).ok();
     }
 
