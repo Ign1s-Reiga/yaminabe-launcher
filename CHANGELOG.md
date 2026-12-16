@@ -3,6 +3,18 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.2 — 2026-12-17
+
+- Stop a download that stalls. After 60 seconds without data it fails with an
+  error, instead of keeping the instance busy until the launcher restarts.
+- Finish a Java download that was cut short. The launcher used the incomplete
+  runtime, so the game crashed on every start until its folder was deleted.
+- Remove the old copy of a mod that a CurseForge modpack ships in its
+  overrides when an upgrade replaces it, and keep one that moved into them.
+  An instance installed by an older release is tracked from its next upgrade.
+- List a mod as failed when CurseForge no longer serves its file. Installs and
+  upgrades finished without it and said nothing.
+
 ## 1.3.1 — 2026-12-17
 
 - Use the Memory and JVM arguments settings when the game starts. JVM
