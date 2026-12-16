@@ -316,9 +316,16 @@ pub fn run() {
             // out of accounts.json into the OS keyring on the way through.
             let account_store: AccountStore = load_account_store();
 
+            // Without these a stalled connection hangs an install or launch for
+            // good. The read timeout limits each wait for data, not a download.
+            let http_client = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .read_timeout(std::time::Duration::from_secs(60))
+                .build()?;
+
             app.manage(AppState {
                 settings: RwLock::new(settings),
-                http_client: reqwest::Client::new(),
+                http_client,
                 mc_versions: OnceLock::new(),
                 java_installs: Mutex::new(java_installs),
                 instance_activity: Arc::new(Mutex::new(HashMap::new())),
