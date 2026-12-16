@@ -157,7 +157,11 @@ fn remove_dropped_mods(
             warn!("refusing to remove '{file_name}': not inside the instance");
             continue;
         };
-        for path in [disabled_path(&dest), dest] {
+        // The new version may ship `<name>.disabled` itself, as an optional mod.
+        let twin_key = path_key(&format!("{file_name}.disabled"));
+        let twin_shipped = new_file_names.iter().any(|name| path_key(name) == twin_key);
+        let twin = (!twin_shipped).then(|| disabled_path(&dest));
+        for path in twin.into_iter().chain([dest]) {
             if path.exists() {
                 if let Err(e) = std::fs::remove_file(&path) {
                     warn!("failed to remove old mod {}: {e}", path.display());
@@ -776,6 +780,31 @@ async fn install_from_zip(
         state,
     )
     .await
+}
+
+#[cfg(test)]
+mod shipped_twin_tests {
+    use super::remove_dropped_mods;
+
+    /// A pack can stop listing `Core.jar` and ship `Core.jar.disabled` instead, as a
+    /// mod to turn on by choice. That file is the new version's, not a leftover.
+    #[test]
+    fn a_disabled_copy_the_new_version_ships_is_kept() {
+        let dir = std::env::temp_dir().join("yaminabe-cf-shipped-twin");
+        let mods = dir.join("mods");
+        std::fs::create_dir_all(&mods).expect("create mods dir");
+        for name in ["Core.jar", "Core.jar.disabled", "b.jar.disabled"] {
+            std::fs::write(mods.join(name), b"jar").expect("write jar");
+        }
+        let dropped = ["Core.jar".to_string(), "b.jar".to_string()];
+
+        remove_dropped_mods(&dir, &dropped, &["Core.jar.disabled".to_string()], &[]);
+
+        assert!(!mods.join("Core.jar").exists());
+        assert!(mods.join("Core.jar.disabled").exists(), "the new version ships this one");
+        assert!(!mods.join("b.jar.disabled").exists(), "a dropped mod's own twin still goes");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
