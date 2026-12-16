@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use reqwest::Client;
 use yaminabe_launcher_shared::error::Error;
-use crate::http_utils::{fetch_and_verify, rejected_status};
+use crate::http_utils::{fetch_and_verify, rejected_status, sha1_hex};
 
 /// Builder for a single Maven artifact download. Start with [`MavenCoords::new`]
 /// (repository base URL + `group:artifact:version` coordinate), optionally chain
@@ -13,18 +13,19 @@ pub struct MavenCoords<'a> {
     repo_url: &'a str,
     coords: &'a str,
     resource_suffix: Option<&'a str>,
-    sha1: Option<&'a str>,
+    checksums: &'a [String],
 }
 
 impl<'a> MavenCoords<'a> {
     pub fn new(repo_url: &'a str, coords: &'a str) -> Self {
-        Self { repo_url, coords, resource_suffix: None, sha1: None }
+        Self { repo_url, coords, resource_suffix: None, checksums: &[] }
     }
 
-    /// Checksum the version manifest pins for the file, used instead of the
-    /// repo's `.sha1`. Forge 1.7.10 pins two Scala jars that have no `.sha1`.
-    pub fn sha1(mut self, sha1: Option<&'a str>) -> Self {
-        self.sha1 = sha1;
+    /// Checksums the version manifest pins for the file, used instead of the
+    /// repo's `.sha1`; the file must match one. Forge 1.7.10 pins two Scala
+    /// jars that have no `.sha1`.
+    pub fn checksums(mut self, checksums: &'a [String]) -> Self {
+        self.checksums = checksums;
         self
     }
 
@@ -57,7 +58,7 @@ impl<'a> MavenCoords<'a> {
     }
 
     /// Download the artifact into `dest_path` (mirroring the repo's directory
-    /// layout) and verify it against the pinned checksum, or else the sibling
+    /// layout) and verify it against the pinned checksums, or else the sibling
     /// `.sha1`. Returns the path written.
     pub async fn download(self, client: &Client, dest_path: &Path) -> Result<PathBuf, Error> {
         let relative_path = self.coords_to_relpath()?;
@@ -67,25 +68,35 @@ impl<'a> MavenCoords<'a> {
             .split('/')
             .fold(dest_path.to_path_buf(), |path, segment| path.join(segment));
 
-        // An empty digest means "skip verification" downstream, so a mirror
-        // answering 200 with an empty body would put unverified bytes on the
-        // classpath. Demand a real one.
-        let sha1_url = format!("{url}.sha1");
-        let sha1 = match self.sha1 {
-            Some(sha1) => sha1.to_string(),
-            None => {
-                let resp = client.get(&sha1_url).send().await?;
-                if !resp.status().is_success() {
-                    return Err(rejected_status(resp.status(), &sha1_url));
-                }
-                resp.text().await.map_err(Error::InvalidResponse)?
+        let bytes = if self.checksums.is_empty() {
+            // An empty digest means "skip verification" downstream, so a mirror
+            // answering 200 with an empty body would put unverified bytes on the
+            // classpath. Demand a real one.
+            let sha1_url = format!("{url}.sha1");
+            let resp = client.get(&sha1_url).send().await?;
+            if !resp.status().is_success() {
+                return Err(rejected_status(resp.status(), &sha1_url));
             }
+            let sha1 = resp.text().await.map_err(Error::InvalidResponse)?;
+            let sha1 = sha1.trim();
+            if sha1.is_empty() {
+                return Err(Error::Invalid(format!("no checksum published for {}", self.coords)));
+            }
+            fetch_and_verify(client, &url, sha1, self.coords).await?
+        } else {
+            // Forge pins two checksums for some jars, and its installer takes
+            // either; the empty digest defers the check to here.
+            let bytes = fetch_and_verify(client, &url, "", self.coords).await?;
+            let actual = sha1_hex(&bytes);
+            if !self.checksums.iter().any(|c| c.trim() == actual) {
+                return Err(Error::ChecksumMismatch {
+                    resource: self.coords.to_string(),
+                    sha1: self.checksums.join(" or "),
+                    hex: actual,
+                });
+            }
+            bytes
         };
-        let sha1 = sha1.trim();
-        if sha1.is_empty() {
-            return Err(Error::Invalid(format!("no checksum published for {}", self.coords)));
-        }
-        let bytes = fetch_and_verify(client, &url, sha1, self.coords).await?;
 
         if let Some(parent) = file_path.parent() {
             std::fs::create_dir_all(parent)?;
