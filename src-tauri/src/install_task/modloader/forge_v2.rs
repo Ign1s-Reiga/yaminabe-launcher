@@ -75,19 +75,19 @@ pub async fn pre_download_libraries(version_id: &str, client: &reqwest::Client) 
 /// Mirrors the post-processing pipeline described in the official installer's
 /// `PostProcessors` class (LGPL — referenced for the step sequence only):
 ///   1. Extract `install_profile.json` and `version.json` from the installer jar.
-///   2. Write `version.json` to `versions/<id>/<id>.json`.
-///   3. Download every library declared in `install_profile.libraries`.
-///   4. Materialize the `data` map for the client side, expanding `[artifact]`
+///   2. Download every library declared in `install_profile.libraries`.
+///   3. Materialize the `data` map for the client side, expanding `[artifact]`
 ///      to a libraries-relative path, `'literal'` to the unquoted string, and
 ///      any other value to a path extracted from the installer jar into a
 ///      temp directory.
-///   5. Inject the system tokens SIDE, MINECRAFT_JAR, MINECRAFT_VERSION, ROOT,
+///   4. Inject the system tokens SIDE, MINECRAFT_JAR, MINECRAFT_VERSION, ROOT,
 ///      INSTALLER, LIBRARY_DIR.
-///   6. For each processor: optionally filter by `sides`, short-circuit when
+///   5. For each processor: optionally filter by `sides`, short-circuit when
 ///      all declared outputs already match their expected SHA-1, otherwise
 ///      build the classpath, read `Main-Class` from the jar manifest,
 ///      substitute args (`[artifact]` or `{TOKEN}`), spawn a JVM, and verify
 ///      output checksums.
+///   6. Write `version.json` to `versions/<id>/<id>.json`.
 pub async fn install(
     loader: &ModLoader,
     installer_path: &Path,
@@ -143,10 +143,6 @@ pub async fn install(
         info!("Installed {loader} via V1 delegation ({})", installer_path.display());
         return Ok(v1_version_id);
     }
-
-    let version_dir = versions_dir().join(&version_id);
-    std::fs::create_dir_all(&version_dir)?;
-    std::fs::write(version_manifest_path(&version_id), &version_json_text)?;
 
     // Some `install_profile.json` libs (notably the patched forge jar) only
     // exist embedded under `maven/<path>` in the installer; try that first,
@@ -265,6 +261,11 @@ pub async fn install(
             }
         }
     }
+
+    // Written last: callers skip the installer once this folder exists, so a
+    // failed processor must leave it absent for the next try to run them again.
+    std::fs::create_dir_all(versions_dir().join(&version_id))?;
+    std::fs::write(version_manifest_path(&version_id), &version_json_text)?;
 
     info!("Installed {loader} via native processors ({})", installer_path.display());
     Ok(version_id)
