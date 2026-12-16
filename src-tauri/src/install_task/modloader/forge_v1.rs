@@ -94,7 +94,10 @@ pub async fn install_from_parsed(
         }
         let lib_path = libraries_dir().join(maven_coord_to_path(&lib.name));
         if lib_path.exists() { continue; }
-        MavenCoords::new(url, &lib.name).download(client, libraries_dir()).await?;
+        MavenCoords::new(url, &lib.name)
+            .sha1(lib.checksums.first().map(String::as_str))
+            .download(client, libraries_dir())
+            .await?;
     }
 
     Ok(version_id)
