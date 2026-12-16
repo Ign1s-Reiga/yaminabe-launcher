@@ -59,6 +59,11 @@ pub async fn ensure_vanilla(
     Ok(mc_version.to_string())
 }
 
+/// Held for a whole game and loader install. Installer jars go to fixed temp
+/// paths and Forge's processors write shared files, so two installs at once
+/// break each other.
+static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Ensure the vanilla client and (if any) the mod loader for `mc_version` are
 /// installed, returning the `versions/<id>` the launch path should use. Shared
 /// by instance creation, modpack install, and modpack upgrade.
@@ -71,6 +76,13 @@ pub async fn ensure_game_and_loader(
     loader_version: &Option<String>,
     state: &State<'_, AppState>,
 ) -> Result<String, Error> {
+    let _install = match INSTALL_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            emit_progress(app_handle, id, instance_name, "Waiting for another install", false, None);
+            INSTALL_LOCK.lock().await
+        }
+    };
     let http_client = &state.http_client;
     emit_progress(app_handle, id, instance_name, &format!("Downloading Minecraft {mc_version}"), false, None);
     let vanilla_version_id = ensure_vanilla(mc_version, state).await?;
