@@ -6,6 +6,8 @@ pub use modloader::{ensure_fabric, ensure_forge, ensure_neoforge, ensure_quilt, 
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::process::ExitStatus;
+use std::time::Duration;
 use log::info;
 use tauri::State;
 use yaminabe_launcher_shared::datamodels::ModLoader;
@@ -63,6 +65,17 @@ pub async fn ensure_vanilla(
 /// paths and Forge's processors write shared files, so two installs at once
 /// break each other.
 static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Longest one installer process may run. Every other install waits for it, so
+/// one that hangs has to end. Generous, since Forge rewrites the whole client.
+const INSTALLER_TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// Run `cmd` to its end, or kill it once `limit` has passed.
+async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::io::Result<ExitStatus> {
+    tokio::time::timeout(limit, cmd.kill_on_drop(true).status())
+        .await
+        .map_err(|_| std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))?
+}
 
 /// Ensure the vanilla client and (if any) the mod loader for `mc_version` are
 /// installed, returning the `versions/<id>` the launch path should use. Shared
@@ -204,4 +217,30 @@ pub fn maven_coord_to_path(coord: &str) -> PathBuf {
         None => format!("{artifact}-{version}.{ext}"),
     };
     group.split('.').collect::<PathBuf>().join(artifact).join(version).join(filename)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_within;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    use tokio::process::Command;
+
+    /// Every other install waits for the running one, so a process that hangs
+    /// has to be given up on.
+    #[tokio::test]
+    async fn a_process_that_hangs_is_given_up_on() {
+        let (program, args) = if cfg!(windows) {
+            ("ping", ["-n", "60", "127.0.0.1"].as_slice())
+        } else {
+            ("sleep", ["60"].as_slice())
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdout(Stdio::null());
+        let started = Instant::now();
+
+        assert!(run_within(&mut cmd, Duration::from_millis(200)).await.is_err());
+
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
 }

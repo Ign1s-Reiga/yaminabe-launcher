@@ -4,6 +4,7 @@ use crate::maven::MavenCoords;
 use crate::{bin_dir, libraries_dir};
 use log::info;
 use std::path::PathBuf;
+use crate::install_task::{run_within, INSTALLER_TIME_LIMIT};
 use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
@@ -14,17 +15,16 @@ pub async fn run_installer(
     mc_version: &str,
     loader_version: &str,
 ) -> Result<(), Error> {
-    let status = tokio::process::Command::new("java")
-        .args([
-            "-jar", &installer_path.to_string_lossy(),
-            "client",
-            "-dir", &bin_dir().to_string_lossy(),
-            "-mcversion", mc_version,
-            "-loader", loader_version,
-            "-noprofile",
-        ])
-        .status()
-        .await
+    let mut cmd = tokio::process::Command::new("java");
+    cmd.args([
+        "-jar", &installer_path.to_string_lossy(),
+        "client",
+        "-dir", &bin_dir().to_string_lossy(),
+        "-mcversion", mc_version,
+        "-loader", loader_version,
+        "-noprofile",
+    ]);
+    let status = run_within(&mut cmd, INSTALLER_TIME_LIMIT).await
         .map_err(|e| Error::ChildProcess(format!("[{loader}] running installer: {e}")))?;
     std::fs::remove_file(&installer_path).ok();
 
