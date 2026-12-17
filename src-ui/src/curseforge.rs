@@ -121,6 +121,7 @@ pub async fn call_download_mods(
 struct LinkModsArgs {
     instance_id: String,
     file_paths: Vec<String>,
+    entry_name: Option<String>,
 }
 
 /// Outcome of [`call_link_mods`]: jars linked, and supplied paths that matched
@@ -132,15 +133,18 @@ pub struct LinkOutcome {
     pub unmatched: Vec<String>,
 }
 
+/// `entry_name` is the failed entry the user picked the file for, if they did.
 pub async fn call_link_mods(
     instance_id: String,
     file_paths: Vec<String>,
+    entry_name: Option<String>,
 ) -> Result<LinkOutcome, String> {
     ipc::call(
         "link_mods",
         LinkModsArgs {
             instance_id,
             file_paths,
+            entry_name,
         },
     )
     .await
@@ -189,8 +193,13 @@ pub async fn call_install_modpack_from_file(
     .await
 }
 
-pub async fn call_pick_mod_files() -> Result<Vec<String>, String> {
-    ipc::call_noargs("pick_mod_files").await
+#[derive(Serialize)]
+struct PickModFilesArgs {
+    multiple: bool,
+}
+
+pub async fn call_pick_mod_files(multiple: bool) -> Result<Vec<String>, String> {
+    ipc::call("pick_mod_files", &PickModFilesArgs { multiple }).await
 }
 
 #[derive(Serialize)]

@@ -92,6 +92,9 @@ pub fn CreateInstanceModal(
             let mcver = mcver.clone();
             leptos::task::spawn_local(async move {
                 let versions = call_get_modloader_versions(kind, &mcver).await.unwrap_or_default();
+                // A late answer for a version since changed. Taken, it would offer that
+                // version's loaders and enable Create for this one.
+                if state.selected_mcver.try_get_untracked().as_ref() != Some(&mcver) { return; }
                 loader_versions.update(|map| { map.insert(kind.to_string(), versions); });
                 loader_pending.update(|set| { set.remove(kind); });
             });

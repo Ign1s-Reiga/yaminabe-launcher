@@ -80,7 +80,8 @@ impl<'a> FetchJson<'a> {
         self
     }
 
-    /// Give up on the request after `timeout`; the client has none of its own.
+    /// Give up on the whole request after `timeout`. The client's own limits only
+    /// cover connecting and each wait for data.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

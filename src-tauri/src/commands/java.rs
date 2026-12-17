@@ -110,12 +110,14 @@ pub async fn download_java_runtime(
 ) -> Result<PathBuf, Error> {
     let runtime_dir = runtimes_dir().join(component);
     let javaw_path  = runtime_dir.join("bin").join("javaw.exe");
+    let java_path = runtime_dir.join("bin").join("java.exe");
     // `manifest.files` is unordered, so javaw.exe can be written long before the
     // rest of the tree. Only this marker — written once every file has been
     // verified — proves the runtime is whole, so an interrupted download is
     // repaired by the walk below instead of being trusted forever.
     let complete_marker = runtime_dir.join(".complete");
-    if complete_marker.exists() && javaw_path.exists() {
+    // The launch runs java.exe, which antivirus may have removed since.
+    if complete_marker.exists() && javaw_path.exists() && java_path.exists() {
         return Ok(javaw_path);
     }
 

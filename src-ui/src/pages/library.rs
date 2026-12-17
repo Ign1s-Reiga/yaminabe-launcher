@@ -14,8 +14,10 @@ use yaminabe_launcher_shared::datamodels::{InstanceMeta, ModProjectInfo};
 use crate::components::card::instance_card::InstanceCard;
 use crate::components::card::Layout;
 
+/// The "Default" tab also holds the instances with no category, since a
+/// category named "Default" gets no tab of its own.
 fn matches_active_category(inst: &InstanceMeta, active: &str) -> bool {
-    if active == "Default" { inst.category.is_empty() } else { inst.category == active }
+    inst.category == active || (active == "Default" && inst.category.is_empty())
 }
 
 /// One choice an `IconSwitch` offers.
