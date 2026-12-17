@@ -596,7 +596,11 @@ pub async fn kill_instance(
     let Some(pid) = pid else {
         return Err(Error::NotExists(format!("running instance '{instance_id}'")));
     };
+    kill_process_tree(pid).await
+}
 
+/// Terminate `pid` and, on Windows, everything it started.
+pub async fn kill_process_tree(pid: u32) -> Result<(), Error> {
     #[cfg(windows)]
     {
         let status = tokio::process::Command::new("taskkill")

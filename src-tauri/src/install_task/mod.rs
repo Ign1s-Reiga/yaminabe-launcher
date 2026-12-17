@@ -8,11 +8,12 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::time::Duration;
-use log::info;
+use log::{info, warn};
 use tauri::State;
 use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
+use crate::commands::launch::kill_process_tree;
 use crate::{emit_progress, libraries_dir, versions_dir, AppState};
 use crate::http_utils::download_resource;
 use crate::maven::MavenCoords;
@@ -70,11 +71,20 @@ static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// one that hangs has to end. Generous, since Forge rewrites the whole client.
 const INSTALLER_TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
 
-/// Run `cmd` to its end, or kill it once `limit` has passed.
+/// Run `cmd` to its end, or kill it once `limit` has passed. What it started is
+/// killed too: Oracle's `java` on PATH only starts the real one and waits for it.
 async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::io::Result<ExitStatus> {
-    tokio::time::timeout(limit, cmd.kill_on_drop(true).status())
-        .await
-        .map_err(|_| std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))?
+    let mut child = cmd.kill_on_drop(true).spawn()?;
+    if let Ok(status) = tokio::time::timeout(limit, child.wait()).await {
+        return status;
+    }
+    if let Some(pid) = child.id() {
+        match kill_process_tree(pid).await {
+            Ok(()) => { child.wait().await?; }
+            Err(e) => warn!("cannot stop installer process {pid}: {e}"),
+        }
+    }
+    Err(std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))
 }
 
 /// Ensure the vanilla client and (if any) the mod loader for `mc_version` are
@@ -243,5 +253,25 @@ mod tests {
         assert!(run_within(&mut cmd, Duration::from_millis(200)).await.is_err());
 
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// The process that hangs may be one the command started, as with Oracle's
+    /// `java`. Left running, it would write the files the next install writes.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn what_a_process_started_is_stopped_with_it() {
+        let dir = std::env::temp_dir().join("yaminabe-run-within-tree");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "cmd", "/C", "echo 1 >started & ping -n 4 127.0.0.1 >nul & echo 1 >late"])
+            .current_dir(&dir);
+
+        assert!(run_within(&mut cmd, Duration::from_secs(1)).await.is_err());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+
+        assert!(dir.join("started").exists(), "the inner process ran");
+        assert!(!dir.join("late").exists(), "and was stopped with the outer one");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
