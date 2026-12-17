@@ -98,7 +98,10 @@ pub fn save_settings(
     settings: AppSettings,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
+    // Held while writing, so a launch saving its last played instance can't
+    // write the old settings over these.
+    let mut current = state.settings.write().unwrap();
     write_json(settings_path(), &settings)?;
-    *state.settings.write().unwrap() = settings;
+    *current = settings;
     Ok(())
 }
