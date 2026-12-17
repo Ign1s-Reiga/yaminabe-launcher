@@ -234,6 +234,7 @@ pub fn link_mods(
     let mut modlist: Vec<ModListEntry> = read_json_or_default(modlist_file(&instance_dir))?;
     let mut linked = Vec::new();
     let mut unmatched = Vec::new();
+    let mut copy_error = None;
     for path in &file_paths {
         let Ok(bytes) = std::fs::read(path) else {
             log::warn!("link_mods: cannot read {path}");
@@ -263,8 +264,12 @@ pub fn link_mods(
             continue;
         }
         let target_dir = instance_dir.join(target.directory());
-        std::fs::create_dir_all(&target_dir)?;
-        std::fs::write(target_dir.join(&file_name), &bytes)?;
+        let copied = std::fs::create_dir_all(&target_dir)
+            .and_then(|()| std::fs::write(target_dir.join(&file_name), &bytes));
+        if let Err(e) = copied {
+            copy_error = Some(e);
+            break;
+        }
         linked.push(file_name.clone());
         if target.tracks_modlist() {
             modlist[index].state = ModState::Enabled;
@@ -275,15 +280,22 @@ pub fn link_mods(
             }
         } else if let Some((_, file_id)) = modlist.remove(index).source.curseforge_ids() {
             // With its row gone, the record is what tells an upgrade it is here.
+            // Without it, an upgrade only asks for the file again, so carry on.
             let mut untracked = mod_repo::untracked_files(&instance_dir);
             untracked.insert(file_id, format!("{}/{file_name}", target.directory()));
-            mod_repo::write_untracked_files(&instance_dir, &untracked)?;
+            if let Err(e) = mod_repo::write_untracked_files(&instance_dir, &untracked) {
+                log::warn!("link_mods: cannot record {file_name}: {e}");
+            }
         }
     }
+    // Also after a failed copy, for the files copied before it.
     if !linked.is_empty() {
         write_json(modlist_file(&instance_dir), &modlist)?;
     }
-    Ok(LinkOutcome { linked, unmatched })
+    match copy_error {
+        Some(e) => Err(e.into()),
+        None => Ok(LinkOutcome { linked, unmatched }),
+    }
 }
 
 /// The failed entry a supplied file is for: the one recorded with its hash, or
