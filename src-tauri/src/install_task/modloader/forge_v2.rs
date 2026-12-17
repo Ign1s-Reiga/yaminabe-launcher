@@ -10,7 +10,6 @@ use yaminabe_launcher_shared::datamodels::{Library, ClientManifest};
 use crate::{bin_dir, libraries_dir, temp_dir, versions_dir};
 use crate::http_utils::{download_resource, sha1_hex, verify_sha1};
 use crate::install_task::{installer_archive, maven_coord_to_path, run_within, INSTALLER_TIME_LIMIT};
-use super::version_manifest_path;
 
 #[derive(Deserialize)]
 struct InstallProfileV2 {
