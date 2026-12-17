@@ -1,12 +1,7 @@
 use std::collections::HashSet;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
-use crate::install_task::version_manifest_path;
-
-pub(super) fn load_manifest(version_id: &str) -> Result<ClientManifest, Error> {
-    let text = std::fs::read_to_string(version_manifest_path(version_id))?;
-    Ok(serde_json::from_str(&text)?)
-}
+use crate::install_task::load_manifest;
 
 /// Load and merge a version manifest, resolving `inheritsFrom` one level deep.
 ///

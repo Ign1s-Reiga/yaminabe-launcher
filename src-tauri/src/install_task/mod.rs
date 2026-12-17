@@ -115,7 +115,8 @@ pub async fn ensure_game_and_loader(
 
 // ── Shared library pre-download (install + launch) ────────────────────────────
 
-fn load_lib_manifest(version_id: &str) -> Result<ClientManifest, Error> {
+/// Read `versions/<id>/<id>.json` as written, without its `inheritsFrom` parent.
+pub fn load_manifest(version_id: &str) -> Result<ClientManifest, Error> {
     let text = std::fs::read_to_string(version_manifest_path(version_id))?;
     Ok(serde_json::from_str(&text)?)
 }
@@ -135,9 +136,9 @@ fn load_lib_manifest(version_id: &str) -> Result<ClientManifest, Error> {
 pub async fn ensure_libraries(version_id: &str, client: &reqwest::Client) -> Result<(), Error> {
     const DEFAULT_MAVEN: &str = "https://libraries.minecraft.net/";
 
-    let mut manifests = vec![load_lib_manifest(version_id)?];
+    let mut manifests = vec![load_manifest(version_id)?];
     if let Some(parent) = manifests[0].inherits_from.clone() {
-        manifests.push(load_lib_manifest(&parent)?);
+        manifests.push(load_manifest(&parent)?);
     }
 
     let mut seen: HashSet<String> = HashSet::new();

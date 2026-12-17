@@ -43,33 +43,6 @@ struct ProcessorSpec {
     outputs: HashMap<String, String>,
 }
 
-/// Download every library referenced by the version JSON that has a non-empty
-/// download URL. Skips entries with an empty `url` (the patched
-/// `forge-…:client` jar, which is produced locally by the binary patcher) and
-/// entries already present on disk.
-pub async fn pre_download_libraries(version_id: &str, client: &reqwest::Client) -> Result<(), Error> {
-    let version_json_path = version_manifest_path(version_id);
-    let text = std::fs::read_to_string(&version_json_path)?;
-    let version = serde_json::from_str::<ClientManifest>(&text)?;
-
-    for lib in &version.libraries {
-        let Some(artifact) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) else {
-            continue;
-        };
-        if artifact.url.is_empty() { continue; }
-        let Some(path) = artifact.path.as_deref() else { continue; };
-        let dest = libraries_dir().join(path);
-        if dest.exists() { continue; }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        download_resource(client, &artifact.url, &artifact.sha1, dest).await?;
-    }
-
-    info!("Pre-downloaded Forge libraries for {version_id}");
-    Ok(())
-}
-
 /// Native Forge / NeoForge V2 client install.
 ///
 /// Mirrors the post-processing pipeline described in the official installer's
@@ -139,7 +112,7 @@ pub async fn install(
         }
 
         let version_info: ClientManifest = serde_json::from_str(&version_json_text)?;
-        let v1_version_id = super::forge_v1::install_from_parsed(&version_info, &version_json_text, path, &primary_jar_bytes, client).await?;
+        let v1_version_id = super::forge_v1::install_from_parsed(&version_info, &version_json_text, path, &primary_jar_bytes)?;
         info!("Installed {loader} via V1 delegation ({})", installer_path.display());
         return Ok(v1_version_id);
     }

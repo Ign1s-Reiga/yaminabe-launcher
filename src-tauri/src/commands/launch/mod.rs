@@ -25,7 +25,8 @@ use self::args::{
 use self::assets::download_assets;
 use self::classpath::{build_classpath, extract_natives, find_main_class_jar, jar_contains_class};
 use self::game_log::{drain, Entry};
-use self::manifest::{load_manifest, merge_manifest};
+use self::manifest::merge_manifest;
+use crate::install_task::load_manifest;
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
 fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
