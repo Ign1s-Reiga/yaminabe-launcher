@@ -3,6 +3,23 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.4 — 2026-12-17
+
+- Keep a disabled mod off when a CurseForge modpack upgrade fails and is tried
+  again, and keep a mod that the upgrade itself added from the pack's files.
+- Stop asking again for a resource or shader pack on every upgrade after you
+  already linked it.
+- Stop a mod loader installer that runs for more than 15 minutes. Every later
+  install waited for it until the launcher was restarted.
+- Ignore mod loader versions that arrive late for another Minecraft version.
+  On a slow connection, the create wizard could still use one of them.
+- Show instances whose category is "Default" in Library. They were in no tab.
+- Update Library when Instance Root is changed, instead of showing the old
+  folder's instances until a restart.
+- Keep an account out of the list when its sign-in could not be saved.
+- Let only one file be selected with "Choose file…", and keep the "Link files"
+  window from opening by itself after the last file is linked.
+
 ## 1.3.3 — 2026-12-17
 
 - Choose a file for a mod that CurseForge no longer serves, with the new
