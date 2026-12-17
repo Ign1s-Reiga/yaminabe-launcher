@@ -3,6 +3,31 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.4.0 — 2026-12-17
+
+- Start Minecraft 26.x with your own garbage collector in JVM arguments. Your
+  arguments now replace Mojang's default ones instead of being added to them.
+- Keep a JVM argument in double quotes in one piece, so a path with spaces no
+  longer stops the game from starting.
+- Start the create wizard at the Forge build that Forge recommends, instead of
+  the newest one.
+- Stop the real Java when a mod loader installer runs for too long. With
+  Oracle's Java it kept running, and could break the next install.
+- Stop asking for resource and shader packs that a CurseForge instance already
+  has. An instance from an older release may still ask once.
+- Keep a disabled mod off when a Modrinth modpack upgrade fails and is tried
+  again.
+- Report instances that cannot be loaded right after Instance Root is changed.
+- Keep an account, with its tokens, when removing it cannot be saved, and leave
+  no token behind when a sign-in fails.
+- Keep every settings file that cannot be read, named by time such as
+  settings.json.1797490800.bak. A second one replaced the first.
+- Prevent two saves at the same moment from damaging settings or an instance,
+  and try a save again when another program, such as an antivirus, blocks it.
+- Run a Forge 1.13+ or NeoForge install again when it stopped while its last
+  file was written, accept every checksum Forge lists for a library, and say
+  when an install failed because Forge's version list could not be read.
+
 ## 1.3.4 — 2026-12-17
 
 - Keep a disabled mod off when a CurseForge modpack upgrade fails and is tried
