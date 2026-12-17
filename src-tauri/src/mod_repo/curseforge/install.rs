@@ -130,6 +130,13 @@ async fn unserved_files(
         .collect()
 }
 
+/// Whether the user already supplied the file `stand_in` is for. Only a mod keeps
+/// a mod-list row that says so. For anything else the file itself does, since
+/// the name of a stand-in holds its file id.
+fn already_linked(instance_path: &Path, stand_in: &ProjectFileInfo) -> bool {
+    !stand_in.target.tracks_modlist() && instance_path.join(relative_of(stand_in)).exists()
+}
+
 /// The stand-in for one unserved file, of the kind its project is. A project
 /// that could not be looked up counts as a mod, like most files a pack lists.
 fn stand_in(file: &ManifestFilesItem, project: Option<&ProjectSummary>) -> ProjectFileInfo {
@@ -708,7 +715,8 @@ pub async fn upgrade_modpack(
     // per-chunk /v1/mods fan-out) against the CurseForge rate limit.
     let mut new_files = resolve_project_files(&new_ids, &api_key, http_client).await?;
     new_files.extend(installed_unserved(&previous, &new_set, &new_files));
-    let unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
+    let mut unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
+    unserved.retain(|file| !already_linked(&instance_path, file));
     new_files.extend(unserved);
     let new_files_names: Vec<String> = new_files.iter().map(|f| f.file_name.clone()).collect();
 
@@ -956,6 +964,23 @@ mod upgrade_tests {
         assert_eq!((file.target, file.file_name.as_str()), (ProjectFileTarget::ResourcePack, "curseforge-20-200.zip"));
         let file = super::stand_in(missing[0], None);
         assert_eq!((file.target, file.file_name.as_str()), (ProjectFileTarget::Mod, "curseforge-20-200.jar"));
+    }
+
+    /// A linked resource pack leaves the mod list, so only its file says it is
+    /// there. A mod under a stand-in's name is the mod list's to answer for.
+    #[test]
+    fn a_resource_pack_the_user_supplied_is_not_asked_for_again() {
+        let dir = temp_dir("linked-pack");
+        let mut pack = mod_file("curseforge-20-200.zip", 20, 200);
+        pack.target = ProjectFileTarget::ResourcePack;
+        assert!(!super::already_linked(&dir, &pack));
+
+        std::fs::create_dir_all(dir.join("resourcepacks")).expect("create dir");
+        std::fs::write(dir.join("resourcepacks").join("curseforge-20-200.zip"), b"zip").expect("write pack");
+        std::fs::write(dir.join("mods").join("curseforge-30-300.jar"), b"jar").expect("write jar");
+        assert!(super::already_linked(&dir, &pack));
+        assert!(!super::already_linked(&dir, &mod_file("curseforge-30-300.jar", 30, 300)));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A pack can move a mod between its manifest and its overrides, or ship a

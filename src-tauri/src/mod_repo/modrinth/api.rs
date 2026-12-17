@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::http_utils::{download_resource, fetch_json};
+use crate::http_utils::{download_resource, fetch_json, sha1_hex};
 use log::warn;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{
@@ -106,6 +106,10 @@ pub async fn download_file_by_sha1(
     dest_path: PathBuf,
     client: &reqwest::Client,
 ) -> Result<(), Error> {
+    // A copy the user linked by hand is enough; Modrinth may not have the file.
+    if std::fs::read(&dest_path).is_ok_and(|bytes| sha1_hex(&bytes).eq_ignore_ascii_case(sha1)) {
+        return Ok(());
+    }
     let version = fetch_json(
         client,
         &format!("https://api.modrinth.com/v2/version_file/{sha1}"),
@@ -495,6 +499,19 @@ mod api_tests {
             { "version_id": null, "project_id": null, "dependency_type": "embedded" }
         ]
     }"#;
+
+    /// Modrinth does not know this hash, so only the copy on disk can answer.
+    #[tokio::test]
+    async fn a_copy_already_on_disk_needs_no_lookup() {
+        let dest = std::env::temp_dir().join("yaminabe-modrinth-linked-copy.zip");
+        std::fs::write(&dest, b"linked by hand").expect("write copy");
+        let sha1 = crate::http_utils::sha1_hex(b"linked by hand").to_uppercase();
+
+        let result = super::download_file_by_sha1(&sha1, dest.clone(), &reqwest::Client::new()).await;
+
+        std::fs::remove_file(&dest).ok();
+        result.expect("the copy on disk is the file");
+    }
 
     #[test]
     fn decodes_a_version_whose_dependency_names_no_project() {
