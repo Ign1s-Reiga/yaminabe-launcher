@@ -59,9 +59,9 @@ pub fn App() -> impl IntoView {
     let instances: RwSignal<Vec<InstanceMeta>> = RwSignal::new(vec![]);
     let refresh: RwSignal<u32> = RwSignal::new(0);
     let toasts = Toasts::provide();
-    // Only the load at launch reports skipped instances; reloading after an
-    // install would otherwise raise the same toast again.
-    let skipped_reported = StoredValue::new(false);
+    // Each skipped folder is reported once, or every reload would raise the same
+    // toast again. Changing the Instance Root can bring new ones.
+    let skipped_reported: StoredValue<Vec<String>> = StoredValue::new(vec![]);
 
     Effect::new(move |_| {
         // Track only — re-fetch instances whenever `refresh` bumps without
@@ -70,10 +70,10 @@ pub fn App() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match ipc::call_noargs::<InstanceList>("get_instances").await {
                 Ok(list) => {
-                    if !skipped_reported.get_value() {
-                        skipped_reported.set_value(true);
-                        report_skipped(toasts, &list.skipped);
-                    }
+                    let mut skipped = list.skipped;
+                    skipped.retain(|s| !skipped_reported.with_value(|r| r.contains(&s.folder)));
+                    skipped_reported.update_value(|r| r.extend(skipped.iter().map(|s| s.folder.clone())));
+                    report_skipped(toasts, &skipped);
                     instances.set(list.instances);
                 }
                 Err(e) => log::error!("get_instances failed: {e}"),
@@ -200,7 +200,7 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Tell the user which instances were left out of the library at launch. The
+/// Tell the user which instances were left out of the library. The
 /// backend's log has each one's reason; the toast names the folders.
 fn report_skipped(toasts: Toasts, skipped: &[SkippedInstance]) {
     const SHOWN: usize = 3;
