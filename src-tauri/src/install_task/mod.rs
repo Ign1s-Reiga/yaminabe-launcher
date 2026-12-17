@@ -78,12 +78,14 @@ async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::
     if let Ok(status) = tokio::time::timeout(limit, child.wait()).await {
         return status;
     }
-    if let Some(pid) = child.id() {
-        match kill_process_tree(pid).await {
-            Ok(()) => { child.wait().await?; }
-            Err(e) => warn!("cannot stop installer process {pid}: {e}"),
-        }
+    if let Some(pid) = child.id()
+        && let Err(e) = kill_process_tree(pid).await
+    {
+        warn!("cannot stop installer process {pid}: {e}");
     }
+    // Waits for the child the tree kill ended, or on Linux and macOS ends one
+    // that ignored SIGTERM.
+    child.kill().await?;
     Err(std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))
 }
 
@@ -238,13 +240,13 @@ mod tests {
     use tokio::process::Command;
 
     /// Every other install waits for the running one, so a process that hangs
-    /// has to be given up on.
+    /// has to be given up on, also one that ignores SIGTERM.
     #[tokio::test]
     async fn a_process_that_hangs_is_given_up_on() {
         let (program, args) = if cfg!(windows) {
             ("ping", ["-n", "60", "127.0.0.1"].as_slice())
         } else {
-            ("sleep", ["60"].as_slice())
+            ("sh", ["-c", "trap '' TERM; sleep 60"].as_slice())
         };
         let mut cmd = Command::new(program);
         cmd.args(args).stdout(Stdio::null());
