@@ -192,7 +192,7 @@ pub async fn ensure_libraries(version_id: &str, client: &reqwest::Client) -> Res
                 if dest.exists() { continue; }
                 let base = lib.url.as_deref().filter(|u| !u.is_empty()).unwrap_or(DEFAULT_MAVEN);
                 MavenCoords::new(base, &lib.name)
-                    .sha1(lib.checksums.first().map(String::as_str))
+                    .checksums(&lib.checksums)
                     .download(client, libraries_dir())
                     .await?;
             }
