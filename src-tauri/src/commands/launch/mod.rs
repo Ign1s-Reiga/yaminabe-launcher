@@ -453,6 +453,7 @@ fn log_config_argument(manifest: &ClientManifest) -> Option<String> {
 /// `-jar`): Forge's bootstrap needs `${classpath}` and module-path JVM args
 /// from the manifest, which `-jar` would ignore. The user's memory and
 /// `jvm_args` come after the manifest's JVM flags, since the JVM takes the last.
+/// The manifest's `default-user-jvm` is used only when `jvm_args` is empty.
 fn build_launch_args(
     manifest: &ClientManifest,
     vars: &LaunchVars,
@@ -468,7 +469,11 @@ fn build_launch_args(
         .chain(jvm_args.split_whitespace().map(str::to_string));
     let mut launch_args: Vec<String> = Vec::new();
     if let Some(args) = &manifest.arguments {
-        launch_args.extend(collect_default_jvm(&args.default_user_jvm));
+        // As in Mojang's launcher, the user's own arguments replace these: both
+        // may pick a garbage collector, and Java refuses to start with two.
+        if jvm_args.trim().is_empty() {
+            launch_args.extend(collect_default_jvm(&args.default_user_jvm));
+        }
         launch_args.extend(process_args(&args.jvm, vars));
         launch_args.extend(log_config);
         launch_args.extend(user_jvm);
@@ -627,7 +632,7 @@ mod tests {
     use super::{build_launch_args, LaunchVars};
 
     #[test]
-    fn the_users_memory_and_jvm_arguments_win_over_the_manifest_defaults() {
+    fn the_users_memory_wins_and_their_jvm_arguments_replace_the_manifest_defaults() {
         let modern = r#"{"mainClass": "net.minecraft.client.main.Main", "arguments": {
             "default-user-jvm": [{"value": ["-Xmx2G", "-XX:+UseG1GC"]}], "jvm": ["-cp", "${classpath}"]
         }}"#;
@@ -639,6 +644,11 @@ mod tests {
             let memory: Vec<&String> = args[..main].iter().filter(|a| a.starts_with("-Xmx")).collect();
             assert_eq!(memory.last().unwrap().as_str(), "-Xmx8192M", "{args:?}");
             assert!(args[..main].windows(3).any(|w| w == ["-Xmx8192M", "-XX:+UseZGC", "-Dx=1"]), "{args:?}");
+            assert!(!args.iter().any(|a| a == "-XX:+UseG1GC"), "{args:?}");
         }
+        let manifest: ClientManifest = serde_json::from_str(modern).unwrap();
+        let args = build_launch_args(&manifest, &LaunchVars::default(), "cp", "natives", 8192, " ", None);
+        assert!(args.windows(2).any(|w| w == ["-Xmx2G", "-XX:+UseG1GC"]), "{args:?}");
+        assert_eq!(args.iter().filter(|a| a.starts_with("-Xmx")).last().unwrap(), "-Xmx8192M", "{args:?}");
     }
 }
