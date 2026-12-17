@@ -16,7 +16,7 @@ use crate::commands::instance::{
 use crate::emit_progress;
 use crate::http_utils::download_resource;
 use crate::install_task::ensure_game_and_loader;
-use crate::json::{read_json, write_json};
+use crate::json::{read_json, read_json_or_default, write_json};
 use crate::AppState;
 use log::{info, warn};
 use tauri::State;
@@ -273,6 +273,20 @@ fn settle_states(
     entries
 }
 
+/// Add `paths` to the record of what the pack's overrides installed. Done before
+/// they are written, so that after an upgrade that fails partway the next one
+/// still knows these files are the pack's.
+fn record_overrides(instance_path: &Path, paths: &[String]) -> Result<(), Error> {
+    let record = pack_files_file(instance_path);
+    let mut recorded: Vec<String> = read_json_or_default(&record)?;
+    for path in paths {
+        if !recorded.contains(path) {
+            recorded.push(path.clone());
+        }
+    }
+    write_json(&record, &recorded)
+}
+
 /// Extract the modpack's `overrides/` tree into `instance_path`, overwriting
 /// any file the pack ships and leaving everything else (user saves, configs,
 /// manually-added mods) untouched.
@@ -462,6 +476,7 @@ async fn prepare_from_cached_zip(
     );
     let overrides_prefix = format!("{}/", manifest.overrides.trim_end_matches('/'));
     let shipped_overrides = override_paths(&mut archive, &[&overrides_prefix], instance_path)?;
+    record_overrides(instance_path, &shipped_overrides)?;
     extract_overrides(&mut archive, &overrides_prefix, instance_path)?;
 
     Ok(PreparedModpack {
@@ -873,6 +888,17 @@ mod upgrade_tests {
         DownloadSource, ModListEntry, ModState, ProjectFileInfo, ProjectFileReleaseType,
         ProjectFileTarget,
     };
+
+    #[test]
+    fn overrides_are_added_to_the_record_of_earlier_ones() {
+        let dir = temp_dir("record");
+        let paths = |names: &[&str]| names.iter().map(|name| format!("mods/{name}")).collect::<Vec<_>>();
+        super::record_overrides(&dir, &paths(&["core-1.0.jar", "lib.jar"])).expect("first record");
+        super::record_overrides(&dir, &paths(&["core-1.1.jar", "lib.jar"])).expect("second record");
+        let recorded: Vec<String> = super::read_json(super::pack_files_file(&dir)).expect("read record");
+        assert_eq!(recorded, paths(&["core-1.0.jar", "lib.jar", "core-1.1.jar"]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("yaminabe-cf-upgrade-{name}"));
