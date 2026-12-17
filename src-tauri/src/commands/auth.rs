@@ -12,7 +12,7 @@ use crate::AppState;
 use crate::auth::flow::{
     make_qr_svg, minecraft_sign_in, poll_token, request_device_code, require_client_id, Poll, PollPace,
 };
-use crate::auth::model::{format_uuid_dashed, MinecraftAccountRecord};
+use crate::auth::model::{format_uuid_dashed, AccountStore, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::auth::store::{delete_secret, save_record, write_account_secret};
 use crate::auth::hydrate_account;
@@ -63,8 +63,10 @@ pub fn set_selected_account(
     {
         return Err(Error::NotExists(format!("account '{target}'")));
     }
-    store.selected = normalised;
-    store.save()
+    let updated = AccountStore { selected: normalised, ..store.clone() };
+    updated.save()?;
+    *store = updated;
+    Ok(())
 }
 
 #[tauri::command]
@@ -72,18 +74,23 @@ pub fn remove_account(uuid: String, state: State<'_, AppState>) -> Result<(), Er
     let mut store = state.account_store.lock().unwrap();
     let normalised = uuid.replace('-', "");
     let had_record = store.accounts.iter().any(|a| a.uuid == normalised);
-    store.accounts.retain(|a| a.uuid != normalised);
-    if store.selected.as_deref() == Some(normalised.as_str()) {
+    let mut updated = store.clone();
+    updated.accounts.retain(|a| a.uuid != normalised);
+    if updated.selected.as_deref() == Some(normalised.as_str()) {
         // Fall back to the first remaining account rather than `None` so a
         // user who deleted the selected entry still has a launch identity.
-        store.selected = store.accounts.first().map(|a| a.uuid.clone());
+        updated.selected = updated.accounts.first().map(|a| a.uuid.clone());
     }
+    // Saved first: where that fails, the account stays listed with its tokens
+    // instead of coming back without them after a restart.
+    updated.save()?;
+    *store = updated;
     if had_record
         && let Err(e) = delete_secret(&normalised)
     {
         warn!("failed to delete keyring entry for {normalised}: {e}");
     }
-    store.save()
+    Ok(())
 }
 
 /// Bring a saved account's sign-in up to date, as a launch would, and say
