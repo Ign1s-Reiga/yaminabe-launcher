@@ -30,23 +30,22 @@ pub async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
     rx.await.ok().flatten()
 }
 
-/// Open a native multi-select picker for the files the link flow can accept —
-/// `.jar` mods and the `.zip` resource packs a modpack may also fail to fetch —
-/// returning the chosen paths. The click-to-browse alternative to the drop zone.
+/// Open a native picker for the files the link flow can accept — `.jar` mods and
+/// the `.zip` resource packs a modpack may also fail to fetch — returning the
+/// chosen paths: one at most, unless `multiple`.
 #[tauri::command]
-pub async fn pick_mod_files(app: tauri::AppHandle) -> Vec<String> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
-    app.dialog()
-        .file()
-        .add_filter("Mod or resource pack", &["jar", "zip"])
-        .pick_files(move |paths| {
-            let result = paths.unwrap_or_default().into_iter().filter_map(|fp| match fp {
-                FilePath::Path(p) => p.to_str().map(|s| s.to_string()),
-                _ => None,
-            }).collect();
-            tx.send(result).ok();
-        });
-    rx.await.unwrap_or_default()
+pub async fn pick_mod_files(multiple: bool, app: tauri::AppHandle) -> Vec<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<FilePath>>();
+    let dialog = app.dialog().file().add_filter("Mod or resource pack", &["jar", "zip"]);
+    if multiple {
+        dialog.pick_files(move |paths| { tx.send(paths.unwrap_or_default()).ok(); });
+    } else {
+        dialog.pick_file(move |path| { tx.send(path.into_iter().collect()).ok(); });
+    }
+    rx.await.unwrap_or_default().into_iter().filter_map(|fp| match fp {
+        FilePath::Path(p) => p.to_str().map(|s| s.to_string()),
+        _ => None,
+    }).collect()
 }
 
 /// Open a native picker for a modpack file already on disk, returning the chosen
