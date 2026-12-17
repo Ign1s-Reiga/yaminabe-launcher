@@ -734,8 +734,13 @@ async fn upgrade_into(
     .await
     .inspect_err(|_| keep_off())?;
 
-    // Only now that the new files are down: a failure before this point leaves
-    // the old instance intact rather than stripped of mods it still lists.
+    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
+    let extracted = extract_overrides(&mut prepared.archive, instance_path);
+    keep_off();
+    extracted?;
+
+    // Only now that the new files are in: a failure before this point leaves
+    // the old ones, whose disabled copies tell a retry which mods were off.
     let mut installed_paths = synced.paths;
     for path in &shipped_overrides {
         if !installed_paths.contains(path) {
@@ -749,11 +754,6 @@ async fn upgrade_into(
         &claimed,
         &synced.kept,
     );
-
-    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    let extracted = extract_overrides(&mut prepared.archive, instance_path);
-    keep_off();
-    extracted?;
 
     // The lookup that names the new files also says which project each comes
     // from, which is how a mod's new version, under a new name, is matched to
