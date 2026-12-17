@@ -114,7 +114,7 @@ fn LinkModal(
 
     let browse = move |_| {
         leptos::task::spawn_local(async move {
-            if let Ok(paths) = call_pick_mod_files().await {
+            if let Ok(paths) = call_pick_mod_files(true).await {
                 add_paths(paths);
             }
         });
@@ -161,8 +161,8 @@ fn LinkModal(
     let on_link = move |_| link(staged.get_untracked(), None);
     let choose = move |entry_name: String| {
         leptos::task::spawn_local(async move {
-            if let Ok(paths) = call_pick_mod_files().await {
-                link(paths.into_iter().take(1).collect(), Some(entry_name));
+            if let Ok(paths) = call_pick_mod_files(false).await {
+                link(paths, Some(entry_name));
             }
         });
     };

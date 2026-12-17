@@ -193,8 +193,13 @@ pub async fn call_install_modpack_from_file(
     .await
 }
 
-pub async fn call_pick_mod_files() -> Result<Vec<String>, String> {
-    ipc::call_noargs("pick_mod_files").await
+#[derive(Serialize)]
+struct PickModFilesArgs {
+    multiple: bool,
+}
+
+pub async fn call_pick_mod_files(multiple: bool) -> Result<Vec<String>, String> {
+    ipc::call("pick_mod_files", &PickModFilesArgs { multiple }).await
 }
 
 #[derive(Serialize)]
