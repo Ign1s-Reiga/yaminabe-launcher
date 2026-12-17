@@ -241,9 +241,19 @@ async fn device_code_sign_in(app: &AppHandle, state: &AppState) -> Result<LoginE
         warn!("keyring write failed for {}: {e}", account.uuid);
         return Err(e);
     }
-    if let Err(e) = save_record(&mut state.account_store.lock().unwrap(), &account) {
+    // Saved from a copy, so a failed save leaves no account in the list that the
+    // user was told is not signed in.
+    let mut store = state.account_store.lock().unwrap();
+    let mut updated = store.clone();
+    if let Err(e) = save_record(&mut updated, &account) {
         warn!("failed to save accounts.json after login: {e}");
+        if !store.accounts.iter().any(|a| a.uuid == account.uuid)
+            && let Err(e) = delete_secret(&account.uuid)
+        {
+            warn!("failed to delete keyring entry for {}: {e}", account.uuid);
+        }
         return Err(e);
     }
+    *store = updated;
     Ok(LoginEnd::SignedIn(account.summary()))
 }
