@@ -156,52 +156,29 @@ fn stand_in(file: &ManifestFilesItem, project: Option<&ProjectSummary>) -> Proje
     }
 }
 
-/// The names a version's overrides put straight into `mods/`, spelled as the
-/// mod list spells a mod.
-fn override_mod_names(shipped_overrides: &[String]) -> impl Iterator<Item = &str> {
-    shipped_overrides
-        .iter()
-        .filter_map(|path| path.strip_prefix("mods/"))
-        .filter(|name| !name.contains('/'))
-}
-
 /// Delete the jars the new version dropped, under either name: a mod the user
 /// turned off sits under `<name>.disabled`.
 ///
-/// A name the new version also uses belongs to the file just written, so it is
-/// left alone and its old disabled copy is [`settle_states`]'s to replace. But
-/// only once that file arrived: where `downloaded` reports it failed, what sits
-/// at the name is still the old build, and left there it would load while the
-/// mod list calls the new version missing.
-fn remove_dropped_mods(
-    instance_path: &Path,
-    old_file_names: &[String],
-    new_file_names: &[String],
-    downloaded: &[ModListEntry],
-) {
-    let failed: HashSet<String> = downloaded
-        .iter()
-        .filter(|entry| entry.state == ModState::DownloadFailed)
-        .map(|entry| path_key(&entry.file_name))
-        .collect();
-    let kept_names: HashSet<String> = new_file_names
-        .iter()
-        .map(|name| path_key(name))
-        .filter(|name| !failed.contains(name))
-        .collect();
+/// A path in `kept` belongs to the file the new version just wrote there, so it
+/// is left alone and its old disabled copy is [`settle_states`]'s to replace.
+/// `kept` is the overrides and the [`arrived_paths`]: under the name of a failed
+/// download sits the old build, which would load while the mod list calls the
+/// new version missing.
+fn remove_dropped_mods(instance_path: &Path, old_file_names: &[String], kept: &[String]) {
+    let kept: HashSet<String> = kept.iter().map(|path| path_key(path)).collect();
     for file_name in old_file_names {
-        if kept_names.contains(&path_key(file_name)) {
+        let relative = format!("mods/{file_name}");
+        if kept.contains(&path_key(&relative)) {
             continue;
         }
         // The name is the modlist's, which is a file on disk that could have been
         // edited; one that climbs out of the instance is not the pack's to delete.
-        let Some(dest) = safe_destination(instance_path, &format!("mods/{file_name}")) else {
+        let Some(dest) = safe_destination(instance_path, &relative) else {
             warn!("refusing to remove '{file_name}': not inside the instance");
             continue;
         };
         // The new version may ship `<name>.disabled` itself, as an optional mod.
-        let twin_key = path_key(&format!("{file_name}.disabled"));
-        let twin_shipped = new_file_names.iter().any(|name| path_key(name) == twin_key);
+        let twin_shipped = kept.contains(&path_key(&format!("{relative}.disabled")));
         let twin = (!twin_shipped).then(|| disabled_path(&dest));
         for path in twin.into_iter().chain([dest]) {
             if path.exists() {
@@ -699,7 +676,6 @@ pub async fn upgrade_modpack(
     let mut unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
     unserved.retain(|file| !already_linked(&instance_path, file));
     new_files.extend(unserved);
-    let new_files_names: Vec<String> = new_files.iter().map(|f| f.file_name.clone()).collect();
 
     // `to_add` mixes new mods and (all) resource packs — resource packs are never
     // in `installed`, since the modlist tracks only mods. `download_project_files`
@@ -719,13 +695,9 @@ pub async fn upgrade_modpack(
     // Everything the new pack ships is now on disk, so the old versions can go,
     // and only then does each new one take the state its old one was left in.
     // A mod that moved into the overrides was just extracted, not dropped.
-    let kept_names: Vec<String> = new_files_names
-        .iter()
-        .map(String::as_str)
-        .chain(override_mod_names(&prepared.shipped_overrides))
-        .map(str::to_string)
-        .collect();
-    remove_dropped_mods(&instance_path, &old_file_names, &kept_names, &downloaded);
+    let arrived = arrived_paths(&new_files, &downloaded);
+    let kept = [arrived.as_slice(), &prepared.shipped_overrides].concat();
+    remove_dropped_mods(&instance_path, &old_file_names, &kept);
     let new_paths: Vec<String> = new_files.iter().map(relative_of).collect();
     let claimed: HashSet<String> = new_paths
         .iter()
@@ -737,7 +709,7 @@ pub async fn upgrade_modpack(
         &overrides_before,
         prepared.shipped_overrides,
         &claimed,
-        &arrived_paths(&new_files, &downloaded),
+        &arrived,
     );
     let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states, &overrides_after);
 
@@ -856,7 +828,7 @@ mod shipped_twin_tests {
         }
         let dropped = ["Core.jar".to_string(), "b.jar".to_string()];
 
-        remove_dropped_mods(&dir, &dropped, &["Core.jar.disabled".to_string()], &[]);
+        remove_dropped_mods(&dir, &dropped, &["mods/Core.jar.disabled".to_string()]);
 
         assert!(!mods.join("Core.jar").exists());
         assert!(mods.join("Core.jar.disabled").exists(), "the new version ships this one");
@@ -869,7 +841,7 @@ mod shipped_twin_tests {
 mod upgrade_tests {
     use super::super::super::pack_files::{disabled_path, path_key, remove_dropped, ModStates};
     use super::super::manifest::ModpackManifest;
-    use super::{override_mod_names, remove_dropped_mods, settle_states, unserved};
+    use super::{arrived_paths, remove_dropped_mods, settle_states, unserved};
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use yaminabe_launcher_shared::datamodels::{
@@ -974,10 +946,8 @@ mod upgrade_tests {
             std::fs::write(dir.join("mods").join(name), b"jar").expect("write jar");
         }
         let shipped = vec!["mods/moved.jar".to_string(), "mods/core-1.1.jar".to_string(), "mods/sub/x.jar".to_string()];
-        let kept_names: Vec<String> = override_mod_names(&shipped).map(str::to_string).collect();
-        assert_eq!(kept_names, ["moved.jar", "core-1.1.jar"]);
 
-        remove_dropped_mods(&dir, &["moved.jar".to_string()], &kept_names, &[]);
+        remove_dropped_mods(&dir, &["moved.jar".to_string()], &shipped);
         let claimed: HashSet<String> = shipped.iter().map(|path| path_key(path)).collect();
         let record = remove_dropped(&dir, &["mods/core-1.0.jar".to_string()], shipped.clone(), &claimed, &[]);
 
@@ -1043,7 +1013,7 @@ mod upgrade_tests {
         std::fs::write(&jar, b"2.0").expect("write new");
 
         let downloaded = vec![new.to_modlist_entry(ModState::Enabled)];
-        remove_dropped_mods(&dir, &["a-1.0.jar".to_string()], &["a-2.0.jar".to_string()], &downloaded);
+        remove_dropped_mods(&dir, &["a-1.0.jar".to_string()], &arrived_paths(std::slice::from_ref(&new), &downloaded));
         let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
         assert!(!old_twin.exists(), "the old version is gone");
@@ -1066,7 +1036,7 @@ mod upgrade_tests {
         let before = ["mods/core.jar".to_string(), "mods/other.jar".to_string()];
         let claimed: HashSet<String> = before.iter().map(|path| path_key(path)).collect();
 
-        let arrived = super::arrived_paths(&[core, other], &downloaded);
+        let arrived = arrived_paths(&[core, other], &downloaded);
         remove_dropped(&dir, &before, Vec::new(), &claimed, &arrived);
 
         assert!(!dir.join("mods").join("core.jar").exists(), "the old build must not load");
@@ -1088,7 +1058,7 @@ mod upgrade_tests {
         std::fs::write(&jar, b"new").expect("write new");
 
         let downloaded = vec![new.to_modlist_entry(ModState::Enabled)];
-        remove_dropped_mods(&dir, &["a.jar".to_string()], &["a.jar".to_string()], &downloaded);
+        remove_dropped_mods(&dir, &["a.jar".to_string()], &arrived_paths(std::slice::from_ref(&new), &downloaded));
         let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
         assert!(!jar.exists());
@@ -1126,7 +1096,7 @@ mod upgrade_tests {
             let states = ModStates::read(&dir, &listed(&[(&old, state)]), &[]);
 
             let downloaded = vec![new.to_modlist_entry(ModState::DownloadFailed)];
-            remove_dropped_mods(&dir, &["a.jar".to_string()], &["a.jar".to_string()], &downloaded);
+            remove_dropped_mods(&dir, &["a.jar".to_string()], &arrived_paths(std::slice::from_ref(&new), &downloaded));
             let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
             assert!(
@@ -1138,6 +1108,24 @@ mod upgrade_tests {
         }
     }
 
+    /// A pack may list a mod and ship it in its overrides too. When the listed
+    /// one fails to download, the override under that name is still the new one.
+    #[test]
+    fn an_override_is_kept_when_the_listed_mod_of_that_name_failed() {
+        let dir = temp_dir("failed-but-shipped");
+        let new = mod_file("core.jar", 10, 200);
+        let jar = dir.join("mods").join("core.jar");
+        std::fs::write(&jar, b"override").expect("extract override");
+        let downloaded = [new.to_modlist_entry(ModState::DownloadFailed)];
+
+        let arrived = arrived_paths(&[new], &downloaded);
+        let kept = [arrived.as_slice(), &["mods/core.jar".to_string()]].concat();
+        remove_dropped_mods(&dir, &["core.jar".to_string()], &kept);
+
+        assert!(jar.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Windows and macOS reach one file by either spelling, so a mod that comes
     /// back with other letter case is the file just written, not a dropped one.
     #[cfg(any(windows, target_os = "macos"))]
@@ -1147,7 +1135,7 @@ mod upgrade_tests {
         let jar = dir.join("mods").join("core.jar");
         std::fs::write(&jar, b"new").expect("write jar");
 
-        remove_dropped_mods(&dir, &["Core.jar".to_string()], &["core.jar".to_string()], &[]);
+        remove_dropped_mods(&dir, &["Core.jar".to_string()], &["mods/core.jar".to_string()]);
 
         assert!(jar.exists());
         std::fs::remove_dir_all(&dir).ok();
