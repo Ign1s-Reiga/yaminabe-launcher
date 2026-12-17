@@ -120,23 +120,29 @@ fn LinkModal(
         });
     };
 
-    let on_link = move |_| {
-        let paths = staged.get_untracked();
-        if paths.is_empty() || linking.get_untracked() { return; }
+    // Link the staged files, or the one picked for `entry_name`.
+    let link = move |paths: Vec<String>, entry_name: Option<String>| {
+        // The file picker can outlive this modal, which disposes the signals.
+        let Some(iid) = instance_id.try_get_value() else { return };
+        if paths.is_empty() || linking.try_get_untracked() != Some(false) { return; }
         linking.set(true);
         message.set(None);
-        let iid = instance_id.get_value();
+        let from_staged = entry_name.is_none();
         leptos::task::spawn_local(async move {
-            match call_link_mods(iid, paths).await {
+            match call_link_mods(iid, paths, entry_name).await {
                 Ok(outcome) => {
                     linking.set(false);
-                    staged.set(vec![]);
+                    if from_staged {
+                        staged.set(vec![]);
+                    }
                     // Leaving the page meanwhile disposed the callbacks.
                     if !outcome.linked.is_empty() {
                         on_linked.try_run(());
                     }
                     if outcome.unmatched.is_empty() {
-                        on_close.try_run(());
+                        if from_staged {
+                            on_close.try_run(());
+                        }
                     } else {
                         message.set(Some(format!(
                             "Linked {}. {} file(s) matched no pending mod.",
@@ -149,6 +155,14 @@ fn LinkModal(
                     linking.set(false);
                     message.set(Some(e));
                 }
+            }
+        });
+    };
+    let on_link = move |_| link(staged.get_untracked(), None);
+    let choose = move |entry_name: String| {
+        leptos::task::spawn_local(async move {
+            if let Ok(paths) = call_pick_mod_files().await {
+                link(paths.into_iter().take(1).collect(), Some(entry_name));
             }
         });
     };
@@ -257,14 +271,17 @@ fn LinkModal(
                         "These could not be downloaded automatically. The author may have \
                          disabled third-party downloads, or the site publishes no checksum \
                          to verify them by. Supply your own copies to finish setting up \
-                         this instance."
+                         this instance. \"Choose file…\" accepts any copy you pick."
                     </p>
 
                     <p class=label>"Needs linking"</p>
                     <ul class=needed_list>
                         {move || failed.get().into_iter().map(|m| {
-                            let name = m.file_name;
-                            let title = name.clone();
+                            // With no checksum, the recorded file name may be made up.
+                            let choosable = m.sha1.is_empty();
+                            let name = if choosable { m.display_name().to_string() } else { m.file_name.clone() };
+                            let entry_name = StoredValue::new(m.file_name.clone());
+                            let title = m.file_name;
                             let source = m.source;
                             // A hand-added file has no project page to open.
                             let has_page = source.is_managed();
@@ -273,6 +290,16 @@ fn LinkModal(
                             view! {
                                 <li class=needed_item title=title>
                                     <span class=needed_name>{name}</span>
+                                    {choosable.then(|| view! {
+                                        <Button
+                                            variant=ButtonVariant::Text
+                                            size=ButtonSize::Small
+                                            disabled=linking
+                                            on_click=Callback::new(move |_| choose(entry_name.get_value()))
+                                        >
+                                            "Choose file…"
+                                        </Button>
+                                    })}
                                     {has_page.then(move || view! {
                                         <span
                                             class=open_btn
