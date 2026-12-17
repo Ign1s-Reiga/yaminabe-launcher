@@ -252,10 +252,9 @@ fn is_unchanged(previous: &ModListEntry, file: &MrpackFile) -> bool {
     !previous.sha1.is_empty() && previous.sha1.eq_ignore_ascii_case(&file.hashes.sha1)
 }
 
-/// What this version installs through its index or its overrides, keyed by
-/// [`path_key`]. The index is resolved as [`sync_pack_files`] resolves each
-/// path, so the spellings compare.
-fn claimed_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]) -> HashSet<String> {
+/// What this version installs through its index or its overrides. The index is
+/// resolved as [`sync_pack_files`] resolves each path, so the spellings compare.
+fn pack_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]) -> Vec<String> {
     index
         .files
         .iter()
@@ -263,8 +262,12 @@ fn claimed_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]
         .filter_map(|file| safe_destination(instance_path, &file.path))
         .filter_map(|dest| relative_path(instance_path, &dest))
         .chain(overrides.iter().cloned())
-        .map(|relative| path_key(&relative))
         .collect()
+}
+
+/// The [`pack_paths`], keyed by [`path_key`].
+fn claimed_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]) -> HashSet<String> {
+    pack_paths(index, instance_path, overrides).iter().map(|path| path_key(path)).collect()
 }
 
 /// Remove what the previous version left at a path this run claims but could
@@ -700,8 +703,14 @@ async fn upgrade_into(
     // Read before the downloads: what the overrides ship is part of what this
     // version claims, which the downloads, the clean-up and the states consult.
     let shipped_overrides = override_paths(&mut prepared.archive, &OVERRIDE_TREES, instance_path)?;
+    let pack_paths = pack_paths(&prepared.index, instance_path, &shipped_overrides);
     let claimed = claimed_paths(&prepared.index, instance_path, &shipped_overrides);
     let states = ModStates::read(instance_path, &previous, &installed_before);
+    // An upgrade that stops partway is tried again, and that try reads off disk
+    // which mods are off, so a new file beside its disabled copy is turned off.
+    let keep_off = || {
+        align_states(instance_path, pack_paths.iter().map(|path| (path.as_str(), None)), &states, &claimed);
+    };
 
     emit_progress(app_handle, id, instance_name, "Updating mods", false, None);
     let synced = sync_pack_files(
@@ -722,7 +731,8 @@ async fn upgrade_into(
             );
         },
     )
-    .await?;
+    .await
+    .inspect_err(|_| keep_off())?;
 
     // Only now that the new files are down: a failure before this point leaves
     // the old instance intact rather than stripped of mods it still lists.
@@ -741,7 +751,9 @@ async fn upgrade_into(
     );
 
     emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    extract_overrides(&mut prepared.archive, instance_path)?;
+    let extracted = extract_overrides(&mut prepared.archive, instance_path);
+    keep_off();
+    extracted?;
 
     // The lookup that names the new files also says which project each comes
     // from, which is how a mod's new version, under a new name, is matched to
