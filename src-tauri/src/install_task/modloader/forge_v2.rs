@@ -10,7 +10,6 @@ use yaminabe_launcher_shared::datamodels::{Library, ClientManifest};
 use crate::{bin_dir, libraries_dir, temp_dir, versions_dir};
 use crate::http_utils::{download_resource, sha1_hex, verify_sha1};
 use crate::install_task::{installer_archive, maven_coord_to_path, run_within, INSTALLER_TIME_LIMIT};
-use super::version_manifest_path;
 
 #[derive(Deserialize)]
 struct InstallProfileV2 {
@@ -235,10 +234,12 @@ pub async fn install(
         }
     }
 
-    // Written last: callers skip the installer once this folder exists, so a
-    // failed processor must leave it absent for the next try to run them again.
-    std::fs::create_dir_all(versions_dir().join(&version_id))?;
-    std::fs::write(version_manifest_path(&version_id), &version_json_text)?;
+    // Written last, and put in place by one rename: callers skip the installer
+    // once this folder exists, so it must not appear before the manifest is whole.
+    let staging = versions_dir().join(format!("{version_id}.tmp"));
+    std::fs::create_dir_all(&staging)?;
+    std::fs::write(staging.join(format!("{version_id}.json")), &version_json_text)?;
+    std::fs::rename(&staging, versions_dir().join(&version_id))?;
 
     info!("Installed {loader} via native processors ({})", installer_path.display());
     Ok(version_id)
