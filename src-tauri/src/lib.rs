@@ -301,10 +301,11 @@ pub fn run() {
                 Err(e) => warn!("failed to register native keyring store: {e}")
             }
 
-            // A first start has no settings.json yet. An unreadable one is moved
-            // to settings.json.bak, so the next save does not overwrite it.
+            // A first start has no settings.json yet. An unreadable one is moved to
+            // a backup named by the time, so no save or later bad start replaces it.
             let mut settings: AppSettings = json::read_json_or_default(settings_path()).unwrap_or_else(|e| {
-                let backup = settings_path().with_extension("json.bak");
+                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                let backup = settings_path().with_extension(format!("json.{secs}.bak"));
                 warn!("cannot read the settings in {}, moving it to {}: {e}", settings_path().display(), backup.display());
                 if let Err(e) = std::fs::rename(settings_path(), &backup) {
                     warn!("cannot move the unreadable settings to {}: {e}", backup.display());
