@@ -5,7 +5,7 @@ use super::super::pack_files::{
     align_states, disabled_path, installed_entries, override_paths, pack_files_file, path_key,
     remove_dropped, safe_destination, ModStates,
 };
-use super::api::{fetch_project_summaries, resolve_project_files};
+use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
 use super::manifest::{
     manifest_file_ids, read_manifest, resolve_loader, ManifestFilesItem, ModpackManifest,
 };
@@ -125,21 +125,28 @@ async fn unserved_files(
         .into_iter()
         .map(|file| {
             warn!("CurseForge no longer serves file {} of project {}", file.file_id, file.project_id);
-            let project = projects.get(&file.project_id);
-            ProjectFileInfo {
-                source: DownloadSource::CurseForge { project_id: file.project_id, file_id: file.file_id },
-                target: ProjectFileTarget::Mod,
-                release_type: ProjectFileReleaseType::Unknown,
-                file_name: format!("curseforge-{}-{}.jar", file.project_id, file.file_id),
-                download_url: None,
-                display_name: String::new(),
-                project_name: project.map(|p| p.name.clone()).unwrap_or_default(),
-                icon_url: project.and_then(|p| p.icon_url.clone()),
-                sha1: String::new(),
-                size: 0,
-            }
+            stand_in(file, projects.get(&file.project_id))
         })
         .collect()
+}
+
+/// The stand-in for one unserved file, of the kind its project is. A project
+/// that could not be looked up counts as a mod, like most files a pack lists.
+fn stand_in(file: &ManifestFilesItem, project: Option<&ProjectSummary>) -> ProjectFileInfo {
+    let target = project.map_or(ProjectFileTarget::Mod, |p| p.target);
+    let extension = if target == ProjectFileTarget::Mod { "jar" } else { "zip" };
+    ProjectFileInfo {
+        source: DownloadSource::CurseForge { project_id: file.project_id, file_id: file.file_id },
+        target,
+        release_type: ProjectFileReleaseType::Unknown,
+        file_name: format!("curseforge-{}-{}.{extension}", file.project_id, file.file_id),
+        download_url: None,
+        display_name: String::new(),
+        project_name: project.map(|p| p.name.clone()).unwrap_or_default(),
+        icon_url: project.and_then(|p| p.icon_url.clone()),
+        sha1: String::new(),
+        size: 0,
+    }
 }
 
 /// The names a version's overrides put straight into `mods/`, spelled as the
@@ -864,6 +871,18 @@ mod upgrade_tests {
         let missing = unserved(&manifest, &[mod_file("a.jar", 10, 100)]);
         let ids: Vec<(u32, u32)> = missing.iter().map(|file| (file.project_id, file.file_id)).collect();
         assert_eq!(ids, [(20, 200)]);
+
+        let pack = super::ProjectSummary {
+            target: ProjectFileTarget::ResourcePack,
+            name: "Faithful".to_string(),
+            summary: String::new(),
+            icon_url: None,
+            website_url: String::new(),
+        };
+        let file = super::stand_in(missing[0], Some(&pack));
+        assert_eq!((file.target, file.file_name.as_str()), (ProjectFileTarget::ResourcePack, "curseforge-20-200.zip"));
+        let file = super::stand_in(missing[0], None);
+        assert_eq!((file.target, file.file_name.as_str()), (ProjectFileTarget::Mod, "curseforge-20-200.jar"));
     }
 
     /// A pack can move a mod between its manifest and its overrides, or ship a
