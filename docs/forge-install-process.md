@@ -43,8 +43,8 @@ Both `ensure_*` functions follow the same shape:
 2. Read the authoritative `version_id` out of the installer **before** deciding
    whether to skip (so re-installs are idempotent).
 3. Run the appropriate install pipeline if the version is not already present.
-4. Always run `pre_download_libraries` afterward to backfill anything the
-   install step left out.
+4. Always run `ensure_libraries` afterward to backfill anything the install step
+   left out.
 
 ## Step 1 — Downloading the installer
 
@@ -211,18 +211,19 @@ JRE.
 
 ## Step 4 — Library pre-download / backfill
 
-After either pipeline, `ensure_*` calls a `pre_download_libraries`:
+After either pipeline, `ensure_*` calls the shared
+`install_task::ensure_libraries`, which also runs again before every launch. It
+walks `versions/<id>/<id>.json` and the version it inherits from, and handles
+both manifest schemas:
 
-- `forge_v2::pre_download_libraries` walks `versions/<id>/<id>.json` and
-  downloads every library with a non-empty `downloads.artifact.url`. Entries
-  with an empty `url` (notably the patched `forge-…:client` jar, produced
-  locally by the processors) are skipped.
-- The shared `install_task::ensure_libraries` (run again before launch) handles
-  both manifest schemas — modern `downloads.artifact` entries and legacy bare
-  maven-coordinate entries (whose jar lives at `<url base>/<maven path>`,
-  defaulting to `https://libraries.minecraft.net/`). It skips natives-bearing
-  entries (those classifier jars are unpacked by `extract_natives`, not put on
-  the classpath) and anything already on disk, so it is safe to re-run.
+- Modern `downloads.artifact` entries. One with an empty `url` (notably the
+  patched `forge-…:client` jar, produced locally by the processors) is skipped.
+- Legacy bare maven-coordinate entries, whose jar lives at
+  `<url base>/<maven path>`, defaulting to `https://libraries.minecraft.net/`.
+
+For a natives-bearing entry it downloads the Windows classifier jar, which
+`extract_natives` unpacks before launch. Anything already on disk is skipped, so
+it is safe to re-run.
 
 `maven_coord_to_path` (`mod.rs`) converts
 `group:artifact:version[:classifier][@ext]` into the relative `libraries/` path,
