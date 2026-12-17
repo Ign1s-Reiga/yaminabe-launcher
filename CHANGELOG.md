@@ -22,7 +22,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   no token behind when a sign-in fails.
 - Keep every settings file that cannot be read, named by time such as
   settings.json.1797490800.bak. A second one replaced the first.
-- Prevent two saves at the same moment from damaging settings or an instance.
+- Prevent two saves at the same moment from damaging settings or an instance,
+  and try a save again when another program, such as an antivirus, blocks it.
 - Run a Forge 1.13+ or NeoForge install again when it stopped while its last
   file was written, accept every checksum Forge lists for a library, and say
   when an install failed because Forge's version list could not be read.
