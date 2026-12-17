@@ -239,7 +239,7 @@ pub async fn install(
     let staging = versions_dir().join(format!("{version_id}.tmp"));
     std::fs::create_dir_all(&staging)?;
     std::fs::write(staging.join(format!("{version_id}.json")), &version_json_text)?;
-    std::fs::rename(&staging, versions_dir().join(&version_id))?;
+    crate::json::replace_file(&staging, &versions_dir().join(&version_id))?;
 
     info!("Installed {loader} via native processors ({})", installer_path.display());
     Ok(version_id)

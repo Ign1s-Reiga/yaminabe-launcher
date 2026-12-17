@@ -48,8 +48,9 @@ pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(),
 }
 
 /// Rename `from` over `to`. Windows refuses that while another program, such as
-/// a virus scanner, has `to` open, so it is tried again for up to a second.
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// a virus scanner, has `to` open, or for a folder any file in `from`, so it is
+/// tried again for up to a second.
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
     for _ in 0..20 {
@@ -65,7 +66,7 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_json, write_json};
+    use super::{read_json, replace_file, write_json};
 
     #[test]
     fn writing_replaces_the_file_and_leaves_no_temp_file() {
@@ -101,6 +102,26 @@ mod tests {
         write_json(&path, &vec![3]).unwrap();
         release.join().unwrap();
         assert_eq!(read_json::<Vec<u32>>(&path).unwrap(), [3]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Windows won't rename a folder while any file in it is open, even with full
+    /// sharing, as a virus scanner may do with a file just written.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_rename_waits_for_a_program_that_has_a_file_in_it_open() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-json-folder-{}", std::process::id()));
+        let staging = dir.join("1.20.1-forge.tmp");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("1.20.1-forge.json"), "{}").unwrap();
+        let held = std::fs::File::open(staging.join("1.20.1-forge.json")).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        replace_file(&staging, &dir.join("1.20.1-forge")).unwrap();
+        release.join().unwrap();
+        assert!(dir.join("1.20.1-forge").join("1.20.1-forge.json").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
