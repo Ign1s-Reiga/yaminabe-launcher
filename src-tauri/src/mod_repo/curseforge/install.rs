@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::pack_files::{
     align_states, disabled_path, installed_entries, override_paths, pack_files_file, path_key,
-    remove_dropped, safe_destination, ModStates,
+    remove_dropped, safe_destination, untracked_files, write_untracked_files, ModStates,
 };
 use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
 use super::manifest::{
@@ -199,6 +199,17 @@ fn arrived_paths(new_files: &[ProjectFileInfo], downloaded: &[ModListEntry]) -> 
         .map(|entry| format!("{}/{}", entry.target.directory(), entry.file_name))
         .collect();
     new_files.iter().map(relative_of).filter(|path| !failed.contains(path)).collect()
+}
+
+/// The files that arrived and get no mod-list row, as CurseForge file id → path.
+fn untracked_arrivals(files: &[ProjectFileInfo], downloaded: &[ModListEntry]) -> HashMap<u32, String> {
+    let arrived: HashSet<String> = arrived_paths(files, downloaded).into_iter().collect();
+    files
+        .iter()
+        .filter(|file| !file.target.tracks_modlist())
+        .filter_map(|file| Some((file.source.curseforge_ids()?.1, relative_of(file))))
+        .filter(|(_, path)| arrived.contains(path))
+        .collect()
 }
 
 /// The new version's mod-list rows, each in the state the user left its old
@@ -477,9 +488,10 @@ async fn finish_install(
     let unserved = unserved_files(&prepared.manifest, &files, api_key, &state.http_client).await;
     files.extend(unserved);
     let modlist_entries =
-        crate::mod_repo::download_project_files(files, instance_path, &state.http_client).await?;
+        crate::mod_repo::download_project_files(files.clone(), instance_path, &state.http_client).await?;
 
     emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
+    write_untracked_files(instance_path, &untracked_arrivals(&files, &modlist_entries))?;
     upsert_modlist_entries(instance_path, modlist_entries)?;
     write_json(pack_files_file(instance_path), &prepared.shipped_overrides)?;
 
@@ -625,6 +637,10 @@ pub async fn upgrade_modpack(
     // Read before the overrides are extracted over the instance: they and the
     // downloads both rewrite the files that say which mods are off.
     let states = ModStates::read(&instance_path, &previous, &overrides_before);
+    let untracked_before = untracked_files(&instance_path);
+    let is_held = |file: &ProjectFileInfo| {
+        file.source.curseforge_ids().is_some_and(|(_, file_id)| untracked_before.contains_key(&file_id))
+    };
 
     let prepared = prepare_modpack(
         app_handle,
@@ -674,7 +690,7 @@ pub async fn upgrade_modpack(
     let mut new_files = resolve_project_files(&new_ids, &api_key, http_client).await?;
     new_files.extend(installed_unserved(&previous, &new_set, &new_files));
     let mut unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
-    unserved.retain(|file| !already_linked(&instance_path, file));
+    unserved.retain(|file| !is_held(file) && !already_linked(&instance_path, file));
     new_files.extend(unserved);
 
     // `to_add` mixes new mods and (all) resource packs — resource packs are never
@@ -687,6 +703,8 @@ pub async fn upgrade_modpack(
                 .curseforge_ids()
                 .is_some_and(|(_, fid)| to_add.contains(&fid))
         })
+        // Without a hash it cannot be downloaded, only supplied by the user once.
+        .filter(|file| !(file.sha1.is_empty() && is_held(file)))
         .cloned()
         .collect();
     let downloaded =
@@ -711,9 +729,12 @@ pub async fn upgrade_modpack(
         &claimed,
         &arrived,
     );
+    let mut untracked = untracked_arrivals(&new_files, &downloaded);
+    untracked.extend(untracked_before.into_iter().filter(|(file_id, _)| new_set.contains(file_id)));
     let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states, &overrides_after);
 
     emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
+    write_untracked_files(&instance_path, &untracked)?;
     replace_modlist_entries_for_file_ids(
         &instance_path,
         &old_ids,
@@ -933,6 +954,29 @@ mod upgrade_tests {
         std::fs::write(dir.join("mods").join("curseforge-30-300.jar"), b"jar").expect("write jar");
         assert!(super::already_linked(&dir, &pack));
         assert!(!super::already_linked(&dir, &mod_file("curseforge-30-300.jar", 30, 300)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The mod list does not track a resource pack, so the record answers whether
+    /// the instance holds it. One that failed, or was deleted since, is not held.
+    #[test]
+    fn a_resource_pack_that_arrived_is_remembered() {
+        let dir = temp_dir("untracked");
+        std::fs::create_dir_all(dir.join("resourcepacks")).expect("create dir");
+        let pack = |name: &str, file_id| ProjectFileInfo {
+            target: ProjectFileTarget::ResourcePack,
+            ..mod_file(name, 20, file_id)
+        };
+        let files = [pack("kept.zip", 200), pack("failed.zip", 201), pack("deleted.zip", 202), mod_file("a.jar", 10, 100)];
+        for name in ["kept.zip", "failed.zip"] {
+            std::fs::write(dir.join("resourcepacks").join(name), b"zip").expect("write pack");
+        }
+        let downloaded = [files[1].to_modlist_entry(ModState::DownloadFailed)];
+
+        super::write_untracked_files(&dir, &super::untracked_arrivals(&files, &downloaded)).expect("record");
+
+        let held = super::untracked_files(&dir);
+        assert_eq!(held, HashMap::from([(200, "resourcepacks/kept.zip".to_string())]));
         std::fs::remove_dir_all(&dir).ok();
     }
 

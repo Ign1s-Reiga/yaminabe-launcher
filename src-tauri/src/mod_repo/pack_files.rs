@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::instance::{is_current_dir, is_launcher_dir, is_parent_dir, modlist_file};
 use crate::http_utils::sha1_hex;
-use crate::json::read_json_or_default;
+use crate::json::{read_json_or_default, write_json};
 use log::warn;
 use yaminabe_launcher_shared::datamodels::{ModListEntry, ProjectFileTarget, ProjectId};
 use yaminabe_launcher_shared::error::Error;
@@ -328,6 +328,28 @@ pub fn owned_names(
 /// only its overrides here; its mod list accounts for the rest.
 pub fn pack_files_file(instance_path: &Path) -> PathBuf {
     instance_path.join(".launcher").join("pack_files.json")
+}
+
+/// Where the files a CurseForge pack lists outside the mod list are recorded,
+/// such as resource packs.
+fn untracked_files_file(instance_path: &Path) -> PathBuf {
+    instance_path.join(".launcher").join("untracked_files.json")
+}
+
+/// CurseForge file id → path, for the recorded files that are still on disk. A
+/// record that cannot be read counts as empty: the files are only asked for again.
+pub fn untracked_files(instance_path: &Path) -> HashMap<u32, String> {
+    let mut files: HashMap<u32, String> = read_json_or_default(untracked_files_file(instance_path))
+        .unwrap_or_else(|e| {
+            warn!("cannot read which resource packs {} holds: {e}", instance_path.display());
+            HashMap::new()
+        });
+    files.retain(|_, path| safe_destination(instance_path, path).is_some_and(|dest| dest.exists()));
+    files
+}
+
+pub fn write_untracked_files(instance_path: &Path, files: &HashMap<u32, String>) -> Result<(), Error> {
+    write_json(untracked_files_file(instance_path), files)
 }
 
 /// A file's location as the pack list records it: instance-relative, with

@@ -18,6 +18,8 @@ mod curseforge;
 mod modrinth;
 mod pack_files;
 
+pub use pack_files::{untracked_files, write_untracked_files};
+
 pub async fn search_projects(
     option: &SearchOptions,
     client: &Client,

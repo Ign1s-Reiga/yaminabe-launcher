@@ -265,7 +265,7 @@ pub fn link_mods(
         let target_dir = instance_dir.join(target.directory());
         std::fs::create_dir_all(&target_dir)?;
         std::fs::write(target_dir.join(&file_name), &bytes)?;
-        linked.push(file_name);
+        linked.push(file_name.clone());
         if target.tracks_modlist() {
             modlist[index].state = ModState::Enabled;
             // Same gap as a download: with no published size, the copy just
@@ -273,8 +273,11 @@ pub fn link_mods(
             if modlist[index].size == 0 {
                 modlist[index].size = bytes.len() as u64;
             }
-        } else {
-            modlist.remove(index);
+        } else if let Some((_, file_id)) = modlist.remove(index).source.curseforge_ids() {
+            // With its row gone, the record is what tells an upgrade it is here.
+            let mut untracked = mod_repo::untracked_files(&instance_dir);
+            untracked.insert(file_id, format!("{}/{file_name}", target.directory()));
+            mod_repo::write_untracked_files(&instance_dir, &untracked)?;
         }
     }
     if !linked.is_empty() {
