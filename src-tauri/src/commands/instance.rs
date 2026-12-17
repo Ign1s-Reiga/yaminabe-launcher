@@ -377,6 +377,7 @@ fn scan_instances(root: &Path) -> Result<InstanceList, Error> {
             Ok(meta) => list.instances.push(meta),
             Err(e) => list.skipped.push(SkippedInstance {
                 folder: entry.file_name().to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
                 reason: skip_reason(&e),
             }),
         }
@@ -733,6 +734,7 @@ mod scan_tests {
         assert_eq!(names, vec!["Good", "Legacy"]);
         let folders: Vec<&str> = list.skipped.iter().map(|s| s.folder.as_str()).collect();
         assert_eq!(folders, vec!["cached", "malformed", "missing"]);
+        assert_eq!(list.skipped[0].path, root.join("cached").to_string_lossy());
         assert_eq!(list.skipped[0].reason, "instance.json is missing");
         assert!(list.skipped[1].reason.starts_with("instance.json is malformed"), "{}", list.skipped[1].reason);
         assert_eq!(list.skipped[2].reason, "instance.json is missing");

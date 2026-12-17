@@ -60,7 +60,7 @@ pub fn App() -> impl IntoView {
     let refresh: RwSignal<u32> = RwSignal::new(0);
     let toasts = Toasts::provide();
     // Each skipped folder is reported once, or every reload would raise the same
-    // toast again. Changing the Instance Root can bring new ones.
+    // toast again. Kept by full path, as a new Instance Root can hold the same name.
     let skipped_reported: StoredValue<Vec<String>> = StoredValue::new(vec![]);
 
     Effect::new(move |_| {
@@ -71,8 +71,8 @@ pub fn App() -> impl IntoView {
             match ipc::call_noargs::<InstanceList>("get_instances").await {
                 Ok(list) => {
                     let mut skipped = list.skipped;
-                    skipped.retain(|s| !skipped_reported.with_value(|r| r.contains(&s.folder)));
-                    skipped_reported.update_value(|r| r.extend(skipped.iter().map(|s| s.folder.clone())));
+                    skipped.retain(|s| !skipped_reported.with_value(|r| r.contains(&s.path)));
+                    skipped_reported.update_value(|r| r.extend(skipped.iter().map(|s| s.path.clone())));
                     report_skipped(toasts, &skipped);
                     instances.set(list.instances);
                 }

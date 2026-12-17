@@ -77,6 +77,9 @@ pub struct InstanceList {
 pub struct SkippedInstance {
     /// The instance's folder name under the install directory.
     pub folder: String,
+    /// Its full path, which tells it apart from a folder of the same name
+    /// under an earlier Instance Root.
+    pub path: String,
     /// Why it was skipped: missing, unreadable, or malformed.
     pub reason: String,
 }
