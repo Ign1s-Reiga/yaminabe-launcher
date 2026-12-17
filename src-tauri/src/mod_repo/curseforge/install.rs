@@ -729,8 +729,7 @@ pub async fn upgrade_modpack(
 
     // Everything the new pack ships is now on disk, so the old versions can go,
     // and only then does each new one take the state its old one was left in.
-    // A mod the new version ships as an override instead was just extracted
-    // under its old name, so it is not one the pack dropped.
+    // A mod that moved into the overrides was just extracted, not dropped.
     let kept_names: Vec<String> = new_files_names
         .iter()
         .map(String::as_str)

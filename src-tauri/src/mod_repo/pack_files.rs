@@ -265,8 +265,7 @@ pub fn align_states<'a>(
     turned_off
 }
 
-/// The instance-relative paths an override tree would write **into a directory
-/// the pack owns**, read without writing any of them.
+/// The paths an override tree would write into a directory the pack owns.
 ///
 /// An upgrade needs these before it deletes anything: a file the new version
 /// ships as an override is not a file it dropped, and one the old version
