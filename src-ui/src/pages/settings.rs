@@ -51,7 +51,7 @@ pub fn SettingsPage() -> impl IntoView {
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
             match do_save(settings).await {
-                Ok(_)  => {
+                Ok(_) => {
                     save_state.set(SaveState::Ok);
                     // Library lists what is under the Instance Root, which may have changed.
                     refresh.update(|n| *n += 1);
