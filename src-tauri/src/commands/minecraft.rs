@@ -4,6 +4,8 @@ use yaminabe_launcher_shared::datamodels::{GameVersion, LoaderVersion, ReleaseTy
 use yaminabe_launcher_shared::error::Error;
 use crate::{versions_dir, AppState};
 use crate::http_utils::{fetch_json, rejected_status};
+use log::warn;
+use std::collections::HashMap;
 
 const VERSION_MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
@@ -85,7 +87,40 @@ pub async fn fetch_loader_versions(
     let mut loaders = fetch_json(client, &url).send::<Response>().await?.loaders;
     // FTB lists some versions oldest-first, and the wizard picks the first one.
     loaders.sort_by_cached_key(|l| std::cmp::Reverse(version_key(&l.version)));
+    if kind == "forge"
+        && let Some(recommended) = forge_recommended(client, mc_version).await
+    {
+        put_first(&mut loaders, &recommended);
+    }
     Ok(loaders)
+}
+
+/// The build Forge recommends for `mc_version`, from its promotions list. Its
+/// newest build is often ahead of that one and not yet recommended.
+async fn forge_recommended(client: &reqwest::Client, mc_version: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Promotions {
+        promos: HashMap<String, String>,
+    }
+    let url = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
+    match fetch_json(client, url).send::<Promotions>().await {
+        Ok(mut promotions) => promotions.promos.remove(&format!("{mc_version}-recommended")),
+        Err(e) => {
+            warn!("cannot read Forge's recommended builds: {e}");
+            None
+        }
+    }
+}
+
+/// Move `build` to the front. FTB lists some builds with a suffix, such as
+/// `10.13.4.1614-1.7.10` for Forge's `10.13.4.1614`.
+fn put_first(loaders: &mut [LoaderVersion], build: &str) {
+    let is_build = |l: &LoaderVersion| {
+        l.version.strip_prefix(build).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    };
+    if let Some(i) = loaders.iter().position(is_build) {
+        loaders[..=i].rotate_right(1);
+    }
 }
 
 /// Numeric parts of a loader version before any `-` suffix, for sorting:
@@ -118,7 +153,8 @@ pub async fn get_modloader_versions(
 
 #[cfg(test)]
 mod tests {
-    use super::version_key;
+    use yaminabe_launcher_shared::datamodels::LoaderVersion;
+    use super::{put_first, version_key};
 
     #[test]
     fn loader_versions_sort_newest_first() {
@@ -131,5 +167,21 @@ mod tests {
             newest_first(vec!["10.12.2.1149-prerelease", "10.13.4.1448-1.7.10", "10.13.4.1614-1.7.10"]),
             ["10.13.4.1614-1.7.10", "10.13.4.1448-1.7.10", "10.12.2.1149-prerelease"],
         );
+    }
+
+    #[test]
+    fn the_recommended_forge_build_comes_first() {
+        let loader = |version: &str| LoaderVersion {
+            id: 0,
+            version: version.into(),
+            game_version: "1.7.10".into(),
+            loader_type: "forge".into(),
+        };
+        let mut loaders = vec![loader("10.13.4.1614-1.7.10"), loader("10.13.4.1558-1.7.10"), loader("10.13.4.155-1.7.10")];
+        put_first(&mut loaders, "10.13.4.155");
+        let versions: Vec<&str> = loaders.iter().map(|l| l.version.as_str()).collect();
+        assert_eq!(versions, ["10.13.4.155-1.7.10", "10.13.4.1614-1.7.10", "10.13.4.1558-1.7.10"]);
+        put_first(&mut loaders, "47.4.28");
+        assert_eq!(loaders[0].version, "10.13.4.155-1.7.10");
     }
 }
