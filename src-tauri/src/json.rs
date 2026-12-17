@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -33,11 +34,33 @@ pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(),
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}-{}.tmp", std::process::id(), NEXT_TMP.fetch_add(1, Ordering::Relaxed)));
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let text = serde_json::to_string_pretty(value)?;
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| replace_file(tmp.as_ref(), path));
+    if written.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    Ok(written?)
+}
+
+/// Rename `from` over `to`. Windows refuses that while another program, such as
+/// a virus scanner, has `to` open, so it is tried again for up to a second.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    for _ in 0..20 {
+        match std::fs::rename(from, to) {
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 #[cfg(test)]
@@ -52,6 +75,32 @@ mod tests {
         write_json(&path, &vec![2, 3]).unwrap();
         assert_eq!(read_json::<Vec<u32>>(&path).unwrap(), [2, 3]);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Another program may have the file open for a moment. A save waits for it,
+    /// and one that has to give up leaves no temp file behind.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_a_program_that_has_the_file_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ: u32 = 1;
+        let dir = std::env::temp_dir().join(format!("yaminabe-json-open-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        write_json(&path, &vec![1]).unwrap();
+        let open = || std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(&path).unwrap();
+
+        let held = open();
+        assert!(write_json(&path, &vec![2]).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        write_json(&path, &vec![3]).unwrap();
+        release.join().unwrap();
+        assert_eq!(read_json::<Vec<u32>>(&path).unwrap(), [3]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
