@@ -50,6 +50,9 @@ pub fn LinkNoticeCard(
     };
     let count = move || failed.get().len();
     let has_failed = move || !failed.get().is_empty();
+    // Linking the last file only hides the dialog. Left open, it would come back
+    // by itself with the next failed download.
+    Effect::new(move |_| if !has_failed() { open.set(false) });
 
     view! {
         <Show when=has_failed>
