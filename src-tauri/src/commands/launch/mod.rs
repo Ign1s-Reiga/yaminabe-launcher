@@ -645,12 +645,6 @@ mod tests {
     use super::{build_launch_args, LaunchVars};
 
     #[test]
-    fn quoted_jvm_arguments_keep_their_spaces() {
-        let args = super::split_jvm_args(r#" -Xss2M  "-javaagent:C:\Users\John Doe\a.jar" -Dp="C:\Program Files\x" "" -Dq"#);
-        assert_eq!(args, [r"-Xss2M", r"-javaagent:C:\Users\John Doe\a.jar", r"-Dp=C:\Program Files\x", "-Dq"]);
-    }
-
-    #[test]
     fn the_users_memory_and_jvm_arguments_win_over_the_manifest_defaults() {
         let modern = r#"{"mainClass": "net.minecraft.client.main.Main", "arguments": {
             "default-user-jvm": [{"value": ["-Xmx2G", "-XX:+UseG1GC"]}], "jvm": ["-cp", "${classpath}"]
@@ -664,5 +658,11 @@ mod tests {
             assert_eq!(memory.last().unwrap().as_str(), "-Xmx8192M", "{args:?}");
             assert!(args[..main].windows(3).any(|w| w == ["-Xmx8192M", "-XX:+UseZGC", "-Dx=1"]), "{args:?}");
         }
+    }
+
+    #[test]
+    fn quoted_jvm_arguments_keep_their_spaces() {
+        let args = super::split_jvm_args(r#" -Xss2M  "-javaagent:C:\Users\John Doe\a.jar" -Dp="C:\Program Files\x" "" -Dq"#);
+        assert_eq!(args, [r"-Xss2M", r"-javaagent:C:\Users\John Doe\a.jar", r"-Dp=C:\Program Files\x", "-Dq"]);
     }
 }
