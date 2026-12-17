@@ -264,14 +264,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).expect("create dir");
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "cmd", "/C", "echo 1 >started & ping -n 4 127.0.0.1 >nul & echo 1 >late"])
+        cmd.args(["/C", "cmd", "/C", "for /L %i in (1,1,60) do @(echo 1 >>beat & ping -n 2 127.0.0.1 >nul)"])
             .current_dir(&dir);
+        let beats = || std::fs::metadata(dir.join("beat")).map_or(0, |beat| beat.len());
 
         assert!(run_within(&mut cmd, Duration::from_secs(1)).await.is_err());
-        tokio::time::sleep(Duration::from_secs(4)).await;
 
-        assert!(dir.join("started").exists(), "the inner process ran");
-        assert!(!dir.join("late").exists(), "and was stopped with the outer one");
+        let stopped_at = beats();
+        assert!(stopped_at > 0, "the inner process ran");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(beats(), stopped_at, "and was stopped with the outer one");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
