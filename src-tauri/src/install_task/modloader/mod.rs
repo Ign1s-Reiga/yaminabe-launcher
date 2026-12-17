@@ -3,10 +3,10 @@ mod forge_v1;
 mod forge_v2;
 
 use super::installer_archive;
-use crate::http_utils::fetch_json;
+use crate::http_utils::{fetch_json, rejected_status};
 use crate::maven::MavenCoords;
 use crate::{temp_dir, versions_dir};
-use log::info;
+use log::{info, warn};
 use serde::Deserialize;
 use std::path::PathBuf;
 use yaminabe_launcher_shared::datamodels::ModLoader;
@@ -87,14 +87,31 @@ pub async fn ensure_quilt(
     ).await
 }
 
-/// Forge maven artifact version (the `<ver>` in `net.minecraftforge:forge:<ver>`
-/// and in the file path `forge/<ver>/forge-<ver>-installer.jar`).
-///
-/// Always `{mc}-{loader_version}`. The post-`{mc}-` portion of the maven
-/// version (e.g. `-mc172`, `-1.7.10`, `-1.10.0`, or none) varies per era and
-/// is carried by `loader_version` itself; do not try to re-append it here.
-fn forge_maven_version(mc_version: &str, loader_version: &str) -> String {
-    format!("{mc_version}-{loader_version}")
+const FORGE_MAVEN: &str = "https://maven.minecraftforge.net/";
+
+/// Forge maven artifact version (the `<ver>` in `net.minecraftforge:forge:<ver>`)
+/// of `build`, found in the repo's `maven-metadata.xml`. Some eras add a suffix
+/// (`-1.7.10`, `-1.10.0`, `-new`) or a pre-release MC (`1.7.10_pre4`) that a
+/// modpack's plain `10.13.4.1614` does not carry.
+fn forge_maven_version(metadata: &str, mc_version: &str, build: &str) -> Option<String> {
+    metadata
+        .split("<version>")
+        .skip(1)
+        .filter_map(|s| s.split_once("</version>").map(|(v, _)| v))
+        .find(|v| v.split_once('-').is_some_and(|(mc, rest)| {
+            (mc == mc_version || mc.starts_with(&format!("{mc_version}_")))
+                && (rest == build || rest.starts_with(&format!("{build}-")))
+        }))
+        .map(str::to_string)
+}
+
+async fn fetch_forge_metadata(client: &reqwest::Client) -> Result<String, Error> {
+    let metadata_url = format!("{FORGE_MAVEN}net/minecraftforge/forge/maven-metadata.xml");
+    let resp = client.get(&metadata_url).send().await?;
+    if !resp.status().is_success() {
+        return Err(rejected_status(resp.status(), &metadata_url));
+    }
+    resp.text().await.map_err(Error::InvalidResponse)
 }
 
 pub async fn ensure_forge(
@@ -105,12 +122,20 @@ pub async fn ensure_forge(
     let forge_build = loader_version
         .strip_prefix("forge-")
         .unwrap_or(loader_version);
-    let forge_version = forge_maven_version(mc_version, forge_build);
+    let forge_version = match fetch_forge_metadata(client).await {
+        Ok(metadata) => forge_maven_version(&metadata, mc_version, forge_build)
+            .ok_or_else(|| Error::Invalid(format!("Forge {forge_build} is not published for Minecraft {mc_version}")))?,
+        // Most builds carry no suffix, so the plain name still finds their installer.
+        Err(e) => {
+            warn!("cannot read Forge's version list, trying {mc_version}-{forge_build}: {e}");
+            format!("{mc_version}-{forge_build}")
+        }
+    };
 
     // Pre-1.6 (jar-mod era) is unsupported; the installer download 404s for
     // those MC versions, surfacing as a clean network error.
     let installer_path = MavenCoords::new(
-        "https://maven.minecraftforge.net/",
+        FORGE_MAVEN,
         &format!("net.minecraftforge:forge:{forge_version}"),
     ).resource_suffix("installer")
         .download(client, temp_dir()).await?;
@@ -164,8 +189,8 @@ pub async fn ensure_neoforge(
 
     let version_id = read_v2_version(&installer_path)?;
 
-    // Version-dir presence only proves install started; always run
-    // ensure_libraries to backfill anything the installer left out.
+    // The installer writes the version dir last, after its processors ran;
+    // ensure_libraries still backfills any library it left out.
     if versions_dir().join(&version_id).exists() {
         info!("NeoForge {nf_version} already installed, skipping installer");
     } else {
@@ -218,4 +243,27 @@ fn read_v1_version(installer_path: &std::path::Path) -> Result<String, Error> {
 fn read_v2_version(installer_path: &std::path::Path) -> Result<String, Error> {
     let text = installer_archive::read_entry_str(installer_path, "version.json")?;
     Ok(serde_json::from_str::<VersionInfo>(&text)?.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::forge_maven_version;
+
+    const METADATA: &str = "<metadata><versioning><versions>        <version>1.12.2-14.23.5.2859</version>        <version>1.10-12.18.0.2000-1.10.0</version>        <version>1.7.10-10.13.4.1614-1.7.10</version>        <version>1.7.10_pre4-10.12.2.1149-prerelease</version>        </versions></versioning></metadata>";
+
+    #[test]
+    fn a_forge_build_resolves_to_its_maven_version() {
+        let cases = [
+            ("1.12.2", "14.23.5.2859", Some("1.12.2-14.23.5.2859")),
+            ("1.7.10", "10.13.4.1614", Some("1.7.10-10.13.4.1614-1.7.10")),
+            ("1.7.10", "10.13.4.1614-1.7.10", Some("1.7.10-10.13.4.1614-1.7.10")),
+            ("1.10", "12.18.0.2000", Some("1.10-12.18.0.2000-1.10.0")),
+            ("1.7.10", "10.12.2.1149-prerelease", Some("1.7.10_pre4-10.12.2.1149-prerelease")),
+            ("1.7.10", "10.13.4.161", None),
+            ("1.12", "14.23.5.2859", None),
+        ];
+        for (mc, build, expected) in cases {
+            assert_eq!(forge_maven_version(METADATA, mc, build).as_deref(), expected, "{mc} {build}");
+        }
+    }
 }

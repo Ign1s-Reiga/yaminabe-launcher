@@ -82,7 +82,17 @@ pub async fn fetch_loader_versions(
         loaders: Vec<LoaderVersion>,
     }
     let url = format!("https://api.feed-the-beast.com/v1/modpacks/loaders/{mc_version}/{kind}");
-    Ok(fetch_json(client, &url).send::<Response>().await?.loaders)
+    let mut loaders = fetch_json(client, &url).send::<Response>().await?.loaders;
+    // FTB lists some versions oldest-first, and the wizard picks the first one.
+    loaders.sort_by_cached_key(|l| std::cmp::Reverse(version_key(&l.version)));
+    Ok(loaders)
+}
+
+/// Numeric parts of a loader version before any `-` suffix, for sorting:
+/// `10.13.4.1614-1.7.10` → `[10, 13, 4, 1614]`.
+fn version_key(version: &str) -> Vec<u64> {
+    let release = version.split('-').next().unwrap_or_default();
+    release.split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }
 
 #[tauri::command]
@@ -104,4 +114,22 @@ pub async fn get_modloader_versions(
     state: State<'_, AppState>,
 ) -> Result<Vec<LoaderVersion>, Error> {
     fetch_loader_versions(&kind, &mc_version, &state.http_client).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_key;
+
+    #[test]
+    fn loader_versions_sort_newest_first() {
+        let newest_first = |mut versions: Vec<&'static str>| {
+            versions.sort_by_cached_key(|v| std::cmp::Reverse(version_key(v)));
+            versions
+        };
+        assert_eq!(newest_first(vec!["47.0.0", "47.4.29", "47.10.1", "47.4.3"]), ["47.10.1", "47.4.29", "47.4.3", "47.0.0"]);
+        assert_eq!(
+            newest_first(vec!["10.12.2.1149-prerelease", "10.13.4.1448-1.7.10", "10.13.4.1614-1.7.10"]),
+            ["10.13.4.1614-1.7.10", "10.13.4.1448-1.7.10", "10.12.2.1149-prerelease"],
+        );
+    }
 }

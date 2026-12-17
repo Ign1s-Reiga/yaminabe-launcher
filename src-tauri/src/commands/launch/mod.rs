@@ -79,14 +79,18 @@ pub async fn launch_instance(
         instance_meta_file(Path::new(&instance_location))
     ).ok();
 
-    let (instance_jre_path, ram_mb, window_width, window_height) = {
+    let (instance_jre_path, ram_mb, jvm_args, window_width, window_height) = {
         let s = state.settings.read().unwrap();
         let jre = instance_meta.as_ref()
             .and_then(|m| if m.jre_path.is_empty() { None } else { Some(m.jre_path.clone()) });
         let ram = instance_meta.as_ref().map(|m| if m.ram_mb > 0 { m.ram_mb } else { s.memory_mb }).unwrap_or(s.memory_mb);
+        let jvm_args = instance_meta.as_ref()
+            .map(|m| m.jvm_args.clone())
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| s.jvm_args.clone());
         let width = instance_meta.as_ref().map(|m| if m.window_width > 0 { m.window_width } else { s.window_width }).unwrap_or(s.window_width);
         let height = instance_meta.as_ref().map(|m| if m.window_height > 0 { m.window_height } else { s.window_height }).unwrap_or(s.window_height);
-        (jre, ram, width, height)
+        (jre, ram, jvm_args, width, height)
     };
 
     // Clone the selected record out under the mutex; secrets are pulled from
@@ -313,7 +317,7 @@ pub async fn launch_instance(
     // Build the full argument list up front so we can log it verbatim before
     // spawning — useful for diagnosing crashes where Java exits before printing.
     let log_config = log_config_argument(&manifest);
-    let launch_args = build_launch_args(&manifest, &vars, &classpath, &natives_str, ram_mb, log_config);
+    let launch_args = build_launch_args(&manifest, &vars, &classpath, &natives_str, ram_mb, &jvm_args, log_config);
 
     // Gated to debug builds so the live MC bearer token can't reach a user's
     // log viewer; `cmd.args` below still receives the real values. `{:?}`
@@ -416,9 +420,12 @@ async fn resolve_java(
     let Some(component) = manifest.java_version.as_ref().map(|jv| jv.component.clone()) else {
         return Ok("java".to_string());
     };
-    let java_exe = runtimes_dir().join(&component).join("bin").join("java.exe");
-    if !java_exe.exists() {
-        emit_log(app, instance_id, format!("Recommended runtime '{component}' missing; downloading..."));
+    let runtime_dir = runtimes_dir().join(&component);
+    let java_exe = runtime_dir.join("bin").join("java.exe");
+    // `java.exe` alone may be from a cut-off download; only the marker
+    // `download_java_runtime` writes at the end proves the runtime is whole.
+    if !runtime_dir.join(".complete").exists() || !java_exe.exists() {
+        emit_log(app, instance_id, format!("Recommended runtime '{component}' missing or incomplete; downloading..."));
         download_java_runtime(&component, client).await
             .map_err(|e| Error::Invalid(format!("failed to download recommended JRE '{component}': {e}")))?;
     }
@@ -444,37 +451,35 @@ fn log_config_argument(manifest: &ClientManifest) -> Option<String> {
 /// Assemble the JVM + main-class + game argument vector from the merged
 /// manifest. Always launches via mainClass + populated classpath (never
 /// `-jar`): Forge's bootstrap needs `${classpath}` and module-path JVM args
-/// from the manifest, which `-jar` would ignore.
+/// from the manifest, which `-jar` would ignore. The user's memory and
+/// `jvm_args` come after the manifest's JVM flags, since the JVM takes the last.
 fn build_launch_args(
     manifest: &ClientManifest,
     vars: &LaunchVars,
     classpath: &str,
     natives_str: &str,
     ram_mb: u32,
+    jvm_args: &str,
     log_config: Option<String>,
 ) -> Vec<String> {
+    // shortcut: split on whitespace, so a quoted value with spaces breaks; parse quotes if users need them.
+    let user_jvm = ["-Xms512M".to_string(), format!("-Xmx{ram_mb}M")]
+        .into_iter()
+        .chain(jvm_args.split_whitespace().map(str::to_string));
     let mut launch_args: Vec<String> = Vec::new();
     if let Some(args) = &manifest.arguments {
-        let mut jvm_section: Vec<String> = Vec::new();
-        let default_jvm = collect_default_jvm(&args.default_user_jvm);
-        if default_jvm.is_empty() {
-            jvm_section.push("-Xms512M".to_string());
-            jvm_section.push(format!("-Xmx{ram_mb}M"));
-        } else {
-            jvm_section.extend(default_jvm);
-        }
-        jvm_section.extend(process_args(&args.jvm, vars));
-        jvm_section.extend(log_config);
-        launch_args.extend(jvm_section);
+        launch_args.extend(collect_default_jvm(&args.default_user_jvm));
+        launch_args.extend(process_args(&args.jvm, vars));
+        launch_args.extend(log_config);
+        launch_args.extend(user_jvm);
 
         launch_args.push(manifest.main_class.clone());
         launch_args.extend(process_args(&args.game, vars));
     } else {
-        launch_args.push("-Xms512M".to_string());
-        launch_args.push(format!("-Xmx{ram_mb}M"));
         launch_args.push(format!("-Djava.library.path={natives_str}"));
         launch_args.push("-Dminecraft.launcher.brand=yaminabe".to_string());
         launch_args.extend(log_config);
+        launch_args.extend(user_jvm);
         launch_args.push("-cp".to_string());
         launch_args.push(classpath.to_string());
         launch_args.push(manifest.main_class.clone());
@@ -614,4 +619,26 @@ pub async fn kill_instance(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use yaminabe_launcher_shared::datamodels::ClientManifest;
+    use super::{build_launch_args, LaunchVars};
+
+    #[test]
+    fn the_users_memory_and_jvm_arguments_win_over_the_manifest_defaults() {
+        let modern = r#"{"mainClass": "net.minecraft.client.main.Main", "arguments": {
+            "default-user-jvm": [{"value": ["-Xmx2G", "-XX:+UseG1GC"]}], "jvm": ["-cp", "${classpath}"]
+        }}"#;
+        let legacy = r#"{"mainClass": "net.minecraft.launchwrapper.Launch", "minecraftArguments": "--username x"}"#;
+        for manifest in [modern, legacy] {
+            let manifest: ClientManifest = serde_json::from_str(manifest).unwrap();
+            let args = build_launch_args(&manifest, &LaunchVars::default(), "cp", "natives", 8192, " -XX:+UseZGC  -Dx=1 ", None);
+            let main = args.iter().position(|a| *a == manifest.main_class).unwrap();
+            let memory: Vec<&String> = args[..main].iter().filter(|a| a.starts_with("-Xmx")).collect();
+            assert_eq!(memory.last().unwrap().as_str(), "-Xmx8192M", "{args:?}");
+            assert!(args[..main].windows(3).any(|w| w == ["-Xmx8192M", "-XX:+UseZGC", "-Dx=1"]), "{args:?}");
+        }
+    }
 }

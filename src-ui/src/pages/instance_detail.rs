@@ -38,6 +38,18 @@ struct SaveInstanceSettingsArgs {
     window_height: u32,
 }
 
+impl SaveInstanceSettingsArgs {
+    /// Copy the saved fields onto the instance they were saved for.
+    fn apply(&self, meta: &mut InstanceMeta) {
+        meta.ram_mb = self.ram_mb;
+        meta.jvm_args = self.jvm_args.clone();
+        meta.jre_path = self.jre_path.clone();
+        meta.description = self.description.clone();
+        meta.window_width = self.window_width;
+        meta.window_height = self.window_height;
+    }
+}
+
 #[component]
 pub fn InstanceDetailPage() -> impl IntoView {
     let params = use_params::<InstanceParams>();
@@ -85,7 +97,6 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     let instance_id = StoredValue::new(instance.id.clone());
     let dropdown_open: RwSignal<bool> = RwSignal::new(false);
     let launch_mode: RwSignal<LaunchMode> = RwSignal::new(LaunchMode::Online);
-    let jre_path = StoredValue::new(instance.jre_path.clone());
 
     // Whether this instance is currently running, so the Play button can show
     // "Running" and refuse to launch a second copy.
@@ -99,7 +110,10 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     });
 
     let description_sig = RwSignal::new(instance.description.clone());
-    let jvm_args_init = StoredValue::new(instance.jvm_args.clone());
+    let instances_ctx = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
+    // What the Settings form starts from. Switching tabs rebuilds the form, so a
+    // save updates it, or the next save would write the old values back.
+    let saved = StoredValue::new(instance.clone());
 
     let on_settings_submit = move |ev: SubmitEvent| {
         let Some(data) = ipc::form_data_from_submit(&ev) else { return };
@@ -114,13 +128,20 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
             window_width: get_u32("window_width"),
             window_height: get_u32("window_height"),
         };
-        let new_description = args.description.clone();
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
-            match ipc::call::<_, ()>("save_instance_settings", args).await {
+            match ipc::call::<_, ()>("save_instance_settings", &args).await {
                 Ok(()) => {
                     save_state.set(SaveState::Ok);
-                    description_sig.set(new_description);
+                    description_sig.set(args.description.clone());
+                    saved.update_value(|meta| args.apply(meta));
+                    // Untracked: notifying would rebuild this page and close the
+                    // open tab. The next visit to the page reads the new values.
+                    instances_ctx.update_untracked(|list| {
+                        if let Some(meta) = list.iter_mut().find(|meta| meta.id == args.id) {
+                            args.apply(meta);
+                        }
+                    });
                 }
                 Err(e) => save_state.set(SaveState::Err(e)),
             }
@@ -230,7 +251,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                     >
                         {move || {
                             let installs = java_installs.get().unwrap_or_default();
-                            let current = jre_path.get_value();
+                            let current = saved.with_value(|meta| meta.jre_path.clone());
                             view! {
                                 <SelectInput name="jre_path">
                                     <option value="" selected={current.is_empty()}>"Recommended"</option>
@@ -250,7 +271,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                     >
                         <SliderInput
                             name="ram_mb"
-                            default_value=instance.ram_mb
+                            default_value=saved.with_value(|meta| meta.ram_mb)
                             min="1024"
                             max="16384"
                             step="1024"
@@ -262,7 +283,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                     >
                         <Textarea
                             name="jvm_args"
-                            default_value=jvm_args_init.get_value()
+                            default_value=saved.with_value(|meta| meta.jvm_args.clone())
                             placeholder="-XX:+UseG1GC -XX:MaxGCPauseMillis=50"
                         />
                     </SettingsProp>
@@ -278,7 +299,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                                 style="width: 90px;"
                                 min="0"
                                 placeholder="Width"
-                                value=instance.window_width.to_string()
+                                value=saved.with_value(|meta| meta.window_width.to_string())
                             />
                             <span style="opacity: 0.5; flex-shrink: 0;">"×"</span>
                             <input
@@ -288,7 +309,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                                 style="width: 90px;"
                                 min="0"
                                 placeholder="Height"
-                                value=instance.window_height.to_string()
+                                value=saved.with_value(|meta| meta.window_height.to_string())
                             />
                         </div>
                     </SettingsProp>

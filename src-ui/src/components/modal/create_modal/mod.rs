@@ -217,7 +217,8 @@ pub fn CreateInstanceModal(
             if let Err(e) = ipc::call::<_, ()>("create_instance", args).await {
                 log::error!("create_instance failed: {e}");
             }
-            if let Some(cb) = on_created { cb.run(name); }
+            // The page that opened the wizard may be gone by now.
+            if let Some(cb) = on_created { cb.try_run(name); }
         });
     };
 

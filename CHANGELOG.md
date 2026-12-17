@@ -3,6 +3,69 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.3 — 2026-12-17
+
+- Choose a file for a mod that CurseForge no longer serves, with the new
+  "Choose file…" button. Its name no longer has to match, and a resource pack
+  or shader pack goes to its own folder instead of mods.
+- Fix CurseForge modpack upgrades that left two copies of a mod, turned a mod
+  you had disabled back on, or deleted a mod that the new version ships.
+- Download Java again when its java.exe is missing, for example after an
+  antivirus removed it. Every launch failed until its folder was deleted.
+- Keep saved instance settings when the Settings tab is opened again. It
+  showed the old values, and the next save wrote them back.
+- Show an error when a Microsoft account cannot be saved after signing in.
+  The launcher said it was signed in, and the account was gone after a restart.
+- Install one game and mod loader at a time. Two installs at once could break
+  each other, so the second one now waits.
+- Wait for the mod loader versions to load before an instance can be created.
+  The wizard could install a version meant for another Minecraft version.
+
+## 1.3.2 — 2026-12-17
+
+- Stop a download that stalls. After 60 seconds without data it fails with an
+  error, instead of keeping the instance busy until the launcher restarts.
+- Finish a Java download that was cut short. The launcher used the incomplete
+  runtime, so the game crashed on every start until its folder was deleted.
+- Remove the old copy of a mod that a CurseForge modpack ships in its
+  overrides when an upgrade replaces it, and keep one that moved into them.
+  An instance installed by an older release is tracked from its next upgrade.
+- List a mod as failed when CurseForge no longer serves its file. Installs and
+  upgrades finished without it and said nothing.
+
+## 1.3.1 — 2026-12-17
+
+- Use the Memory and JVM arguments settings when the game starts. JVM
+  arguments were never passed, and for some versions Memory was replaced by
+  Mojang's default. An instance's own values win over the global ones.
+- Run a Forge 1.13+ or NeoForge install again after it stopped halfway. The
+  launcher took it as installed, and every launch of that version failed. A
+  version left half installed by an older release has to be deleted from the
+  versions folder once.
+- Stop the window from going blank when a page or dialog closes before its
+  work finishes, such as leaving Library while a new instance installs.
+- Save settings, instances and accounts in full or not at all, so a crash or
+  power loss during a save no longer empties the file.
+- Keep a settings file that cannot be read as settings.json.bak, instead of
+  overwriting it with the defaults on the next save.
+- Install Forge when its version list cannot be downloaded, for every
+  Minecraft version except the few whose Forge needs it, such as 1.7.10.
+
+## 1.3.0 — 2026-12-16
+
+- Install Forge 1.7.10 again. Two of its libraries have no checksum file on
+  Forge's server, so the install stopped and every later launch failed.
+  Instances it broke are repaired on their next launch.
+- Install CurseForge and Modrinth modpacks made for Forge 1.7.10, 1.8.9, 1.10
+  and other older Forge versions, instead of failing to find their installer.
+- List mod loader versions newest first, so the create wizard starts at the
+  newest build. For Forge 1.7.10 it picked a pre-release that could not be
+  installed.
+- Open on a PC where the launcher has never run. It closed at once when it
+  found no settings file.
+- Keep a carriage return inside a very long log line when the 1 MiB cut
+  falls a few characters after it. 1.2.15 only kept one right before the cut.
+
 ## 1.2.15 — 2026-11-27
 
 - Keep a carriage return inside a very long log line where the 1 MiB cut

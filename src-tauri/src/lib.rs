@@ -301,8 +301,16 @@ pub fn run() {
                 Err(e) => warn!("failed to register native keyring store: {e}")
             }
 
-            // Initialize and load AppSettings
-            let mut settings: AppSettings = json::read_json(settings_path())?;
+            // A first start has no settings.json yet. An unreadable one is moved
+            // to settings.json.bak, so the next save does not overwrite it.
+            let mut settings: AppSettings = json::read_json_or_default(settings_path()).unwrap_or_else(|e| {
+                let backup = settings_path().with_extension("json.bak");
+                warn!("cannot read the settings in {}, moving it to {}: {e}", settings_path().display(), backup.display());
+                if let Err(e) = std::fs::rename(settings_path(), &backup) {
+                    warn!("cannot move the unreadable settings to {}: {e}", backup.display());
+                }
+                AppSettings::default()
+            });
             if settings.instance_install_dir.is_empty() {
                 settings.instance_install_dir = app.path().local_data_dir()?.join(".yaminabe").join("instances")
                     .to_string_lossy()
@@ -316,9 +324,16 @@ pub fn run() {
             // out of accounts.json into the OS keyring on the way through.
             let account_store: AccountStore = load_account_store();
 
+            // Without these a stalled connection hangs an install or launch for
+            // good. The read timeout limits each wait for data, not a download.
+            let http_client = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .read_timeout(std::time::Duration::from_secs(60))
+                .build()?;
+
             app.manage(AppState {
                 settings: RwLock::new(settings),
-                http_client: reqwest::Client::new(),
+                http_client,
                 mc_versions: OnceLock::new(),
                 java_installs: Mutex::new(java_installs),
                 instance_activity: Arc::new(Mutex::new(HashMap::new())),
