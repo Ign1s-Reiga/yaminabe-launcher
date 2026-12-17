@@ -287,6 +287,16 @@ fn record_overrides(instance_path: &Path, paths: &[String]) -> Result<(), Error>
     write_json(&record, &recorded)
 }
 
+/// Turn off again the override mods `states` says the user had off. Done right
+/// after they are extracted: an upgrade that fails later is tried again, and
+/// that try reads off disk which mods are off.
+fn keep_overrides_off(instance_path: &Path, states: &ModStates) -> Result<(), Error> {
+    let recorded: Vec<String> = read_json_or_default(pack_files_file(instance_path))?;
+    let claimed: HashSet<String> = recorded.iter().map(|path| path_key(path)).collect();
+    align_states(instance_path, recorded.iter().map(|path| (path.as_str(), None)), states, &claimed);
+    Ok(())
+}
+
 /// Extract the modpack's `overrides/` tree into `instance_path`, overwriting
 /// any file the pack ships and leaving everything else (user saves, configs,
 /// manually-added mods) untouched.
@@ -673,7 +683,10 @@ pub async fn upgrade_modpack(
         &api_key,
         state,
     )
-    .await?;
+    .await;
+    // Also where that failed, which may have been halfway through extracting.
+    keep_overrides_off(&instance_path, &states)?;
+    let prepared = prepared?;
 
     // Diff the mod list by file id: download additions, remove drops, skip
     // unchanged files already on disk.
@@ -998,6 +1011,26 @@ mod upgrade_tests {
 
         assert!(entries.is_empty());
         assert!(!jar.exists(), "the mod must not come back on");
+        assert_eq!(std::fs::read(disabled_path(&jar)).expect("read twin"), b"1.1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An upgrade that fails after extracting the overrides is tried again. The
+    /// second try must still find the mod off, though its new build was written.
+    #[test]
+    fn an_override_mod_stays_off_when_the_upgrade_is_tried_again() {
+        let dir = temp_dir("override-retry");
+        let jar = dir.join("mods").join("core.jar");
+        std::fs::write(disabled_path(&jar), b"1.0").expect("write old");
+        let overrides = vec!["mods/core.jar".to_string()];
+        super::record_overrides(&dir, &overrides).expect("record");
+        let states = ModStates::read(&dir, &HashMap::new(), &overrides);
+        std::fs::write(&jar, b"1.1").expect("extract new");
+
+        super::keep_overrides_off(&dir, &states).expect("first try");
+
+        let states = ModStates::read(&dir, &HashMap::new(), &overrides);
+        assert!(states.was_disabled("mods/core.jar", None), "the second try must see it off");
         assert_eq!(std::fs::read(disabled_path(&jar)).expect("read twin"), b"1.1");
         std::fs::remove_dir_all(&dir).ok();
     }
