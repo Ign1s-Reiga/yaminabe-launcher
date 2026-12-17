@@ -479,7 +479,7 @@ fn skip_reason(error: &Error) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_instance_settings(
     id: String,
     ram_mb: u32,
@@ -623,6 +623,8 @@ fn untracked_mods(instance_dir: &Path, modlist: &[ModListEntry]) -> Vec<ModListE
 /// aren't tracked), so the file always lives under `mods/`. An untracked jar
 /// carries its state in the file name alone, so for those the rename is the
 /// whole toggle. A `DownloadFailed` entry has no jar yet and can't be toggled.
+/// Not `async`, unlike other saves: the main thread runs toggles one after
+/// another, while in parallel a quick second one would be refused as busy.
 #[tauri::command]
 pub fn toggle_state_instance_mod(
     instance_id: String,
