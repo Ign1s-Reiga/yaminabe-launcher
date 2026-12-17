@@ -8,8 +8,8 @@ use crate::maven::MavenCoords;
 use crate::{temp_dir, versions_dir};
 use log::{info, warn};
 use serde::Deserialize;
-use std::path::PathBuf;
-use yaminabe_launcher_shared::datamodels::ModLoader;
+use std::path::{Path, PathBuf};
+use yaminabe_launcher_shared::datamodels::{ClientManifest, ModLoader};
 use yaminabe_launcher_shared::error::Error;
 
 // ── Path helpers (visible to submodules and other commands) ──────────────────
@@ -21,6 +21,12 @@ pub fn version_manifest_path(version_id: &str) -> PathBuf {
     versions_dir()
         .join(version_id)
         .join(format!("{version_id}.json"))
+}
+
+/// Whether a version's manifest is there and reads. One that an older release
+/// left cut off or empty is installed again instead of breaking every launch.
+fn is_installed(manifest: &Path) -> bool {
+    crate::json::read_json::<ClientManifest>(manifest).is_ok()
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,8 +160,8 @@ pub async fn ensure_forge(
         ForgeInstallType::V1 => {
             let version_id = read_v1_version(&installer_path)?;
             // `install_from_parsed` writes the universal jar before the
-            // manifest, so a present manifest implies the jar is on disk too.
-            if !version_manifest_path(&version_id).exists() {
+            // manifest, so a manifest that reads implies the jar is on disk too.
+            if !is_installed(&version_manifest_path(&version_id)) {
                 forge_v1::install(&installer_path)?;
             } else {
                 info!("Forge {forge_build} already installed, skipping");
@@ -164,7 +170,7 @@ pub async fn ensure_forge(
         }
         ForgeInstallType::V2 => {
             let version_id = read_v2_version(&installer_path)?;
-            if versions_dir().join(&version_id).exists() {
+            if is_installed(&version_manifest_path(&version_id)) {
                 info!("Forge {forge_build} already installed, skipping installer");
             } else {
                 forge_v2::install(&ModLoader::Forge, &installer_path, client).await?;
@@ -198,9 +204,9 @@ pub async fn ensure_neoforge(
 
     let version_id = read_v2_version(&installer_path)?;
 
-    // The installer writes the version dir last, after its processors ran;
+    // The installer writes the manifest last, after its processors ran;
     // ensure_libraries still backfills any library it left out.
-    if versions_dir().join(&version_id).exists() {
+    if is_installed(&version_manifest_path(&version_id)) {
         info!("NeoForge {nf_version} already installed, skipping installer");
     } else {
         forge_v2::install(&ModLoader::NeoForge, &installer_path, client).await?;
@@ -256,7 +262,24 @@ fn read_v2_version(installer_path: &std::path::Path) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::forge_maven_version;
+    use super::{forge_maven_version, is_installed};
+
+    /// A manifest cut off by a crash, or left empty, doesn't count as installed.
+    #[test]
+    fn only_a_manifest_that_reads_counts_as_installed() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-installed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("1.20.1-forge-47.4.0.json");
+        assert!(!is_installed(&manifest));
+        let whole = r#"{"id":"1.20.1-forge-47.4.0","inheritsFrom":"1.20.1","mainClass":"cpw.mods.bootstraplauncher.BootstrapLauncher","libraries":[]}"#;
+        for cut in ["", &whole[..whole.len() / 2]] {
+            std::fs::write(&manifest, cut).unwrap();
+            assert!(!is_installed(&manifest), "{cut:?}");
+        }
+        std::fs::write(&manifest, whole).unwrap();
+        assert!(is_installed(&manifest));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     const METADATA: &str = "<metadata><versioning><versions>        <version>1.12.2-14.23.5.2859</version>        <version>1.10-12.18.0.2000-1.10.0</version>        <version>1.7.10-10.13.4.1614-1.7.10</version>        <version>1.7.10_pre4-10.12.2.1149-prerelease</version>        </versions></versioning></metadata>";
 

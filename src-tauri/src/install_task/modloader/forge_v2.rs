@@ -234,12 +234,9 @@ pub async fn install(
         }
     }
 
-    // Written last, and put in place by one rename: callers skip the installer
-    // once this folder exists, so it must not appear before the manifest is whole.
-    let staging = versions_dir().join(format!("{version_id}.tmp"));
-    std::fs::create_dir_all(&staging)?;
-    std::fs::write(staging.join(format!("{version_id}.json")), &version_json_text)?;
-    crate::json::replace_file(&staging, &versions_dir().join(&version_id))?;
+    // Written last, as a whole file: callers skip the installer once it reads.
+    // Renaming a file, unlike a folder, works while a virus scanner has it open.
+    crate::json::write_file(super::version_manifest_path(&version_id), version_json_text.as_bytes())?;
 
     info!("Installed {loader} via native processors ({})", installer_path.display());
     Ok(version_id)

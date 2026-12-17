@@ -56,22 +56,13 @@ pub fn install_from_parsed(
     let version_id = version_info.id.clone()
         .ok_or_else(|| Error::Invalid("Forge V1 version manifest is missing top-level `id`".to_string()))?;
 
-    // Place the universal jar before the manifest: the caller gates re-install
-    // on the manifest's existence, so a present manifest must imply the jar is
-    // already on disk.
+    // Both are written whole, the jar first: the caller skips the install once
+    // the manifest reads, so that must imply the jar is complete on disk.
     let universal_path = libraries_dir().join(maven_coord_to_path(universal_coord));
     if !universal_path.exists() {
-        if let Some(parent) = universal_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&universal_path, universal_jar_bytes)?;
+        crate::json::write_file(&universal_path, universal_jar_bytes)?;
     }
-
-    let manifest_path = version_manifest_path(&version_id);
-    if let Some(version_dir) = manifest_path.parent() {
-        std::fs::create_dir_all(version_dir)?;
-    }
-    std::fs::write(&manifest_path, version_info_text)?;
+    crate::json::write_file(version_manifest_path(&version_id), version_info_text.as_bytes())?;
 
     Ok(version_id)
 }
