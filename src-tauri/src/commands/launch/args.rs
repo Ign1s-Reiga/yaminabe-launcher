@@ -111,3 +111,25 @@ pub(super) fn process_args(items: &[ArgumentItem], vars: &LaunchVars) -> Vec<Str
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use yaminabe_launcher_shared::datamodels::ArgRule;
+    use super::eval_rules;
+
+    fn allowed(rules: &str) -> bool {
+        let rules: Vec<ArgRule> = serde_json::from_str(rules).expect("rules");
+        eval_rules(&rules)
+    }
+
+    /// Rules are read as on 64-bit Windows: the last rule that matches decides.
+    #[test]
+    fn rules_are_judged_for_64_bit_windows() {
+        assert!(allowed("[]"), "no rules allow");
+        assert!(allowed(r#"[{"action": "allow"}]"#));
+        assert!(allowed(r#"[{"action": "allow"}, {"action": "disallow", "os": {"name": "osx"}}]"#));
+        assert!(!allowed(r#"[{"action": "allow", "os": {"name": "osx"}}]"#));
+        assert!(!allowed(r#"[{"action": "allow"}, {"action": "disallow", "os": {"name": "windows"}}]"#));
+        assert!(!allowed(r#"[{"action": "allow", "os": {"arch": "x86"}}]"#));
+    }
+}
