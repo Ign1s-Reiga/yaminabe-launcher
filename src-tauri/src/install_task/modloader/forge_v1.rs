@@ -39,24 +39,14 @@ pub fn install(installer_path: &Path) -> Result<String, Error> {
     )
 }
 
-/// Install a pre-1.13-style Forge client from an already-parsed version
-/// manifest plus the universal jar bytes.
+/// Install a pre-1.13-style Forge client from an already-parsed version manifest
+/// plus the universal jar bytes. That jar is the `net.minecraftforge:forge:<ver>`
+/// library at `universal_coord`, not a patched client: FMLTweaker applies the
+/// binpatches inside it at runtime.
 ///
-/// The universal jar is written under `libraries/` at the `universal_coord`
-/// maven path — it is the `net.minecraftforge:forge:<ver>` library, not a
-/// version jar. Pre-1.13 Forge has no patched client jar: LaunchWrapper's
-/// FMLTweaker applies the binpatches packed inside the universal jar at
-/// runtime, against the vanilla client jar inherited via `inheritsFrom`.
-///
-/// The raw `version_info_text` is written to disk verbatim instead of being
-/// re-serialized from `version_info`. This matters when the caller (e.g. the
-/// V2-with-empty-processors path) hands us a manifest whose libraries use a
-/// schema V1's `Library` struct does not understand — re-serializing through
-/// V1's struct would silently drop those fields and break downstream
-/// consumers that expect the original layout.
-///
-/// The other libraries are left to `ensure_libraries`, which `ensure_forge`
-/// runs once this returns.
+/// `version_info_text` is written verbatim, since re-serializing `version_info`
+/// would drop any field its struct does not know. The other libraries are left
+/// to `ensure_libraries`, which `ensure_forge` runs once this returns.
 pub fn install_from_parsed(
     version_info: &ClientManifest,
     version_info_text: &str,
