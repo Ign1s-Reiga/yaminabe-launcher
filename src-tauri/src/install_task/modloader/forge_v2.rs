@@ -9,7 +9,7 @@ use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::{Library, ClientManifest};
 use crate::{bin_dir, libraries_dir, temp_dir, versions_dir};
 use crate::http_utils::{download_resource, sha1_hex, verify_sha1};
-use crate::install_task::{installer_archive, maven_coord_to_path};
+use crate::install_task::{installer_archive, maven_coord_to_path, run_within, INSTALLER_TIME_LIMIT};
 use super::version_manifest_path;
 
 #[derive(Deserialize)]
@@ -41,33 +41,6 @@ struct ProcessorSpec {
     args: Vec<String>,
     #[serde(default)]
     outputs: HashMap<String, String>,
-}
-
-/// Download every library referenced by the version JSON that has a non-empty
-/// download URL. Skips entries with an empty `url` (the patched
-/// `forge-…:client` jar, which is produced locally by the binary patcher) and
-/// entries already present on disk.
-pub async fn pre_download_libraries(version_id: &str, client: &reqwest::Client) -> Result<(), Error> {
-    let version_json_path = version_manifest_path(version_id);
-    let text = std::fs::read_to_string(&version_json_path)?;
-    let version = serde_json::from_str::<ClientManifest>(&text)?;
-
-    for lib in &version.libraries {
-        let Some(artifact) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) else {
-            continue;
-        };
-        if artifact.url.is_empty() { continue; }
-        let Some(path) = artifact.path.as_deref() else { continue; };
-        let dest = libraries_dir().join(path);
-        if dest.exists() { continue; }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        download_resource(client, &artifact.url, &artifact.sha1, dest).await?;
-    }
-
-    info!("Pre-downloaded Forge libraries for {version_id}");
-    Ok(())
 }
 
 /// Native Forge / NeoForge V2 client install.
@@ -139,7 +112,7 @@ pub async fn install(
         }
 
         let version_info: ClientManifest = serde_json::from_str(&version_json_text)?;
-        let v1_version_id = super::forge_v1::install_from_parsed(&version_info, &version_json_text, path, &primary_jar_bytes, client).await?;
+        let v1_version_id = super::forge_v1::install_from_parsed(&version_info, &version_json_text, path, &primary_jar_bytes)?;
         info!("Installed {loader} via V1 delegation ({})", installer_path.display());
         return Ok(v1_version_id);
     }
@@ -245,7 +218,7 @@ pub async fn install(
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
-        let status = cmd.status().await
+        let status = run_within(&mut cmd, INSTALLER_TIME_LIMIT).await
             .map_err(|e| Error::ChildProcess(format!("[{loader}] processor: {e}")))?;
         if !status.success() {
             return Err(Error::ChildProcess(format!("[{loader}] processor {} exited with {status}", idx + 1)));

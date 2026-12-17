@@ -25,7 +25,8 @@ use self::args::{
 use self::assets::download_assets;
 use self::classpath::{build_classpath, extract_natives, find_main_class_jar, jar_contains_class};
 use self::game_log::{drain, Entry};
-use self::manifest::{load_manifest, merge_manifest};
+use self::manifest::merge_manifest;
+use crate::install_task::load_manifest;
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
 fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
@@ -419,9 +420,12 @@ async fn resolve_java(
     let Some(component) = manifest.java_version.as_ref().map(|jv| jv.component.clone()) else {
         return Ok("java".to_string());
     };
-    let java_exe = runtimes_dir().join(&component).join("bin").join("java.exe");
-    if !java_exe.exists() {
-        emit_log(app, instance_id, format!("Recommended runtime '{component}' missing; downloading..."));
+    let runtime_dir = runtimes_dir().join(&component);
+    let java_exe = runtime_dir.join("bin").join("java.exe");
+    // `java.exe` alone may be from a cut-off download; only the marker
+    // `download_java_runtime` writes at the end proves the runtime is whole.
+    if !runtime_dir.join(".complete").exists() || !java_exe.exists() {
+        emit_log(app, instance_id, format!("Recommended runtime '{component}' missing or incomplete; downloading..."));
         download_java_runtime(&component, client).await
             .map_err(|e| Error::Invalid(format!("failed to download recommended JRE '{component}': {e}")))?;
     }

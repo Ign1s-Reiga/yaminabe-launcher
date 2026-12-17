@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::super::pack_files::{
-    align_states, installed_entries, path_key, recorded_entry, safe_destination, target_for,
-    toggle_twin, ModStates,
+    align_states, installed_entries, override_paths, owned_names, pack_files_file, path_key,
+    recorded_entry, relative_path, remove_dropped, safe_destination, target_for, toggle_twin,
+    ModStates,
 };
 use super::api::{name_entries_by_project, selected_file, ResolvedFiles, Version};
 use super::mrpack::{read_index, resolve_loader, MrpackFile, MrpackIndex, INDEX_NAME};
@@ -125,51 +126,8 @@ async fn run_downloads(
     Ok(finished)
 }
 
-/// The instance-relative paths an override tree would write **into a directory
-/// the pack owns**, read without writing any of them.
-///
-/// An upgrade needs these before it deletes anything: a file the new version
-/// ships as an override is not a file it dropped, and one the old version
-/// shipped that way can only be removed if it was recorded.
-///
-/// Only `mods/`, `resourcepacks/`, `shaderpacks/` and `datapacks/` are recorded.
-/// A pack may ship a world or a config as an override, but the moment the user
-/// plays or edits it, it is theirs — recording it would let a later version
-/// that stops shipping it delete a month of someone's saves.
-fn override_paths<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    instance_path: &Path,
-) -> Result<Vec<String>, Error> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut paths: Vec<String> = Vec::new();
-    for i in 0..archive.len() {
-        let entry = archive
-            .by_index(i)
-            .map_err(|e| Error::Invalid(format!("reading zip entry at index {i}: {e}")))?;
-        let name = entry.name().to_string();
-        if name.ends_with('/') {
-            continue;
-        }
-        // One walk for both trees: a file shipped in each is still one file.
-        let relative = ["overrides/", "client-overrides/"]
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .filter(|relative| !relative.is_empty());
-        let Some(relative) = relative else { continue };
-        if target_for(relative).is_none() {
-            continue;
-        }
-        let Some(dest) = safe_destination(instance_path, relative) else {
-            continue;
-        };
-        if let Some(path) = relative_path(instance_path, &dest) {
-            if seen.insert(path.clone()) {
-                paths.push(path);
-            }
-        }
-    }
-    Ok(paths)
-}
+/// The trees a pack's overrides ship in, in the order they are applied.
+const OVERRIDE_TREES: [&str; 2] = ["overrides/", "client-overrides/"];
 
 /// Extract every `overrides/` tree the pack ships. `client-overrides/` is
 /// applied after `overrides/`, since it exists precisely to win on a client.
@@ -177,7 +135,7 @@ fn extract_overrides<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     instance_path: &Path,
 ) -> Result<(), Error> {
-    for prefix in ["overrides/", "client-overrides/"] {
+    for prefix in OVERRIDE_TREES {
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
@@ -306,19 +264,6 @@ fn claimed_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]
         .filter_map(|dest| relative_path(instance_path, &dest))
         .chain(overrides.iter().cloned())
         .map(|relative| path_key(&relative))
-        .collect()
-}
-
-/// The names a pack owns at `dest`: the file itself, and the twin it is
-/// toggled with where it has one.
-fn owned_names(
-    dest: &Path,
-    relative: &str,
-    target: Option<ProjectFileTarget>,
-    claimed: &HashSet<String>,
-) -> Vec<PathBuf> {
-    std::iter::once(dest.to_path_buf())
-        .chain(toggle_twin(dest, relative, target, claimed))
         .collect()
 }
 
@@ -513,81 +458,6 @@ fn paths_from_modlist(previous: &HashMap<String, ModListEntry>) -> Vec<String> {
         .collect()
 }
 
-/// Where the paths a pack installed are recorded.
-fn pack_files_file(instance_path: &Path) -> PathBuf {
-    instance_path.join(".launcher").join("pack_files.json")
-}
-
-/// A file's location as the pack list records it: instance-relative, with
-/// forward slashes, so a record written on one platform reads on another.
-fn relative_path(instance_path: &Path, dest: &Path) -> Option<String> {
-    let relative = dest.strip_prefix(instance_path).ok()?;
-    let joined = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/");
-    (!joined.is_empty()).then_some(joined)
-}
-
-/// Delete a file a newer version of the pack no longer ships, under whichever
-/// of its [`owned_names`] it has — a disabled mod sits under its twin, unless
-/// `claimed` says the pack put a file of its own at that name.
-///
-/// The path came from our own record, but it is resolved through the same guard
-/// as one from an index: a record that has been edited by hand cannot direct a
-/// delete outside the instance.
-///
-/// Returns whether the path stays in the record: true when the file may still
-/// be there for a later upgrade to retry, false for one outside the instance.
-fn remove_pack_file(instance_path: &Path, relative: &str, claimed: &HashSet<String>) -> bool {
-    let Some(dest) = safe_destination(instance_path, relative) else {
-        warn!("refusing to remove '{relative}': not inside the instance");
-        return false;
-    };
-
-    let mut retry = false;
-    for path in owned_names(&dest, relative, target_for(relative), claimed) {
-        if path.exists() {
-            if let Err(e) = std::fs::remove_file(&path) {
-                warn!("failed to remove dropped file {}: {e}", path.display());
-                retry = true;
-            }
-        }
-    }
-    retry
-}
-
-/// Delete what the version being replaced installed and this one does not, and
-/// return the record to write: `installed_paths`, plus any dropped path whose
-/// file could not be removed — locked by another process, say — so that a later
-/// upgrade tries again rather than leaving it to load against the new pack.
-///
-/// A path in `kept` is left alone even where the old version shipped a file of
-/// its own: an unchanged mod the user turned off is being kept under it, and
-/// that mod's own path answers for it in the record from here on.
-fn remove_dropped(
-    instance_path: &Path,
-    installed_before: &[String],
-    installed_paths: Vec<String>,
-    claimed: &HashSet<String>,
-    kept: &[String],
-) -> Vec<String> {
-    let shipped: HashSet<String> = installed_paths.iter().map(|path| path_key(path)).collect();
-    let held: HashSet<String> = kept.iter().map(|path| path_key(path)).collect();
-    let mut kept_paths = installed_paths;
-    for path in installed_before {
-        let key = path_key(path);
-        if shipped.contains(&key) || held.contains(&key) {
-            continue;
-        }
-        if remove_pack_file(instance_path, path, claimed) {
-            kept_paths.push(path.clone());
-        }
-    }
-    kept_paths
-}
-
 /// The pack's own blurb where it ships one; its name is all a pack without a
 /// summary offers.
 fn pack_description(index: &MrpackIndex) -> String {
@@ -617,7 +487,7 @@ async fn install_into(
     // Read before the downloads, though extracted well after them: what the
     // overrides ship is part of what this version claims, which is what tells a
     // `.disabled` file of the pack's own from a mod's twin.
-    let shipped_overrides = override_paths(&mut prepared.archive, instance_path)?;
+    let shipped_overrides = override_paths(&mut prepared.archive, &OVERRIDE_TREES, instance_path)?;
     let claimed = claimed_paths(&prepared.index, instance_path, &shipped_overrides);
 
     emit_progress(app_handle, id, instance_name, "Downloading mods", false, None);
@@ -829,7 +699,7 @@ async fn upgrade_into(
 
     // Read before the downloads: what the overrides ship is part of what this
     // version claims, which the downloads, the clean-up and the states consult.
-    let shipped_overrides = override_paths(&mut prepared.archive, instance_path)?;
+    let shipped_overrides = override_paths(&mut prepared.archive, &OVERRIDE_TREES, instance_path)?;
     let claimed = claimed_paths(&prepared.index, instance_path, &shipped_overrides);
     let states = ModStates::read(instance_path, &previous, &installed_before);
 
@@ -946,9 +816,11 @@ async fn stage_version(
 
 #[cfg(test)]
 mod upgrade_tests {
-    use super::super::super::pack_files::{align_states, disabled_path, path_key, ModStates};
+    use super::super::super::pack_files::{
+        align_states, disabled_path, path_key, remove_pack_file, ModStates,
+    };
     use super::super::mrpack::{MrpackFile, MrpackHashes};
-    use super::{is_unchanged, remove_pack_file};
+    use super::is_unchanged;
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use yaminabe_launcher_shared::datamodels::{
@@ -1163,7 +1035,7 @@ mod upgrade_tests {
         let jar = nested.join("a.jar");
         std::fs::write(&jar, b"jar").expect("write nested jar");
 
-        assert!(!super::remove_pack_file(&dir, "mods/sub/a.jar", &HashSet::new()));
+        assert!(!remove_pack_file(&dir, "mods/sub/a.jar", &HashSet::new()));
         assert!(!jar.exists(), "a nested file must be removed where it actually is");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1178,7 +1050,7 @@ mod upgrade_tests {
         std::fs::write(&shipped_file, b"the new pack's own file").expect("write shipped file");
 
         let shipped = HashSet::from([super::path_key("mods/a.jar.disabled")]);
-        assert!(!super::remove_pack_file(&dir, "mods/a.jar", &shipped));
+        assert!(!remove_pack_file(&dir, "mods/a.jar", &shipped));
 
         assert!(shipped_file.exists(), "a path the new version ships is not an alias to delete");
         std::fs::remove_dir_all(&dir).ok();
@@ -1254,7 +1126,7 @@ mod upgrade_tests {
         let backup = dir.join("resourcepacks").join("theme.zip.disabled");
         std::fs::write(&backup, b"the user's own copy").expect("write backup");
 
-        assert!(!super::remove_pack_file(&dir, "resourcepacks/theme.zip", &HashSet::new()));
+        assert!(!remove_pack_file(&dir, "resourcepacks/theme.zip", &HashSet::new()));
         assert!(backup.exists(), "only mods use the .disabled suffix");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1448,7 +1320,7 @@ mod upgrade_tests {
         let outside = dir.parent().expect("temp parent").join("yaminabe-not-mine.jar");
         std::fs::write(&outside, b"someone else's file").expect("write outside file");
 
-        assert!(!super::remove_pack_file(&dir, "../yaminabe-not-mine.jar", &HashSet::new()),
+        assert!(!remove_pack_file(&dir, "../yaminabe-not-mine.jar", &HashSet::new()),
             "a path that is not the pack's is dropped, not retried forever");
         assert!(outside.exists(), "a path climbing out must not be followed");
         std::fs::remove_file(&outside).ok();

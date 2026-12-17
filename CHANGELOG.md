@@ -3,6 +3,53 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.3.4 — 2026-12-17
+
+- Keep a disabled mod off when a CurseForge modpack upgrade fails and is tried
+  again, and keep a mod that the upgrade itself added from the pack's files.
+- Stop asking again for a resource or shader pack on every upgrade after you
+  already linked it.
+- Stop a mod loader installer that runs for more than 15 minutes. Every later
+  install waited for it until the launcher was restarted.
+- Ignore mod loader versions that arrive late for another Minecraft version.
+  On a slow connection, the create wizard could still use one of them.
+- Show instances whose category is "Default" in Library. They were in no tab.
+- Update Library when Instance Root is changed, instead of showing the old
+  folder's instances until a restart.
+- Keep an account out of the list when its sign-in could not be saved.
+- Let only one file be selected with "Choose file…", and keep the "Link files"
+  window from opening by itself after the last file is linked.
+
+## 1.3.3 — 2026-12-17
+
+- Choose a file for a mod that CurseForge no longer serves, with the new
+  "Choose file…" button. Its name no longer has to match, and a resource pack
+  or shader pack goes to its own folder instead of mods.
+- Fix CurseForge modpack upgrades that left two copies of a mod, turned a mod
+  you had disabled back on, or deleted a mod that the new version ships.
+- Download Java again when its java.exe is missing, for example after an
+  antivirus removed it. Every launch failed until its folder was deleted.
+- Keep saved instance settings when the Settings tab is opened again. It
+  showed the old values, and the next save wrote them back.
+- Show an error when a Microsoft account cannot be saved after signing in.
+  The launcher said it was signed in, and the account was gone after a restart.
+- Install one game and mod loader at a time. Two installs at once could break
+  each other, so the second one now waits.
+- Wait for the mod loader versions to load before an instance can be created.
+  The wizard could install a version meant for another Minecraft version.
+
+## 1.3.2 — 2026-12-17
+
+- Stop a download that stalls. After 60 seconds without data it fails with an
+  error, instead of keeping the instance busy until the launcher restarts.
+- Finish a Java download that was cut short. The launcher used the incomplete
+  runtime, so the game crashed on every start until its folder was deleted.
+- Remove the old copy of a mod that a CurseForge modpack ships in its
+  overrides when an upgrade replaces it, and keep one that moved into them.
+  An instance installed by an older release is tracked from its next upgrade.
+- List a mod as failed when CurseForge no longer serves its file. Installs and
+  upgrades finished without it and said nothing.
+
 ## 1.3.1 — 2026-12-17
 
 - Use the Memory and JVM arguments settings when the game starts. JVM
