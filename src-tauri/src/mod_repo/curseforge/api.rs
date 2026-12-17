@@ -372,7 +372,8 @@ pub async fn fetch_project_summaries(
 
 /// The page a user can download `file_id` from by hand, resolved from the
 /// project's own `websiteUrl` rather than assembled from an id — CurseForge
-/// addresses projects by slug, which nothing in the modlist records.
+/// addresses projects by slug, which nothing in the modlist records. For a file
+/// its author deleted, it is the list of the project's other files.
 pub async fn project_file_page_url(
     project_id: u32,
     file_id: u32,
@@ -389,5 +390,6 @@ pub async fn project_file_page_url(
             "a page for CurseForge project {project_id}"
         )));
     }
-    Ok(format!("{website}/files/{file_id}"))
+    let deleted = resolve_project_files(&[file_id], api_key, client).await.is_ok_and(|files| files.is_empty());
+    Ok(if deleted { format!("{website}/files") } else { format!("{website}/files/{file_id}") })
 }

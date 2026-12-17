@@ -29,6 +29,7 @@ pub fn SettingsPage() -> impl IntoView {
     });
 
     let save_state: RwSignal<SaveState> = RwSignal::new(SaveState::Idle);
+    let refresh = use_context::<RwSignal<u32>>().expect("refresh context");
 
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         let Some(data) = ipc::form_data_from_submit(&ev) else { return };
@@ -50,7 +51,11 @@ pub fn SettingsPage() -> impl IntoView {
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
             match do_save(settings).await {
-                Ok(_)  => save_state.set(SaveState::Ok),
+                Ok(_)  => {
+                    save_state.set(SaveState::Ok);
+                    // Library lists what is under the Instance Root, which may have changed.
+                    refresh.update(|n| *n += 1);
+                }
                 Err(e) => save_state.set(SaveState::Err(e)),
             }
         });

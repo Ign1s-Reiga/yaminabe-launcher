@@ -207,8 +207,8 @@ pub struct LinkOutcome {
 /// Resolve `DownloadFailed` files by linking copies the user supplies from disk.
 /// Each path is hashed and matched against a failed entry's recorded SHA-1, so
 /// any local copy of the right file works whatever it is called. A file the site
-/// published no hash for cannot be matched that way, so it falls back to the name
-/// the manifest recorded — the only identity such an entry has.
+/// published no hash for is matched by the name the manifest recorded instead, or
+/// by `entry_name`: the entry the user picked the file for.
 ///
 /// A match is copied into the entry's target directory under the entry's name.
 /// Mods flip to `Enabled`; anything else leaves the modlist, which tracks mods
@@ -217,6 +217,7 @@ pub struct LinkOutcome {
 pub fn link_mods(
     instance_id: String,
     file_paths: Vec<String>,
+    entry_name: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<LinkOutcome, Error> {
     let Some(_activity) = ActivityGuard::claim(
@@ -244,17 +245,8 @@ pub fn link_mods(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let matched = modlist
-            .iter()
-            .position(|e| e.state == ModState::DownloadFailed && !e.sha1.is_empty() && e.sha1 == sha1)
-            .or_else(|| {
-                modlist.iter().position(|e| {
-                    e.state == ModState::DownloadFailed
-                        && e.sha1.is_empty()
-                        && e.file_name == supplied_name
-                })
-            });
-        let Some(index) = matched else {
+        let name = entry_name.as_deref().unwrap_or(&supplied_name);
+        let Some(index) = pending_entry(&modlist, &sha1, name) else {
             unmatched.push(path.clone());
             continue;
         };
@@ -289,6 +281,16 @@ pub fn link_mods(
         write_json(modlist_file(&instance_dir), &modlist)?;
     }
     Ok(LinkOutcome { linked, unmatched })
+}
+
+/// The failed entry a supplied file is for: the one recorded with its hash, or
+/// else the one called `name`, if that entry has no hash to check against.
+fn pending_entry(modlist: &[ModListEntry], sha1: &str, name: &str) -> Option<usize> {
+    let failed = |e: &ModListEntry| e.state == ModState::DownloadFailed;
+    modlist
+        .iter()
+        .position(|e| failed(e) && !e.sha1.is_empty() && e.sha1 == sha1)
+        .or_else(|| modlist.iter().position(|e| failed(e) && e.sha1.is_empty() && e.file_name == name))
 }
 
 /// Open the page a failed file can be downloaded from in the user's browser, so
@@ -418,5 +420,36 @@ pub async fn install_modpack_from_file(
             emit_progress(&app_handle, &id, &instance_name, "Failed", false, Some(e.to_string()));
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pending_entry;
+    use yaminabe_launcher_shared::datamodels::{DownloadSource, ModListEntry, ModState, ProjectFileTarget};
+
+    #[test]
+    fn a_supplied_file_finds_its_failed_entry() {
+        let entry = |file_name: &str, sha1: &str, state: ModState| ModListEntry {
+            file_name: file_name.to_string(),
+            project_name: String::new(),
+            icon_url: None,
+            sha1: sha1.to_string(),
+            source: DownloadSource::Manual,
+            target: ProjectFileTarget::Mod,
+            size: 0,
+            state,
+        };
+        let modlist = [
+            entry("done.jar", "", ModState::Enabled),
+            entry("hashed.jar", "abc", ModState::DownloadFailed),
+            entry("curseforge-20-200.jar", "", ModState::DownloadFailed),
+        ];
+        // The hash decides, whatever the file is called or picked for.
+        assert_eq!(pending_entry(&modlist, "abc", "curseforge-20-200.jar"), Some(1));
+        assert_eq!(pending_entry(&modlist, "def", "curseforge-20-200.jar"), Some(2));
+        // A name is not enough where a hash says the file is another one.
+        assert_eq!(pending_entry(&modlist, "def", "hashed.jar"), None);
+        assert_eq!(pending_entry(&modlist, "def", "done.jar"), None);
     }
 }

@@ -3,7 +3,6 @@ use serde::Deserialize;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::libraries_dir;
-use crate::maven::MavenCoords;
 use crate::install_task::{installer_archive, maven_coord_to_path};
 use super::version_manifest_path;
 
@@ -21,7 +20,7 @@ struct InstallInfo {
     path: String,
 }
 
-pub async fn install(installer_path: &Path, client: &reqwest::Client) -> Result<String, Error> {
+pub fn install(installer_path: &Path) -> Result<String, Error> {
     let profile: InstallProfile = {
         let text = installer_archive::read_entry_str(installer_path, "install_profile.json")?;
         serde_json::from_str(&text)?
@@ -37,8 +36,7 @@ pub async fn install(installer_path: &Path, client: &reqwest::Client) -> Result<
         &version_info_text,
         &profile.install.path,
         &universal_jar_bytes,
-        client,
-    ).await
+    )
 }
 
 /// Install a pre-1.13-style Forge client from an already-parsed version
@@ -57,15 +55,13 @@ pub async fn install(installer_path: &Path, client: &reqwest::Client) -> Result<
 /// V1's struct would silently drop those fields and break downstream
 /// consumers that expect the original layout.
 ///
-/// The library download loop tolerates entries with empty `url`: they are
-/// skipped here and assumed to be handled by a downstream pass (V2 callers
-/// rely on `forge_v2::pre_download_libraries` for the actual fetch).
-pub async fn install_from_parsed(
+/// The other libraries are left to `ensure_libraries`, which `ensure_forge`
+/// runs once this returns.
+pub fn install_from_parsed(
     version_info: &ClientManifest,
     version_info_text: &str,
     universal_coord: &str,
     universal_jar_bytes: &[u8],
-    client: &reqwest::Client,
 ) -> Result<String, Error> {
     let version_id = version_info.id.clone()
         .ok_or_else(|| Error::Invalid("Forge V1 version manifest is missing top-level `id`".to_string()))?;
@@ -86,19 +82,6 @@ pub async fn install_from_parsed(
         std::fs::create_dir_all(version_dir)?;
     }
     std::fs::write(&manifest_path, version_info_text)?;
-
-    for lib in &version_info.libraries {
-        let url = lib.url.as_deref().unwrap_or_default();
-        if url.is_empty() || lib.name.split(':').nth(3).is_some() {
-            continue;
-        }
-        let lib_path = libraries_dir().join(maven_coord_to_path(&lib.name));
-        if lib_path.exists() { continue; }
-        MavenCoords::new(url, &lib.name)
-            .checksums(&lib.checksums)
-            .download(client, libraries_dir())
-            .await?;
-    }
 
     Ok(version_id)
 }

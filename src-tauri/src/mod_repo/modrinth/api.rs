@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::http_utils::{download_resource, fetch_json};
+use crate::http_utils::{download_resource, fetch_json, sha1_hex};
 use log::warn;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{
@@ -26,8 +26,6 @@ pub struct Version {
     pub date_published: String,
     #[serde(default)]
     pub files: Vec<VersionFile>,
-    #[serde(default)]
-    pub dependencies: Vec<Dependency>,
 }
 
 impl Version {
@@ -69,27 +67,6 @@ pub struct VersionFile {
     pub primary: bool,
 }
 
-/// A version this one pulls in. Modrinth names a dependency by version, by
-/// project, or by neither — an embedded jar it only knows a file name for
-/// reports both ids as null — so neither id can be required.
-#[derive(Deserialize)]
-pub struct Dependency {
-    version_id: Option<String>,
-    project_id: Option<String>,
-    dependency_type: DependencyType,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum DependencyType {
-    Required,
-    Optional,
-    Incompatible,
-    Embedded,
-    #[serde(other)]
-    Unknown,
-}
-
 #[derive(Default, Deserialize)]
 pub struct Hashes {
     #[serde(default)]
@@ -106,6 +83,10 @@ pub async fn download_file_by_sha1(
     dest_path: PathBuf,
     client: &reqwest::Client,
 ) -> Result<(), Error> {
+    // A copy the user linked by hand is enough; Modrinth may not have the file.
+    if std::fs::read(&dest_path).is_ok_and(|bytes| sha1_hex(&bytes).eq_ignore_ascii_case(sha1)) {
+        return Ok(());
+    }
     let version = fetch_json(
         client,
         &format!("https://api.modrinth.com/v2/version_file/{sha1}"),
@@ -473,9 +454,7 @@ mod api_tests {
     use super::Version;
     use yaminabe_launcher_shared::datamodels::{ProjectFileTarget, ProjectId};
 
-    /// Trimmed from a real `/v2/project/{id}/version` response. The last
-    /// dependency is the shape that matters: Modrinth reports an embedded jar
-    /// it knows only a file name for with both ids null.
+    /// Trimmed from a real `/v2/project/{id}/version` response.
     const VERSION_JSON: &str = r#"{
         "id": "BSg2ZS8u",
         "project_id": "t1tOiUHZ",
@@ -496,11 +475,17 @@ mod api_tests {
         ]
     }"#;
 
-    #[test]
-    fn decodes_a_version_whose_dependency_names_no_project() {
-        let version: Version = serde_json::from_str(VERSION_JSON).expect("decode version");
-        assert_eq!(version.dependencies.len(), 2);
-        assert!(version.dependencies[1].project_id.is_none());
+    /// Modrinth does not know this hash, so only the copy on disk can answer.
+    #[tokio::test]
+    async fn a_copy_already_on_disk_needs_no_lookup() {
+        let dest = std::env::temp_dir().join("yaminabe-modrinth-linked-copy.zip");
+        std::fs::write(&dest, b"linked by hand").expect("write copy");
+        let sha1 = crate::http_utils::sha1_hex(b"linked by hand").to_uppercase();
+
+        let result = super::download_file_by_sha1(&sha1, dest.clone(), &reqwest::Client::new()).await;
+
+        std::fs::remove_file(&dest).ok();
+        result.expect("the copy on disk is the file");
     }
 
     #[test]

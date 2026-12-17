@@ -124,17 +124,6 @@ impl ProjectFileTarget {
             _ => ProjectFileTarget::Mod,
         }
     }
-
-    pub fn from_modrinth_type(project_type: &str) -> ProjectFileTarget {
-        match project_type {
-            "resourcepack" => ProjectFileTarget::ResourcePack,
-            "shader" => ProjectFileTarget::ShaderPack,
-            "world" => ProjectFileTarget::World,
-            "datapack" => ProjectFileTarget::DataPack,
-            "modpack" => ProjectFileTarget::Modpack,
-            _ => ProjectFileTarget::Mod,
-        }
-    }
 }
 
 /// Which project a search result names, on whichever platform it came from.
