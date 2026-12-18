@@ -179,9 +179,9 @@ pub fn SettingsPage() -> impl IntoView {
 /// Lists configured Microsoft accounts, lets the user select one as active,
 /// remove any of them, and add a new one via QR-code login. An account whose
 /// sign-in can no longer be renewed, or which does not own the game, is
-/// marked, and an expired one can be signed in again. The accounts and their
-/// sign-ins come from the shared `Accounts` store; removing one goes through
-/// the `remove_account` IPC command.
+/// marked, and an expired one can be signed in again. The accounts, their
+/// sign-ins, and selecting or removing one all go through the shared
+/// `Accounts` store.
 #[component]
 fn AccountsSection() -> impl IntoView {
     let store = use_context::<Accounts>().expect("accounts");
@@ -361,16 +361,7 @@ fn AccountsSection() -> impl IntoView {
                                 variant=ButtonVariant::Danger
                                 icon=TRASH
                                 label="Remove account"
-                                on_click=Callback::new(move |_| {
-                                    let uuid = acc_uuid_for_remove.clone();
-                                    leptos::task::spawn_local(async move {
-                                        let args = RemoveArgs { uuid };
-                                        match ipc::call::<_, ()>("remove_account", args).await {
-                                            Ok(_) => store.changed(),
-                                            Err(e) => log::error!("remove_account failed: {e}"),
-                                        }
-                                    });
-                                })
+                                on_click=Callback::new(move |_| store.remove(acc_uuid_for_remove.clone()))
                             />
                         </div>
                     </div>
@@ -516,11 +507,6 @@ fn SoftwareUpdateSection() -> impl IntoView {
             }.into_any(),
         }}
     }
-}
-
-#[derive(Serialize)]
-struct RemoveArgs {
-    uuid: String,
 }
 
 styled!(Sidebar, nav, {

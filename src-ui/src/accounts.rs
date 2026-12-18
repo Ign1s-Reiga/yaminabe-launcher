@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 
 use leptos::prelude::*;
+use phosphor_leptos::WARNING;
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary};
 use yaminabe_launcher_shared::ipc::EVT_ACCOUNTS_CHANGED;
 
+use crate::components::ui::Toasts;
 use crate::ipc;
 
 #[derive(Serialize)]
@@ -44,6 +46,7 @@ pub struct Accounts {
     selected: RwSignal<Option<String>>,
     /// Each account's sign-in by UUID, `None` while its check is out.
     sessions: RwSignal<HashMap<String, Option<AccountSession>>>,
+    toasts: Option<Toasts>,
 }
 
 impl Accounts {
@@ -55,6 +58,7 @@ impl Accounts {
             list: RwSignal::new(None),
             selected: RwSignal::new(None),
             sessions: RwSignal::new(HashMap::new()),
+            toasts: use_context::<Toasts>(),
         };
         Effect::new(move |_| {
             let asked_at = accounts.revision.get();
@@ -149,9 +153,26 @@ impl Accounts {
         leptos::task::spawn_local(async move {
             match ipc::call::<_, ()>("set_selected_account", SelectArgs { uuid: Some(uuid) }).await {
                 Ok(()) => self.changed(),
-                Err(e) => log::error!("set_selected_account failed: {e}"),
+                Err(e) => self.report("Could not switch the account", e),
             }
         });
+    }
+
+    /// Remove `uuid`. A save that fails changes nothing, and says so.
+    pub fn remove(self, uuid: String) {
+        leptos::task::spawn_local(async move {
+            match ipc::call::<_, ()>("remove_account", AccountArgs { uuid }).await {
+                Ok(()) => self.changed(),
+                Err(e) => self.report("Could not remove the account", e),
+            }
+        });
+    }
+
+    fn report(self, title: &str, error: String) {
+        log::error!("{title}: {error}");
+        if let Some(toasts) = self.toasts {
+            toasts.push(WARNING, title.to_string(), vec![error]);
+        }
     }
 
     /// Refetch the accounts, after a change made elsewhere.
