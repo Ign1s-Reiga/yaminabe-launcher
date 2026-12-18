@@ -241,10 +241,9 @@ async fn device_code_sign_in(app: &AppHandle, state: &AppState) -> Result<LoginE
     };
 
     let account = minecraft_sign_in(client, token).await?;
-    // Both writes must succeed before login is reported as successful: without
-    // the tokens the next launch fails, and without the record a restart loses
-    // the account. The record is saved from a copy, so a failed save leaves no
-    // account in the list that the user was told is not signed in.
+    // Login succeeds only if both writes do: without the tokens the next launch
+    // fails, without the record a restart loses the account. A failed save from
+    // the copy leaves no account in the list that the user was told failed.
     let mut store = state.account_store.lock().unwrap();
     let mut updated = store.clone();
     let saved = write_account_secret(&account).and_then(|()| save_record(&mut updated, &account));
