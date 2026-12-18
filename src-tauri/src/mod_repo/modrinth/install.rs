@@ -738,13 +738,9 @@ async fn upgrade_into(
     .await
     .inspect_err(|_| keep_off())?;
 
-    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    let extracted = extract_overrides(&mut prepared.archive, instance_path);
-    keep_off();
-    extracted?;
-
-    // Only now that the new files are in: a failure before this point leaves
-    // the old ones, whose disabled copies tell a retry which mods were off.
+    // Only now that the new files are down: a failure before this point leaves
+    // the old instance intact rather than stripped of mods it still lists.
+    // Before the overrides, which may put a folder where a dropped file was.
     let mut installed_paths = synced.paths;
     for path in &shipped_overrides {
         if !installed_paths.contains(path) {
@@ -758,6 +754,11 @@ async fn upgrade_into(
         &claimed,
         &synced.kept,
     );
+
+    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
+    let extracted = extract_overrides(&mut prepared.archive, instance_path);
+    keep_off();
+    extracted?;
 
     // The lookup that names the new files also says which project each comes
     // from, which is how a mod's new version, under a new name, is matched to
@@ -1341,6 +1342,31 @@ mod upgrade_tests {
 
         assert!(synced.kept.is_empty(), "the newer build is not kept");
         assert_eq!(synced.entries[0].1.state, ModState::DownloadFailed, "the listed build is fetched instead");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An upgrade that failed after removing a renamed mod's old version is
+    /// tried again. Both of the old files are gone, but the mod list, replaced
+    /// only when an upgrade succeeds, still says the mod was off.
+    #[test]
+    fn a_renamed_mod_stays_off_when_a_failed_upgrade_is_tried_again() {
+        let dir = temp_dir("renamed-retry");
+        let new = dir.join("mods").join("a-2.0.jar");
+        let previous = HashMap::from([(
+            "a-1.0.jar".to_string(),
+            of_project(entry("a-1.0.jar", "1010", ModState::Disabled), "P"),
+        )]);
+        let installed_before = vec!["mods/a-1.0.jar".to_string()];
+        // What the failed try left: the new version on, the old one removed.
+        std::fs::write(&new, b"2.0").expect("write new");
+        let states = ModStates::read(&dir, &previous, &installed_before);
+        let claimed = HashSet::from([path_key("mods/a-2.0.jar")]);
+
+        let project = Some(ProjectId::Modrinth("P".to_string()));
+        let off = align_states(&dir, [("mods/a-2.0.jar", project)], &states, &claimed);
+
+        assert!(!new.exists() && disabled_path(&new).exists(), "the new version is off");
+        assert!(off.contains(&path_key("mods/a-2.0.jar")));
         std::fs::remove_dir_all(&dir).ok();
     }
 
