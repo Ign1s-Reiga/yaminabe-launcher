@@ -373,11 +373,9 @@ async fn sync_pack_files(
         }
 
         let installed = recorded_entry(previous, &relative);
-        // A mod the user turned off sits under its twin, so fetching `dest` would
-        // put a second copy beside it. Unchanged, it stays where it is, and is
-        // recorded off because disk says so, whatever the row last claimed.
-        // The twin's bytes are checked too: a failed upgrade may have turned a
-        // newer build off under this name while the row kept the old hash.
+        // A mod turned off sits under its twin. Unchanged, it is kept there and
+        // recorded off rather than fetched again beside it, once the twin's bytes
+        // match too: a failed upgrade may have left another build under the name.
         let unchanged_off = installed.filter(|entry| {
             is_unchanged(entry, file)
                 && states.was_disabled(&relative, None)
