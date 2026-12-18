@@ -377,6 +377,7 @@ fn scan_instances(root: &Path) -> Result<InstanceList, Error> {
             Ok(meta) => list.instances.push(meta),
             Err(e) => list.skipped.push(SkippedInstance {
                 folder: entry.file_name().to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
                 reason: skip_reason(&e),
             }),
         }
@@ -479,7 +480,7 @@ fn skip_reason(error: &Error) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_instance_settings(
     id: String,
     ram_mb: u32,
@@ -623,6 +624,8 @@ fn untracked_mods(instance_dir: &Path, modlist: &[ModListEntry]) -> Vec<ModListE
 /// aren't tracked), so the file always lives under `mods/`. An untracked jar
 /// carries its state in the file name alone, so for those the rename is the
 /// whole toggle. A `DownloadFailed` entry has no jar yet and can't be toggled.
+/// Not `async`, unlike other saves: the main thread runs toggles one after
+/// another, while in parallel a quick second one would be refused as busy.
 #[tauri::command]
 pub fn toggle_state_instance_mod(
     instance_id: String,
@@ -733,6 +736,7 @@ mod scan_tests {
         assert_eq!(names, vec!["Good", "Legacy"]);
         let folders: Vec<&str> = list.skipped.iter().map(|s| s.folder.as_str()).collect();
         assert_eq!(folders, vec!["cached", "malformed", "missing"]);
+        assert_eq!(list.skipped[0].path, root.join("cached").to_string_lossy());
         assert_eq!(list.skipped[0].reason, "instance.json is missing");
         assert!(list.skipped[1].reason.starts_with("instance.json is malformed"), "{}", list.skipped[1].reason);
         assert_eq!(list.skipped[2].reason, "instance.json is missing");

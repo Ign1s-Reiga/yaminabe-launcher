@@ -6,6 +6,7 @@ use crate::{versions_dir, AppState};
 use crate::http_utils::{fetch_json, rejected_status};
 use log::warn;
 use std::collections::HashMap;
+use std::time::Duration;
 
 const VERSION_MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
@@ -84,12 +85,14 @@ pub async fn fetch_loader_versions(
         loaders: Vec<LoaderVersion>,
     }
     let url = format!("https://api.feed-the-beast.com/v1/modpacks/loaders/{mc_version}/{kind}");
-    let mut loaders = fetch_json(client, &url).send::<Response>().await?.loaders;
+    let recommended = async {
+        if kind == "forge" { forge_recommended(client, mc_version).await } else { None }
+    };
+    let (loaders, recommended) = tokio::join!(fetch_json(client, &url).send::<Response>(), recommended);
+    let mut loaders = loaders?.loaders;
     // FTB lists some versions oldest-first, and the wizard picks the first one.
     loaders.sort_by_cached_key(|l| std::cmp::Reverse(version_key(&l.version)));
-    if kind == "forge"
-        && let Some(recommended) = forge_recommended(client, mc_version).await
-    {
+    if let Some(recommended) = recommended {
         put_first(&mut loaders, &recommended);
     }
     Ok(loaders)
@@ -103,7 +106,8 @@ async fn forge_recommended(client: &reqwest::Client, mc_version: &str) -> Option
         promos: HashMap<String, String>,
     }
     let url = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
-    match fetch_json(client, url).send::<Promotions>().await {
+    // It only sets the order, so the wizard doesn't wait long for it.
+    match fetch_json(client, url).timeout(Duration::from_secs(5)).send::<Promotions>().await {
         Ok(mut promotions) => promotions.promos.remove(&format!("{mc_version}-recommended")),
         Err(e) => {
             warn!("cannot read Forge's recommended builds: {e}");

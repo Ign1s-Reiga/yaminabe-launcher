@@ -51,7 +51,7 @@ pub fn get_selected_account(state: State<'_, AppState>) -> Option<String> {
         .map(|s| format_uuid_dashed(s))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_selected_account(
     uuid: Option<String>,
     state: State<'_, AppState>,
@@ -69,7 +69,7 @@ pub fn set_selected_account(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_account(uuid: String, state: State<'_, AppState>) -> Result<(), Error> {
     let mut store = state.account_store.lock().unwrap();
     let normalised = uuid.replace('-', "");
@@ -241,10 +241,9 @@ async fn device_code_sign_in(app: &AppHandle, state: &AppState) -> Result<LoginE
     };
 
     let account = minecraft_sign_in(client, token).await?;
-    // Both writes must succeed before login is reported as successful: without
-    // the tokens the next launch fails, and without the record a restart loses
-    // the account. The record is saved from a copy, so a failed save leaves no
-    // account in the list that the user was told is not signed in.
+    // Login succeeds only if both writes do: without the tokens the next launch
+    // fails, without the record a restart loses the account. A failed save from
+    // the copy leaves no account in the list that the user was told failed.
     let mut store = state.account_store.lock().unwrap();
     let mut updated = store.clone();
     let saved = write_account_secret(&account).and_then(|()| save_record(&mut updated, &account));

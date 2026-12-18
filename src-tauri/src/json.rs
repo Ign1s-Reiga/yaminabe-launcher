@@ -23,6 +23,7 @@ where
     read_json(path)
 }
 
+/// Save `value` as JSON through [`write_file`].
 pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(), Error> {
     write_file(path, serde_json::to_string_pretty(value)?.as_bytes())
 }
@@ -30,6 +31,8 @@ pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(),
 /// Write `bytes` to a temp file next to `path`, then rename it over `path`, so
 /// a crash mid-write leaves the old file whole, or none, instead of an empty or
 /// cut-off one. Every write has its own temp file, so two writes can't mix.
+/// It may wait up to a second, so a Tauri command that calls it is `async`, off
+/// the main thread, unless it must run one call at a time.
 pub fn write_file(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), Error> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let path = path.as_ref();

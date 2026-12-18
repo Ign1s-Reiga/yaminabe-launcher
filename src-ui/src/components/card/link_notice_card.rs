@@ -157,6 +157,8 @@ fn LinkModal(
                 Err(e) => {
                     linking.set(false);
                     message.set(Some(e));
+                    // The files before the one that failed may be linked.
+                    on_linked.try_run(());
                 }
             }
         });

@@ -150,7 +150,7 @@ pub async fn ensure_forge(
         .download(client, temp_dir()).await
         .map_err(|e| match list_error {
             Some(list_error) => Error::Invalid(format!(
-                "Forge {forge_build} for Minecraft {mc_version} was not found ({e}). Forge's version list, which gives the full name of some builds, could not be read: {list_error}"
+                "Forge {forge_build} for Minecraft {mc_version} could not be downloaded ({e}). Forge's version list, which gives the full name of some builds, could not be read: {list_error}"
             )),
             None => e,
         })?;

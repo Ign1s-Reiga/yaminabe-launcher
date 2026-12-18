@@ -14,7 +14,7 @@ use crate::commands::instance::{
     upsert_modlist_entries,
 };
 use crate::emit_progress;
-use crate::http_utils::{download_resource, fetch_json};
+use crate::http_utils::{download_resource, fetch_json, sha1_hex};
 use crate::install_task::ensure_game_and_loader;
 use crate::json::{read_json, write_json};
 use crate::AppState;
@@ -376,10 +376,14 @@ async fn sync_pack_files(
         // A mod the user turned off sits under its twin, so fetching `dest` would
         // put a second copy beside it. Unchanged, it stays where it is, and is
         // recorded off because disk says so, whatever the row last claimed.
+        // The twin's bytes are checked too: a failed upgrade may have turned a
+        // newer build off under this name while the row kept the old hash.
         let unchanged_off = installed.filter(|entry| {
             is_unchanged(entry, file)
                 && states.was_disabled(&relative, None)
-                && toggle_twin(&dest, &relative, target, claimed).is_some()
+                && toggle_twin(&dest, &relative, target, claimed).is_some_and(|twin| {
+                    std::fs::read(twin).is_ok_and(|bytes| sha1_hex(&bytes).eq_ignore_ascii_case(&file.hashes.sha1))
+                })
         });
         if let Some(entry) = unchanged_off {
             kept.push(format!("{relative}.disabled"));
@@ -734,8 +738,13 @@ async fn upgrade_into(
     .await
     .inspect_err(|_| keep_off())?;
 
-    // Only now that the new files are down: a failure before this point leaves
-    // the old instance intact rather than stripped of mods it still lists.
+    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
+    let extracted = extract_overrides(&mut prepared.archive, instance_path);
+    keep_off();
+    extracted?;
+
+    // Only now that the new files are in: a failure before this point leaves
+    // the old ones, whose disabled copies tell a retry which mods were off.
     let mut installed_paths = synced.paths;
     for path in &shipped_overrides {
         if !installed_paths.contains(path) {
@@ -749,11 +758,6 @@ async fn upgrade_into(
         &claimed,
         &synced.kept,
     );
-
-    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    let extracted = extract_overrides(&mut prepared.archive, instance_path);
-    keep_off();
-    extracted?;
 
     // The lookup that names the new files also says which project each comes
     // from, which is how a mod's new version, under a new name, is matched to
@@ -994,17 +998,18 @@ mod upgrade_tests {
         let dir = temp_dir("kept-disabled");
         let disabled = dir.join("mods").join("a.jar.disabled");
         std::fs::write(&disabled, b"jar").expect("write disabled jar");
+        let sha1 = crate::http_utils::sha1_hex(b"jar");
 
         let index = index_with(MrpackFile {
             path: "mods/a.jar".to_string(),
-            hashes: MrpackHashes { sha1: "abc123".to_string() },
+            hashes: MrpackHashes { sha1: sha1.clone() },
             env: None,
             downloads: vec!["http://127.0.0.1:1/nope.jar".to_string()],
             file_size: 0,
         });
         let previous = HashMap::from([(
             "a.jar".to_string(),
-            entry("a.jar", "abc123", ModState::Disabled),
+            entry("a.jar", &sha1, ModState::Disabled),
         )]);
         let states = ModStates::read(&dir, &previous, &[]);
 
@@ -1307,6 +1312,35 @@ mod upgrade_tests {
         assert!(!dir.join("mods").join("a.jar").exists(), "and not switched back on");
         assert!(off.contains(&path_key("mods/a.jar")));
         assert_eq!(record, vec!["mods/a.jar".to_string()], "the mod's own path answers for it");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A failed upgrade may have turned a newer build off under the old name,
+    /// while the mod list kept the old hash. A version that lists that hash
+    /// again must not keep the newer build as if it were unchanged.
+    #[tokio::test]
+    async fn a_disabled_copy_of_another_build_is_not_kept_as_unchanged() {
+        let dir = temp_dir("disabled-other-build");
+        std::fs::write(dir.join("mods").join("a.jar.disabled"), b"the newer build").expect("write twin");
+        let sha1 = crate::http_utils::sha1_hex(b"the pack's mod");
+        let previous = HashMap::from([("a.jar".to_string(), entry("a.jar", &sha1, ModState::Disabled))]);
+        let installed_before = vec!["mods/a.jar".to_string()];
+        let index = index_with(MrpackFile {
+            path: "mods/a.jar".to_string(),
+            hashes: MrpackHashes { sha1 },
+            env: None,
+            downloads: vec!["http://127.0.0.1:1/nope.jar".to_string()],
+            file_size: 0,
+        });
+        let states = ModStates::read(&dir, &previous, &installed_before);
+        let claimed = super::claimed_paths(&index, &dir, &[]);
+
+        let synced = super::sync_pack_files(&index, &dir, &previous, &states, &claimed, &reqwest::Client::new(), |_, _| {})
+            .await
+            .expect("sync");
+
+        assert!(synced.kept.is_empty(), "the newer build is not kept");
+        assert_eq!(synced.entries[0].1.state, ModState::DownloadFailed, "the listed build is fetched instead");
         std::fs::remove_dir_all(&dir).ok();
     }
 

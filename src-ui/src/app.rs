@@ -59,8 +59,8 @@ pub fn App() -> impl IntoView {
     let instances: RwSignal<Vec<InstanceMeta>> = RwSignal::new(vec![]);
     let refresh: RwSignal<u32> = RwSignal::new(0);
     let toasts = Toasts::provide();
-    // Each skipped folder is reported once, or every reload would raise the same
-    // toast again. Changing the Instance Root can bring new ones.
+    // A skipped folder is reported once while it stays skipped, not on every
+    // reload. Kept by full path, as a new Instance Root can hold the same name.
     let skipped_reported: StoredValue<Vec<String>> = StoredValue::new(vec![]);
 
     Effect::new(move |_| {
@@ -70,9 +70,10 @@ pub fn App() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match ipc::call_noargs::<InstanceList>("get_instances").await {
                 Ok(list) => {
+                    let now_skipped = list.skipped.iter().map(|s| s.path.clone()).collect();
                     let mut skipped = list.skipped;
-                    skipped.retain(|s| !skipped_reported.with_value(|r| r.contains(&s.folder)));
-                    skipped_reported.update_value(|r| r.extend(skipped.iter().map(|s| s.folder.clone())));
+                    skipped.retain(|s| !skipped_reported.with_value(|r| r.contains(&s.path)));
+                    skipped_reported.set_value(now_skipped);
                     report_skipped(toasts, &skipped);
                     instances.set(list.instances);
                 }
