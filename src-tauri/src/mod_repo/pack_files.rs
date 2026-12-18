@@ -5,7 +5,7 @@ use crate::commands::instance::{is_current_dir, is_launcher_dir, is_parent_dir, 
 use crate::http_utils::sha1_hex;
 use crate::json::{read_json_or_default, write_json};
 use log::warn;
-use yaminabe_launcher_shared::datamodels::{ModListEntry, ProjectFileTarget, ProjectId};
+use yaminabe_launcher_shared::datamodels::{ModListEntry, ModState, ProjectFileTarget, ProjectId};
 use yaminabe_launcher_shared::error::Error;
 
 /// Resolve a path from the index against `instance_path`, refusing one that
@@ -148,6 +148,9 @@ pub fn recorded_entry<'a>(
 /// hash the mod list recorded: the toggle renames the mod over whatever sat
 /// there. A mod with no recorded hash, such as one that only arrived as an
 /// override, cannot be told from the pack's file and is read as on.
+///
+/// With both files gone, as after an upgrade that failed once it removed the
+/// old version, the mod list says: it is replaced only when an upgrade succeeds.
 pub fn is_turned_off(
     dest: &Path,
     relative: &str,
@@ -155,8 +158,11 @@ pub fn is_turned_off(
     pack_before: &HashSet<String>,
 ) -> bool {
     let twin = disabled_path(dest);
-    if dest.exists() || !twin.exists() {
+    if dest.exists() {
         return false;
+    }
+    if !twin.exists() {
+        return entry.is_some_and(|entry| entry.state == ModState::Disabled);
     }
     if toggle_twin(dest, relative, target_for(relative), pack_before).is_some() {
         return true;
