@@ -3,6 +3,22 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.4.1 — 2026-12-18
+
+- Finish a Forge 1.13+ or NeoForge install while an antivirus scans its
+  version file, and install a Forge version again when that file is damaged.
+- Show Forge's builds in the create wizard without waiting long for Forge's
+  site, and say an installer could not be downloaded instead of not found.
+- Keep a disabled mod off after a failed Modrinth modpack upgrade, also when
+  its new version has a new file name, and never keep a wrong build of it.
+- Save the mods you link by hand before one that fails, and show them.
+- Keep the instance that the play button starts when Settings are saved after
+  a launch.
+- Keep the window responding while a save waits for another program.
+- Show a warning when removing or switching an account cannot be saved.
+- Report a broken instance under a new Instance Root even when one with the
+  same folder name was reported before, and again after it breaks again.
+
 ## 1.4.0 — 2026-12-17
 
 - Start Minecraft 26.x with your own garbage collector in JVM arguments. Your
