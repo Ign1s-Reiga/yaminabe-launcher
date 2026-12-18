@@ -23,12 +23,17 @@ where
     read_json(path)
 }
 
-/// Write `value` to a temp file next to `path`, then rename it over `path`, so
-/// a crash mid-write leaves the old file whole instead of an empty or cut-off
-/// one. Every write has its own temp file, so two saves of one file can't mix.
+/// Save `value` as JSON through [`write_file`].
+pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(), Error> {
+    write_file(path, serde_json::to_string_pretty(value)?.as_bytes())
+}
+
+/// Write `bytes` to a temp file next to `path`, then rename it over `path`, so
+/// a crash mid-write leaves the old file whole, or none, instead of an empty or
+/// cut-off one. Every write has its own temp file, so two writes can't mix.
 /// It may wait up to a second, so a Tauri command that calls it is `async`, off
 /// the main thread, unless it must run one call at a time.
-pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(), Error> {
+pub fn write_file(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), Error> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let path = path.as_ref();
     if let Some(parent) = path.parent() {
@@ -36,10 +41,9 @@ pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(),
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}-{}.tmp", std::process::id(), NEXT_TMP.fetch_add(1, Ordering::Relaxed)));
-    let text = serde_json::to_string_pretty(value)?;
     let written = std::fs::File::create(&tmp)
         .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
+            file.write_all(bytes)?;
             file.sync_all()
         })
         .and_then(|()| replace_file(tmp.as_ref(), path));
@@ -50,9 +54,8 @@ pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(),
 }
 
 /// Rename `from` over `to`. Windows refuses that while another program, such as
-/// a virus scanner, has `to` open, or for a folder any file in `from`, so it is
-/// tried again for up to a second.
-pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// a virus scanner, has `to` open, so it is tried again for up to a second.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
     for _ in 0..20 {
@@ -68,7 +71,7 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_json, replace_file, write_json};
+    use super::{read_json, write_json};
 
     #[test]
     fn writing_replaces_the_file_and_leaves_no_temp_file() {
@@ -104,26 +107,6 @@ mod tests {
         write_json(&path, &vec![3]).unwrap();
         release.join().unwrap();
         assert_eq!(read_json::<Vec<u32>>(&path).unwrap(), [3]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Windows won't rename a folder while any file in it is open, even with full
-    /// sharing, as a virus scanner may do with a file just written.
-    #[cfg(windows)]
-    #[test]
-    fn a_folder_rename_waits_for_a_program_that_has_a_file_in_it_open() {
-        let dir = std::env::temp_dir().join(format!("yaminabe-json-folder-{}", std::process::id()));
-        let staging = dir.join("1.20.1-forge.tmp");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("1.20.1-forge.json"), "{}").unwrap();
-        let held = std::fs::File::open(staging.join("1.20.1-forge.json")).unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            drop(held);
-        });
-        replace_file(&staging, &dir.join("1.20.1-forge")).unwrap();
-        release.join().unwrap();
-        assert!(dir.join("1.20.1-forge").join("1.20.1-forge.json").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
