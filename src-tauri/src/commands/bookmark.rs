@@ -21,7 +21,7 @@ pub fn get_bookmarks(state: State<'_, AppState>) -> Vec<ModProjectInfo> {
     state.bookmarks.lock().unwrap().clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_bookmark(
     project: ModProjectInfo,
     state: State<'_, AppState>,
@@ -29,7 +29,7 @@ pub fn add_bookmark(
     save_change(&state, |list| add(list, project))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_bookmark(
     id: ProjectId,
     state: State<'_, AppState>,

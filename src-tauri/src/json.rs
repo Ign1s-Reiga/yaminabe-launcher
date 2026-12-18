@@ -26,6 +26,8 @@ where
 /// Write `value` to a temp file next to `path`, then rename it over `path`, so
 /// a crash mid-write leaves the old file whole instead of an empty or cut-off
 /// one. Every write has its own temp file, so two saves of one file can't mix.
+/// It may wait up to a second, so a Tauri command that calls it is `async`, off
+/// the main thread, unless it must run one call at a time.
 pub fn write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<(), Error> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let path = path.as_ref();

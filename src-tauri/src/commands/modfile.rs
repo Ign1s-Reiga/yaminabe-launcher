@@ -213,7 +213,7 @@ pub struct LinkOutcome {
 /// A match is copied into the entry's target directory under the entry's name.
 /// Mods flip to `Enabled`; anything else leaves the modlist, which tracks mods
 /// and only held the entry to drive this prompt.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn link_mods(
     instance_id: String,
     file_paths: Vec<String>,

@@ -93,7 +93,7 @@ pub fn open_instance_subfolder(id: String, subfolder: String, app: tauri::AppHan
         .map_err(|e| Error::ChildProcess(e.to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_settings(
     settings: AppSettings,
     state: State<'_, AppState>,

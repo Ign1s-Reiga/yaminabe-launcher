@@ -51,7 +51,7 @@ pub fn get_selected_account(state: State<'_, AppState>) -> Option<String> {
         .map(|s| format_uuid_dashed(s))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_selected_account(
     uuid: Option<String>,
     state: State<'_, AppState>,
@@ -69,7 +69,7 @@ pub fn set_selected_account(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_account(uuid: String, state: State<'_, AppState>) -> Result<(), Error> {
     let mut store = state.account_store.lock().unwrap();
     let normalised = uuid.replace('-', "");
