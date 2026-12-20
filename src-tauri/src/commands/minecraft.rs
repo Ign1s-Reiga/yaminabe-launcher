@@ -86,10 +86,11 @@ pub async fn fetch_loader_versions(
     }
     let url = format!("https://api.feed-the-beast.com/v1/modpacks/loaders/{mc_version}/{kind}");
     let recommended = async {
-        if kind == "forge" { forge_recommended(client, mc_version).await } else { None }
+        Ok::<_, Error>(if kind == "forge" { forge_recommended(client, mc_version).await } else { None })
     };
-    let (loaders, recommended) = tokio::join!(fetch_json(client, &url).send::<Response>(), recommended);
-    let mut loaders = loaders?.loaders;
+    // A failed FTB list is reported at once, without waiting for Forge's.
+    let (response, recommended) = tokio::try_join!(fetch_json(client, &url).send::<Response>(), recommended)?;
+    let mut loaders = response.loaders;
     // FTB lists some versions oldest-first, and the wizard picks the first one.
     loaders.sort_by_cached_key(|l| std::cmp::Reverse(version_key(&l.version)));
     if let Some(recommended) = recommended {
