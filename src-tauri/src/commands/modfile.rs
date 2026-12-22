@@ -195,13 +195,15 @@ pub async fn download_mods(
     upsert_modlist_entries(&instance_path, entries)
 }
 
-/// Result of a link attempt: the file names successfully linked and the input
-/// paths that matched no `DownloadFailed` entry (by SHA-1).
+/// Result of a link attempt: the input paths linked, those that matched no
+/// `DownloadFailed` entry (by SHA-1), and the error a failed copy stopped on.
+/// The paths after the one that failed were not tried.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkOutcome {
     linked: Vec<String>,
     unmatched: Vec<String>,
+    error: Option<String>,
 }
 
 /// Resolve `DownloadFailed` files by linking copies the user supplies from disk.
@@ -270,7 +272,7 @@ pub fn link_mods(
             copy_error = Some(e);
             break;
         }
-        linked.push(file_name.clone());
+        linked.push(path.clone());
         if target.tracks_modlist() {
             modlist[index].state = ModState::Enabled;
             // Same gap as a download: with no published size, the copy just
@@ -292,10 +294,8 @@ pub fn link_mods(
     if !linked.is_empty() {
         write_json(modlist_file(&instance_dir), &modlist)?;
     }
-    match copy_error {
-        Some(e) => Err(e.into()),
-        None => Ok(LinkOutcome { linked, unmatched }),
-    }
+    let error = copy_error.map(|e| Error::from(e).to_string());
+    Ok(LinkOutcome { linked, unmatched, error })
 }
 
 /// The failed entry a supplied file is for: the one recorded with its hash, or

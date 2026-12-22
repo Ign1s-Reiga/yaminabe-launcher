@@ -136,13 +136,20 @@ fn LinkModal(
                 Ok(outcome) => {
                     linking.set(false);
                     if from_staged {
-                        staged.set(vec![]);
+                        // After a failed copy, the files not linked yet stay
+                        // staged for a retry.
+                        staged.update(|paths| match outcome.error {
+                            Some(_) => paths.retain(|path| !outcome.linked.contains(path)),
+                            None => paths.clear(),
+                        });
                     }
                     // Leaving the page meanwhile disposed the callbacks.
                     if !outcome.linked.is_empty() {
                         on_linked.try_run(());
                     }
-                    if outcome.unmatched.is_empty() {
+                    if let Some(e) = outcome.error {
+                        message.set(Some(e));
+                    } else if outcome.unmatched.is_empty() {
                         if from_staged {
                             on_close.try_run(());
                         }
@@ -154,15 +161,10 @@ fn LinkModal(
                         )));
                     }
                 }
+                // Nothing was recorded, so every staged file is kept for a retry.
                 Err(e) => {
                     linking.set(false);
                     message.set(Some(e));
-                    // The files before the one that failed may be linked: kept
-                    // staged, a retry would report them as matching no mod.
-                    if from_staged {
-                        staged.set(vec![]);
-                    }
-                    on_linked.try_run(());
                 }
             }
         });

@@ -10,8 +10,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 - Show at once when FTB's list of mod loader versions cannot be read, instead
   of waiting for Forge's site first.
 - Say that a hung installer was stopped, also when stopping it fails.
-- Clear the files picked for linking after linking fails partway, so linking
-  again doesn't report them as matching no mod.
+- Keep only the files not linked yet after linking mods by hand fails
+  partway, so linking again doesn't report the others as matching no mod.
 - Remove the folder that a failed Forge 1.13+ or NeoForge install of 1.4.0
   left in the versions folder, the next time that version is installed.
 
