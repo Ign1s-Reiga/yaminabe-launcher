@@ -705,6 +705,21 @@ mod tests {
     use yaminabe_launcher_shared::datamodels::ClientManifest;
     use super::{build_launch_args, LaunchVars};
 
+    /// Only a recent marker from another computer warns. This computer's own,
+    /// one without a name, and one not renewed for a while do not.
+    #[test]
+    fn only_a_recent_marker_from_another_computer_counts() {
+        let marker = |computer: &str, seen: i64| yaminabe_launcher_shared::datamodels::RunningMarker {
+            computer: computer.to_string(),
+            seen,
+        };
+        let now = 10 * super::MARKER_LIFETIME_MS;
+        assert!(super::is_elsewhere(&marker("LAPTOP", now - 60_000), "DESKTOP", now));
+        assert!(!super::is_elsewhere(&marker("desktop", now - 60_000), "DESKTOP", now), "this computer's");
+        assert!(!super::is_elsewhere(&marker("", now), "DESKTOP", now));
+        assert!(!super::is_elsewhere(&marker("LAPTOP", now - super::MARKER_LIFETIME_MS), "DESKTOP", now), "too old");
+    }
+
     #[test]
     fn the_users_memory_wins_and_their_jvm_arguments_replace_the_manifest_defaults() {
         let modern = r#"{"mainClass": "net.minecraft.client.main.Main", "arguments": {
@@ -730,20 +745,5 @@ mod tests {
     fn quoted_jvm_arguments_keep_their_spaces() {
         let args = super::split_jvm_args(r#" -Xss2M  "-javaagent:C:\Users\John Doe\a.jar" -Dp="C:\Program Files\x" "" -Dq"#);
         assert_eq!(args, [r"-Xss2M", r"-javaagent:C:\Users\John Doe\a.jar", r"-Dp=C:\Program Files\x", "-Dq"]);
-    }
-
-    /// Only a recent marker from another computer warns. This computer's own,
-    /// one without a name, and one not renewed for a while do not.
-    #[test]
-    fn only_a_recent_marker_from_another_computer_counts() {
-        let marker = |computer: &str, seen: i64| yaminabe_launcher_shared::datamodels::RunningMarker {
-            computer: computer.to_string(),
-            seen,
-        };
-        let now = 10 * super::MARKER_LIFETIME_MS;
-        assert!(super::is_elsewhere(&marker("LAPTOP", now - 60_000), "DESKTOP", now));
-        assert!(!super::is_elsewhere(&marker("desktop", now - 60_000), "DESKTOP", now), "this computer's");
-        assert!(!super::is_elsewhere(&marker("", now), "DESKTOP", now));
-        assert!(!super::is_elsewhere(&marker("LAPTOP", now - super::MARKER_LIFETIME_MS), "DESKTOP", now), "too old");
     }
 }
