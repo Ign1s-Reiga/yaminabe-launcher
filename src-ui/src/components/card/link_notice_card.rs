@@ -157,7 +157,11 @@ fn LinkModal(
                 Err(e) => {
                     linking.set(false);
                     message.set(Some(e));
-                    // The files before the one that failed may be linked.
+                    // The files before the one that failed may be linked: kept
+                    // staged, a retry would report them as matching no mod.
+                    if from_staged {
+                        staged.set(vec![]);
+                    }
                     on_linked.try_run(());
                 }
             }
