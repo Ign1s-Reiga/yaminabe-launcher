@@ -3,6 +3,11 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.4.3 — 2026-12-23
+
+- Keep a mod you turned off turned off when a modpack upgrade could not
+  download its new version and you link that file by hand.
+
 ## 1.4.2 — 2026-12-23
 
 - Repair a Forge jar for Minecraft 1.12.2 or older that an older launcher
