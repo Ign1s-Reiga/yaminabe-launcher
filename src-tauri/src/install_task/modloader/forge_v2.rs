@@ -237,6 +237,8 @@ pub async fn install(
     // Written last, as a whole file: callers skip the installer once it reads.
     // Renaming a file, unlike a folder, works while a virus scanner has it open.
     crate::json::write_file(super::version_manifest_path(&version_id), version_json_text.as_bytes())?;
+    // 1.4.0 staged the manifest in this folder, and left it behind when it failed.
+    std::fs::remove_dir_all(versions_dir().join(format!("{version_id}.tmp"))).ok();
 
     info!("Installed {loader} via native processors ({})", installer_path.display());
     Ok(version_id)
