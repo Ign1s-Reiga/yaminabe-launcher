@@ -156,27 +156,11 @@ pub async fn ensure_forge(
         })?;
     let install_type = detect_install_type(&installer_path)?;
 
+    // Both run every time: each skips what is already installed, and replaces
+    // a universal jar an older release left cut off.
     let version_id = match install_type {
-        ForgeInstallType::V1 => {
-            let version_id = read_v1_version(&installer_path)?;
-            // `install_from_parsed` writes the universal jar before the
-            // manifest, so a manifest that reads implies the jar is on disk too.
-            if !is_installed(&version_manifest_path(&version_id)) {
-                forge_v1::install(&installer_path)?;
-            } else {
-                info!("Forge {forge_build} already installed, skipping");
-            }
-            version_id
-        }
-        ForgeInstallType::V2 => {
-            let version_id = read_v2_version(&installer_path)?;
-            if is_installed(&version_manifest_path(&version_id)) {
-                info!("Forge {forge_build} already installed, skipping installer");
-            } else {
-                forge_v2::install(&ModLoader::Forge, &installer_path, client).await?;
-            }
-            version_id
-        }
+        ForgeInstallType::V1 => forge_v1::install(&installer_path)?,
+        ForgeInstallType::V2 => forge_v2::install(&ModLoader::Forge, &installer_path, client).await?,
     };
     // Also backfills what an earlier, interrupted install left out.
     super::ensure_libraries(&version_id, client).await?;
@@ -194,23 +178,15 @@ pub async fn ensure_neoforge(
         .strip_prefix("neoforge-")
         .unwrap_or(loader_version);
 
-    // Download the installer once up front so we can read the authoritative
-    // version_id out of its `version.json` before deciding to skip.
     let installer_path = MavenCoords::new(
         "https://maven.neoforged.net/releases/",
         &format!("net.neoforged:neoforge:{nf_version}"),
     ).resource_suffix("installer")
         .download(client, temp_dir()).await?;
 
-    let version_id = read_v2_version(&installer_path)?;
-
-    // The installer writes the manifest last, after its processors ran;
-    // ensure_libraries still backfills any library it left out.
-    if is_installed(&version_manifest_path(&version_id)) {
-        info!("NeoForge {nf_version} already installed, skipping installer");
-    } else {
-        forge_v2::install(&ModLoader::NeoForge, &installer_path, client).await?;
-    }
+    // It skips the processors once the manifest reads; ensure_libraries still
+    // backfills any library they left out.
+    let version_id = forge_v2::install(&ModLoader::NeoForge, &installer_path, client).await?;
     super::ensure_libraries(&version_id, client).await?;
 
     info!("Installed NeoForge {nf_version} for MC {mc_version}");
@@ -222,12 +198,6 @@ pub async fn ensure_neoforge(
 enum ForgeInstallType {
     V1,
     V2,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InstallProfileV1 {
-    version_info: VersionInfo,
 }
 
 #[derive(Deserialize)]
@@ -248,16 +218,6 @@ fn detect_install_type(installer_path: &std::path::Path) -> Result<ForgeInstallT
     } else {
         ForgeInstallType::V1
     })
-}
-
-fn read_v1_version(installer_path: &std::path::Path) -> Result<String, Error> {
-    let text = installer_archive::read_entry_str(installer_path, "install_profile.json")?;
-    Ok(serde_json::from_str::<InstallProfileV1>(&text)?.version_info.id)
-}
-
-fn read_v2_version(installer_path: &std::path::Path) -> Result<String, Error> {
-    let text = installer_archive::read_entry_str(installer_path, "version.json")?;
-    Ok(serde_json::from_str::<VersionInfo>(&text)?.id)
 }
 
 #[cfg(test)]
