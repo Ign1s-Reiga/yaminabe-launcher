@@ -124,13 +124,14 @@ struct LinkModsArgs {
     entry_name: Option<String>,
 }
 
-/// Outcome of [`call_link_mods`]: jars linked, and supplied paths that matched
-/// no failed mod.
+/// Outcome of [`call_link_mods`]: supplied paths linked, those that matched no
+/// failed mod, and the error a failed copy stopped on, before the rest.
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkOutcome {
     pub linked: Vec<String>,
     pub unmatched: Vec<String>,
+    pub error: Option<String>,
 }
 
 /// `entry_name` is the failed entry the user picked the file for, if they did.
