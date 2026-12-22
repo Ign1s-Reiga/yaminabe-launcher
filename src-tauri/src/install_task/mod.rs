@@ -84,8 +84,10 @@ async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::
         warn!("cannot stop installer process {pid}: {e}");
     }
     // Waits for the child the tree kill ended, or on Linux and macOS ends one
-    // that ignored SIGTERM.
-    child.kill().await?;
+    // that ignored SIGTERM. Its error is only logged: the timeout is the news.
+    if let Err(e) = child.kill().await {
+        warn!("cannot stop installer process: {e}");
+    }
     Err(std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))
 }
 
