@@ -613,6 +613,7 @@ fn untracked_mods(instance_dir: &Path, modlist: &[ModListEntry]) -> Vec<ModListE
             target: ProjectFileTarget::Mod,
             size: dir_entry.metadata().map(|m| m.len()).unwrap_or_default(),
             state,
+            disabled_when_linked: false,
         });
     }
     found.into_values().collect()

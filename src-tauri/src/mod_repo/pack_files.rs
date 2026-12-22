@@ -162,7 +162,7 @@ pub fn is_turned_off(
         return false;
     }
     if !twin.exists() {
-        return entry.is_some_and(|entry| entry.state == ModState::Disabled);
+        return entry.is_some_and(|entry| entry.state == ModState::Disabled || entry.disabled_when_linked);
     }
     if toggle_twin(dest, relative, target_for(relative), pack_before).is_some() {
         return true;
@@ -269,6 +269,25 @@ pub fn align_states<'a>(
         turned_off.insert(path_key(relative));
     }
     turned_off
+}
+
+/// Give a new version's mod-list row the state its old version was left in:
+/// off where [`align_states`] turned it off. A row whose download failed has no
+/// file to turn off, so it records instead whether the file the user links for
+/// it is to arrive off.
+pub fn settle_entry(
+    entry: &mut ModListEntry,
+    relative: Option<&str>,
+    project: Option<&ProjectId>,
+    turned_off: &HashSet<String>,
+    states: &ModStates,
+) {
+    if entry.state == ModState::DownloadFailed {
+        entry.disabled_when_linked = relative.is_some_and(|relative| states.was_disabled(relative, project));
+    } else {
+        let off = relative.is_some_and(|relative| turned_off.contains(&path_key(relative)));
+        entry.state = if off { ModState::Disabled } else { ModState::Enabled };
+    }
 }
 
 /// The paths an override tree would write into a directory the pack owns.
@@ -456,6 +475,7 @@ mod pack_files_tests {
             target: ProjectFileTarget::Mod,
             size: 0,
             state,
+            disabled_when_linked: false,
         }
     }
 

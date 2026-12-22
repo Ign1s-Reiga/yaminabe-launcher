@@ -213,8 +213,9 @@ pub struct LinkOutcome {
 /// by `entry_name`: the entry the user picked the file for.
 ///
 /// A match is copied into the entry's target directory under the entry's name.
-/// Mods flip to `Enabled`; anything else leaves the modlist, which tracks mods
-/// and only held the entry to drive this prompt.
+/// Mods flip to `Enabled`, or to `Disabled` under the `.disabled` name for one
+/// the user had off; anything else leaves the modlist, which tracks mods and
+/// only held the entry to drive this prompt.
 #[tauri::command(async)]
 pub fn link_mods(
     instance_id: String,
@@ -254,9 +255,9 @@ pub fn link_mods(
             continue;
         };
 
-        let (file_name, target) = {
+        let (file_name, target, disabled_when_linked) = {
             let entry = &modlist[index];
-            (entry.file_name.clone(), entry.target)
+            (entry.file_name.clone(), entry.target, entry.disabled_when_linked)
         };
         // The name came from the site, not from us; refuse one that would place
         // the copy outside the entry's own directory.
@@ -266,15 +267,19 @@ pub fn link_mods(
             continue;
         }
         let target_dir = instance_dir.join(target.directory());
-        let copied = std::fs::create_dir_all(&target_dir)
-            .and_then(|()| std::fs::write(target_dir.join(&file_name), &bytes));
+        // A mod the user had off arrives off, unless its pack ships that name.
+        let disabled_name = format!("{file_name}.disabled");
+        let off = disabled_when_linked && target.tracks_modlist() && !target_dir.join(&disabled_name).exists();
+        let dest = target_dir.join(if off { &disabled_name } else { &file_name });
+        let copied = std::fs::create_dir_all(&target_dir).and_then(|()| std::fs::write(&dest, &bytes));
         if let Err(e) = copied {
             copy_error = Some(e);
             break;
         }
         linked.push(path.clone());
         if target.tracks_modlist() {
-            modlist[index].state = ModState::Enabled;
+            modlist[index].state = if off { ModState::Disabled } else { ModState::Enabled };
+            modlist[index].disabled_when_linked = false;
             // Same gap as a download: with no published size, the copy just
             // written is the measurement.
             if modlist[index].size == 0 {
@@ -454,6 +459,7 @@ mod tests {
             target: ProjectFileTarget::Mod,
             size: 0,
             state,
+            disabled_when_linked: false,
         };
         let modlist = [
             entry("done.jar", "", ModState::Enabled),

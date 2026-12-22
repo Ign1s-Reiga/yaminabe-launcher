@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use super::super::pack_files::{
     align_states, installed_entries, override_paths, owned_names, pack_files_file, path_key,
-    recorded_entry, relative_path, remove_dropped, safe_destination, target_for, toggle_twin,
-    ModStates,
+    recorded_entry, relative_path, remove_dropped, safe_destination, settle_entry, target_for,
+    toggle_twin, ModStates,
 };
 use super::api::{name_entries_by_project, selected_file, ResolvedFiles, Version};
 use super::mrpack::{read_index, resolve_loader, MrpackFile, MrpackIndex, INDEX_NAME};
@@ -45,6 +45,7 @@ fn unfetched_entry(file: &MrpackFile, target: ProjectFileTarget) -> ModListEntry
         target,
         size: file.file_size,
         state: ModState::DownloadFailed,
+        disabled_when_linked: false,
     }
 }
 
@@ -433,6 +434,7 @@ async fn sync_pack_files(
                 target,
                 size,
                 state: mod_state,
+                disabled_when_linked: false,
             };
             entries.push((Some(file.relative), entry));
         }
@@ -772,10 +774,8 @@ async fn upgrade_into(
         .entries
         .into_iter()
         .map(|(relative, mut entry)| {
-            if entry.state != ModState::DownloadFailed {
-                let off = relative.is_some_and(|relative| turned_off.contains(&path_key(&relative)));
-                entry.state = if off { ModState::Disabled } else { ModState::Enabled };
-            }
+            let project = resolved.project(&entry.sha1);
+            settle_entry(&mut entry, relative.as_deref(), project.as_ref(), &turned_off, &states);
             entry
         })
         .collect();
@@ -859,6 +859,7 @@ mod upgrade_tests {
             target: ProjectFileTarget::Mod,
             size: 0,
             state,
+            disabled_when_linked: false,
         }
     }
 
