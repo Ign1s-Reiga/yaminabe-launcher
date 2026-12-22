@@ -17,7 +17,7 @@ use crate::commands::instance::{
     save_instance_settings, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
-use crate::commands::launch::{kill_instance, launch_instance};
+use crate::commands::launch::{instance_running_elsewhere, kill_instance, launch_instance};
 use crate::commands::minecraft::{
     VersionManifest, fetch_minecraft_versions, get_minecraft_versions, get_modloader_versions,
 };
@@ -382,6 +382,7 @@ pub fn run() {
             open_instance_subfolder,
             launch_instance,
             kill_instance,
+            instance_running_elsewhere,
             search_projects,
             list_project_files,
             install_modpack,

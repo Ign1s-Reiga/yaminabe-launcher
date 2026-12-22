@@ -1,6 +1,7 @@
 use crate::components::log_viewer::LogEntry;
 use crate::components::activity_dock::{
-    ActivityDock, ActivityDockOpen, InstallJob, RunStatus, RunningInstance, RunningRegistry,
+    ActivityDock, ActivityDockOpen, InstallJob, RunStatus, RunningElsewhereDialog, RunningInstance,
+    RunningRegistry,
 };
 use crate::pages::search::PendingInstall;
 use crate::pages::{
@@ -195,6 +196,7 @@ pub fn App() -> impl IntoView {
                     <AccountSwitcher />
                 </MainViewNavbar>
                 <ActivityDock jobs=install_jobs registry=running_registry expanded=dock_expanded />
+                <RunningElsewhereDialog registry=running_registry />
                 <ToastHost />
             </MainViewWrapper>
         </Router>
