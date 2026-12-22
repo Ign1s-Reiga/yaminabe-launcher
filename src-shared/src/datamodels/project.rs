@@ -354,6 +354,7 @@ impl ProjectFileInfo {
             target: self.target,
             size: self.size,
             state,
+            disabled_when_linked: false,
         }
     }
 }
@@ -429,6 +430,10 @@ pub struct ModListEntry {
     pub size: u64,
     #[serde(default)]
     pub state: ModState,
+    /// For a `DownloadFailed` entry: the user had this mod turned off, so the
+    /// file linked for it by hand arrives turned off too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled_when_linked: bool,
 }
 
 impl ModListEntry {
@@ -510,6 +515,7 @@ mod tests {
             target: super::ProjectFileTarget::Mod,
             size: 1024,
             state: ModState::Enabled,
+            disabled_when_linked: false,
         })
         .unwrap();
 

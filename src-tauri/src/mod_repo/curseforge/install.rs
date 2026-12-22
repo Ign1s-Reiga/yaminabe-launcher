@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use super::super::pack_files::{
     align_states, disabled_path, installed_entries, override_paths, pack_files_file, path_key,
-    remove_dropped, safe_destination, untracked_files, write_untracked_files, ModStates,
+    remove_dropped, safe_destination, settle_entry, untracked_files, write_untracked_files,
+    ModStates,
 };
 use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
 use super::manifest::{
@@ -259,11 +260,9 @@ fn settle_states(
         entries.push(entry);
     }
     for entry in &mut entries {
-        if entry.state != ModState::DownloadFailed {
-            let relative = format!("{}/{}", entry.target.directory(), entry.file_name);
-            let off = turned_off.contains(&path_key(&relative));
-            entry.state = if off { ModState::Disabled } else { ModState::Enabled };
-        }
+        let relative = format!("{}/{}", entry.target.directory(), entry.file_name);
+        let project = entry.source.project_id();
+        settle_entry(entry, Some(&relative), project.as_ref(), &turned_off, states);
     }
     entries
 }
@@ -1210,9 +1209,11 @@ mod upgrade_tests {
     }
 
     /// A new version that could not be fetched stays recorded as such, so the
-    /// Mods tab still offers to link it, whatever state its old version was in.
+    /// Mods tab still offers to link it, and remembers that its old version was
+    /// off, so the file linked for it arrives off. A later upgrade, with neither
+    /// file on disk, still reads the mod as off.
     #[test]
-    fn a_new_version_that_failed_to_download_stays_failed() {
+    fn a_new_version_that_failed_to_download_stays_failed_and_off() {
         let dir = temp_dir("failed");
         let old = mod_file("a-1.0.jar", 10, 100);
         let new = mod_file("a-2.0.jar", 10, 200);
@@ -1223,6 +1224,28 @@ mod upgrade_tests {
         let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
 
         assert_eq!(entries[0].state, ModState::DownloadFailed);
+        assert!(entries[0].disabled_when_linked, "its old version was off");
+        std::fs::remove_file(dir.join("mods").join("a-1.0.jar.disabled")).expect("remove old");
+        let previous = HashMap::from([(new.file_name.clone(), entries[0].clone())]);
+        let next = mod_file("a-3.0.jar", 10, 300);
+        assert!(ModStates::read(&dir, &previous, &[]).was_disabled("mods/a-3.0.jar", next.source.project_id().as_ref()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A new version that could not be fetched, of a mod the user had on, is
+    /// linked on.
+    #[test]
+    fn a_failed_download_of_a_mod_left_on_is_not_marked_off() {
+        let dir = temp_dir("failed-on");
+        let old = mod_file("a-1.0.jar", 10, 100);
+        let new = mod_file("a-2.0.jar", 10, 200);
+        std::fs::write(dir.join("mods").join("a-1.0.jar"), b"1.0").expect("write old");
+        let states = ModStates::read(&dir, &listed(&[(&old, ModState::Enabled)]), &[]);
+
+        let downloaded = vec![new.to_modlist_entry(ModState::DownloadFailed)];
+        let entries = settle_states(&dir, std::slice::from_ref(&new), downloaded, &states, &[]);
+
+        assert!(!entries[0].disabled_when_linked);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
