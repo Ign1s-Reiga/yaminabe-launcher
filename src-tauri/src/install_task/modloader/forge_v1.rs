@@ -56,14 +56,39 @@ pub fn install_from_parsed(
     let version_id = version_info.id.clone()
         .ok_or_else(|| Error::Invalid("Forge V1 version manifest is missing top-level `id`".to_string()))?;
 
-    // Both are written whole, the jar first: the caller skips the install once
-    // the manifest reads, so that must imply the jar is complete on disk. A jar
-    // an older release left cut off differs from the installer's, so it is replaced.
-    let universal_path = libraries_dir().join(maven_coord_to_path(universal_coord));
-    if std::fs::read(&universal_path).ok().as_deref() != Some(universal_jar_bytes) {
-        crate::json::write_file(&universal_path, universal_jar_bytes)?;
-    }
-    crate::json::write_file(version_manifest_path(&version_id), version_info_text.as_bytes())?;
+    // Both are written whole, the jar first: the manifest must not read while
+    // the jar is still cut off.
+    write_unless_same(&libraries_dir().join(maven_coord_to_path(universal_coord)), universal_jar_bytes)?;
+    write_unless_same(&version_manifest_path(&version_id), version_info_text.as_bytes())?;
 
     Ok(version_id)
+}
+
+/// Write `bytes` to `path` unless it already holds them. Every install runs
+/// this, so an installed version is left untouched, and a file an older release
+/// left cut off is replaced.
+fn write_unless_same(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    if std::fs::read(path).ok().as_deref() != Some(bytes) {
+        crate::json::write_file(path, bytes)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_unless_same;
+
+    /// A missing file is written, and one an older release left cut off is
+    /// replaced by the installer's bytes.
+    #[test]
+    fn a_missing_or_cut_off_file_gets_the_installers_bytes() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-forge-v1-{}", std::process::id()));
+        let jar = dir.join("forge.jar");
+        write_unless_same(&jar, b"whole jar").unwrap();
+        assert_eq!(std::fs::read(&jar).unwrap(), b"whole jar");
+        std::fs::write(&jar, b"whole").unwrap();
+        write_unless_same(&jar, b"whole jar").unwrap();
+        assert_eq!(std::fs::read(&jar).unwrap(), b"whole jar");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

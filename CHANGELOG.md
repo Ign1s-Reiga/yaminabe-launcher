@@ -5,15 +5,15 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 
 ## 1.4.2 — 2026-12-23
 
-- Repair a Forge install for Minecraft 1.12.2 or older whose Forge jar an
-  older launcher version left damaged.
+- Repair a Forge jar for Minecraft 1.12.2 or older that an older launcher
+  version left damaged, the next time an instance or modpack installs it.
 - Show at once when FTB's list of mod loader versions cannot be read, instead
   of waiting for Forge's site first.
 - Say that a hung installer was stopped, also when stopping it fails.
 - Clear the files picked for linking after linking fails partway, so linking
   again doesn't report them as matching no mod.
 - Remove the folder that a failed Forge 1.13+ or NeoForge install of 1.4.0
-  left in the versions folder.
+  left in the versions folder, the next time that version is installed.
 
 ## 1.4.1 — 2026-12-18
 

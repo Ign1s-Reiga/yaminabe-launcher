@@ -89,6 +89,8 @@ pub async fn install(
 
         (profile, version_buf, version_id)
     };
+    // 1.4.0 staged the manifest in this folder, and left it behind when it failed.
+    std::fs::remove_dir_all(versions_dir().join(format!("{version_id}.tmp"))).ok();
 
     // Empty `data` + `processors` (e.g. 1.12.2-2864): runtime FMLTweaker
     // binpatches in-memory, so delegate to the V1 path which knows how to
@@ -114,6 +116,11 @@ pub async fn install(
         let v1_version_id = super::forge_v1::install_from_parsed(&version_info, &version_json_text, path, &primary_jar_bytes)?;
         info!("Installed {loader} via V1 delegation ({})", installer_path.display());
         return Ok(v1_version_id);
+    }
+    // The manifest is written last, so one that reads means the processors ran.
+    if super::is_installed(&super::version_manifest_path(&version_id)) {
+        info!("{loader} {version_id} already installed, skipping installer");
+        return Ok(version_id);
     }
 
     // Some `install_profile.json` libs (notably the patched forge jar) only
@@ -234,11 +241,9 @@ pub async fn install(
         }
     }
 
-    // Written last, as a whole file: callers skip the installer once it reads.
+    // Written last, as a whole file: the installer is skipped once it reads.
     // Renaming a file, unlike a folder, works while a virus scanner has it open.
     crate::json::write_file(super::version_manifest_path(&version_id), version_json_text.as_bytes())?;
-    // 1.4.0 staged the manifest in this folder, and left it behind when it failed.
-    std::fs::remove_dir_all(versions_dir().join(format!("{version_id}.tmp"))).ok();
 
     info!("Installed {loader} via native processors ({})", installer_path.display());
     Ok(version_id)
