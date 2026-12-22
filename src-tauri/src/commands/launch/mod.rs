@@ -17,7 +17,7 @@ use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::commands::instance::{find_instance_dir, instance_meta_file};
 use crate::commands::java::download_java_runtime;
-use crate::install_task::version_manifest_path;
+use crate::install_task::{ensure_game_and_loader, version_manifest_path};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -146,9 +146,26 @@ pub async fn launch_instance(
             "Instance is missing versionId. Please re-create the instance after the latest refactor.".to_string()
         )),
     };
-    let manifest_path = version_manifest_path(&version_id);
-    if !manifest_path.exists() {
-        fail!(Error::Invalid("The required versions for launch could not be found.".to_string()));
+    // The game files live outside the instance, so one synced from another
+    // computer arrives without them: install what its record names.
+    if !version_manifest_path(&version_id).exists() {
+        let Some(meta) = instance_meta.as_ref() else {
+            fail!(Error::Invalid("The required versions for launch could not be found.".to_string()));
+        };
+        log!(format!("Minecraft {} is not installed on this computer; installing it...", meta.game_version));
+        let installed = ensure_game_and_loader(
+            &app_handle, &instance_id, &meta.name, &meta.game_version, &meta.mod_loader, &meta.mod_loader_version, &state,
+        ).await;
+        let installed = installed.and_then(|id| if id == version_id {
+            Ok(())
+        } else {
+            Err(Error::Invalid(format!("installing it gave version '{id}', not '{version_id}'")))
+        });
+        if let Err(e) = installed {
+            crate::emit_progress(&app_handle, &instance_id, &meta.name, "Failed", false, Some(e.to_string()));
+            fail!(e);
+        }
+        crate::emit_progress(&app_handle, &instance_id, &meta.name, "Done", true, None);
     }
     let child_manifest = match load_manifest(&version_id) {
         Ok(m) => m,
@@ -415,7 +432,10 @@ async fn resolve_java(
     instance_id: &str,
 ) -> Result<String, Error> {
     if let Some(custom) = instance_jre_path {
-        return Ok(custom);
+        if is_usable_java(&custom) {
+            return Ok(custom);
+        }
+        emit_log(app, instance_id, format!("Java at {custom} is not on this computer; using the recommended runtime"));
     }
     let Some(component) = manifest.java_version.as_ref().map(|jv| jv.component.clone()) else {
         return Ok("java".to_string());
@@ -433,6 +453,13 @@ async fn resolve_java(
         return Err(Error::Invalid(format!("java.exe not found after downloading runtime '{component}'")));
     }
     Ok(java_exe.to_string_lossy().into_owned())
+}
+
+/// Whether the instance's own Java can be used here: a command left to `PATH`,
+/// or a path that exists. One synced from another computer may name a Java
+/// installed only there.
+fn is_usable_java(path: &str) -> bool {
+    !Path::new(path).is_absolute() || Path::new(path).exists()
 }
 
 /// The JVM argument pointing log4j at Mojang's log config for this version, as
@@ -678,5 +705,16 @@ mod tests {
     fn quoted_jvm_arguments_keep_their_spaces() {
         let args = super::split_jvm_args(r#" -Xss2M  "-javaagent:C:\Users\John Doe\a.jar" -Dp="C:\Program Files\x" "" -Dq"#);
         assert_eq!(args, [r"-Xss2M", r"-javaagent:C:\Users\John Doe\a.jar", r"-Dp=C:\Program Files\x", "-Dq"]);
+    }
+
+    /// A Java named by a path missing here, as from another computer, is not
+    /// used; one that exists, or a bare command, is.
+    #[test]
+    fn only_a_java_path_missing_here_is_passed_over() {
+        let missing = std::env::temp_dir().join("yaminabe-no-such-java").join("java.exe");
+        assert!(!super::is_usable_java(&missing.to_string_lossy()));
+        let present = std::env::current_exe().expect("current exe");
+        assert!(super::is_usable_java(&present.to_string_lossy()));
+        assert!(super::is_usable_java("java"));
     }
 }
