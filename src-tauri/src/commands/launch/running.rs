@@ -56,7 +56,23 @@ impl Drop for RunningHere {
     fn drop(&mut self) {
         let mut over = self.over.lock().unwrap();
         *over = true;
-        std::fs::remove_file(&self.marker).ok();
+        remove_marker(&self.marker);
+    }
+}
+
+fn remove_marker(marker: &Path) {
+    if let Err(e) = crate::json::remove_file(marker) {
+        warn!("cannot remove {}, so other computers may take the game for running: {e}", marker.display());
+    }
+}
+
+/// Remove the markers of this computer that a crash or shutdown left in the
+/// instances under `root`. For the launcher's start, when it runs none. A second
+/// launcher's go too, but its next heartbeat brings them back.
+pub fn clear_own_markers(root: &Path) {
+    let here = crate::computer_name();
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        remove_marker(&marker_file(&entry.path(), &here));
     }
 }
 
@@ -126,5 +142,24 @@ mod tests {
         assert!(!own.exists());
         assert_eq!(running_elsewhere(&dir), Some(there));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The launcher's start clears what a crash left of this computer's, not
+    /// the marker of another one.
+    #[test]
+    fn a_start_clears_only_this_computers_markers() {
+        let root = std::env::temp_dir().join(format!("yaminabe-own-markers-{}", std::process::id()));
+        let dir = root.join("pack");
+        let here = crate::computer_name();
+        let there = marker(&format!("not-{here}"), now_ms());
+        for m in [&marker(&here, now_ms()), &there] {
+            crate::json::write_json(marker_file(&dir, &m.computer), m).expect("write");
+        }
+
+        clear_own_markers(&root);
+
+        assert!(!marker_file(&dir, &here).exists());
+        assert_eq!(running_elsewhere(&dir), Some(there));
+        std::fs::remove_dir_all(&root).ok();
     }
 }
