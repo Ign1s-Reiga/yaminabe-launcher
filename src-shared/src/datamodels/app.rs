@@ -63,9 +63,7 @@ impl Default for InstanceMeta {
     }
 }
 
-/// The instances found in the install directory, and the ones that could not
-/// be loaded.
-/// Which computer runs an instance, kept in its folder while the game runs so
+/// Which computer runs an instance, kept in its folder from launch to exit so
 /// that others sharing it through a synced folder can tell. `seen` is when that
 /// computer last said so, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -75,6 +73,8 @@ pub struct RunningMarker {
     pub seen: i64,
 }
 
+/// The instances found in the install directory, and the ones that could not
+/// be loaded.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct InstanceList {
     pub instances: Vec<InstanceMeta>,

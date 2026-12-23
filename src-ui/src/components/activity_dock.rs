@@ -109,6 +109,7 @@ struct LaunchArgs {
     instance_id: String,
     mc_version: String,
     launch_mode: LaunchMode,
+    launch_anyway: bool,
 }
 
 #[derive(Serialize)]
@@ -152,7 +153,7 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
         if let Ok(Some(marker)) = elsewhere {
             set_status(registry, &id, RunStatus::Held(marker));
         } else {
-            launch_registered(registry, id).await;
+            launch_registered(registry, id, false).await;
         }
     });
 }
@@ -166,13 +167,15 @@ fn set_status(registry: RunningRegistry, id: &str, status: RunStatus) {
     });
 }
 
-/// Run the backend launch for the run registered for `id`.
-async fn launch_registered(registry: RunningRegistry, id: String) {
+/// Run the backend launch for the run registered for `id`. With `launch_anyway`,
+/// also when another computer is running it.
+async fn launch_registered(registry: RunningRegistry, id: String, launch_anyway: bool) {
     let args = registry.with_untracked(|list| {
         list.iter().find(|r| r.id == id).map(|r| LaunchArgs {
             instance_id: r.id.clone(),
             mc_version: r.game_version.clone(),
             launch_mode: r.mode,
+            launch_anyway,
         })
     });
     let Some(args) = args else { return };
@@ -246,7 +249,7 @@ pub fn RunningElsewhereDialog(registry: RunningRegistry) -> impl IntoView {
     let launch_anyway = move |_| {
         let Some((id, _, _)) = held.get_untracked() else { return };
         set_status(registry, &id, RunStatus::Preparing);
-        leptos::task::spawn_local(launch_registered(registry, id));
+        leptos::task::spawn_local(launch_registered(registry, id, true));
     };
     let title = css! {
         margin: 0 0 8px 0;
