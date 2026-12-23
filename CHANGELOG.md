@@ -3,6 +3,19 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.5.0 — 2026-12-23
+
+- Play the same instances on several computers by putting the Instance Root
+  in a folder that OneDrive, Dropbox or Google Drive syncs.
+- Install a missing Minecraft version or mod loader when you launch an
+  instance that came from another computer.
+- Use the recommended Java when the one chosen for an instance is not on this
+  computer.
+- Warn before launching an instance that another computer is running, so its
+  world is not saved from two places at once.
+- Leave an install that another computer is still running alone, instead of
+  removing it as interrupted.
+
 ## 1.4.3 — 2026-12-23
 
 - Keep a mod you turned off turned off when a modpack upgrade could not
