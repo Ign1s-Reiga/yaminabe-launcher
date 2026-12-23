@@ -371,7 +371,10 @@ fn scan_instances(root: &Path) -> Result<InstanceList, Error> {
             Err(e) => list.skipped.push(SkippedInstance {
                 folder: entry.file_name().to_string_lossy().into_owned(),
                 path: path.to_string_lossy().into_owned(),
-                reason: skip_reason(&e),
+                reason: match other_installing_computer(&path) {
+                    Some(name) => format!("{name} did not finish installing it; start the launcher there or delete the folder"),
+                    None => skip_reason(&e),
+                },
             }),
         }
     }
@@ -382,14 +385,19 @@ fn scan_instances(root: &Path) -> Result<InstanceList, Error> {
 
 /// Clear away what an install cut short left in `dir`. The lock on its marker
 /// went with the process, so finding it unlocked means no install is filling
-/// the folder any more. Without a record, the folder holds nothing usable and
+/// the folder any more. Another computer's is left for that one to clear: this
+/// one may only not have received the rest of the instance yet, and the sync app
+/// would remove here what is deleted there. Without a record, the folder holds nothing usable and
 /// only blocks its name. With one, the install had finished, and only the
 /// marker is stray.
 fn clear_interrupted_install(dir: &Path) {
     let marker_path = installing_marker(dir);
     // Only a free marker is a leftover. A held one is an install, in this
     // launcher or another, that is still running.
-    if marker_lock(&marker_path) != MarkerLock::Free || may_install_elsewhere(dir) {
+    if marker_lock(&marker_path) != MarkerLock::Free
+        || other_installing_computer(dir).is_some()
+        || may_install_elsewhere(dir)
+    {
         return;
     }
     if instance_meta_file(dir).exists() {
@@ -398,6 +406,13 @@ fn clear_interrupted_install(dir: &Path) {
         info!("clearing {}, left by an interrupted install", dir.display());
         discard_unfinished_instance_dir(dir);
     }
+}
+
+/// The computer named as installing `dir`, if it is not this one.
+fn other_installing_computer(dir: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(installing_computer(dir)).ok()?;
+    let name = name.trim();
+    (!name.is_empty() && !name.eq_ignore_ascii_case(&crate::computer_name())).then(|| name.to_string())
 }
 
 /// Whether another computer sharing `dir` through sync may be installing it.
@@ -426,7 +441,10 @@ fn may_install_elsewhere(dir: &Path) -> bool {
 fn is_unfinished_install(dir: &Path) -> bool {
     // A record outweighs either marker. The folder is also the game's, so a
     // stray `.installing` in it may not be the launcher's.
-    if staged_marker_is_held(dir) || installing_marker(dir).exists() || may_install_elsewhere(dir) {
+    if staged_marker_is_held(dir)
+        || marker_lock(&installing_marker(dir)) == MarkerLock::Held
+        || may_install_elsewhere(dir)
+    {
         return !instance_meta_file(dir).exists();
     }
     let cache = dir.join(ProjectFileTarget::Modpack.directory());
@@ -809,10 +827,11 @@ mod scan_tests {
 
     /// In a folder synced between computers, a marker is never locked here when
     /// another computer's install holds it. One that names another computer, or
-    /// none, is left alone and not reported, until it is a day old. The name can
-    /// arrive without the marker, which its lock keeps the sync app from reading.
+    /// none, is left alone and not reported. The name can arrive without the
+    /// marker, which its lock keeps the sync app from reading. A day later one with
+    /// a name is reported but never deleted, and one without is cleared.
     #[test]
-    fn another_computers_install_is_left_alone_until_a_day_old() {
+    fn another_computers_install_is_reported_once_a_day_old() {
         let root = temp_root("other-computer");
         let marked = |folder: &str, marker: bool, computer: Option<&str>| {
             let dir = root.join(folder);
@@ -831,8 +850,12 @@ mod scan_tests {
         let older_launcher = marked("older-launcher", true, None);
         let crashed_there = marked("crashed-there", true, Some(&other));
         let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
-        std::fs::File::options().write(true).open(installing_computer(&crashed_there)).expect("open")
-            .set_modified(two_days_ago).expect("set time");
+        let old_name = marked("old-name", false, Some(&other));
+        let old_launcher = marked("old-launcher", true, None);
+        for file in [installing_computer(&crashed_there), installing_computer(&old_name), installing_marker(&old_launcher)] {
+            std::fs::File::options().write(true).open(file).expect("open")
+                .set_modified(two_days_ago).expect("set time");
+        }
         let crashed_here = marked("crashed-here", true, Some(&crate::computer_name()));
 
         let list = scan_instances(&root).expect("scan");
@@ -840,8 +863,11 @@ mod scan_tests {
         for running in [&running_there, &only_the_name, &older_launcher] {
             assert!(running.exists(), "another computer may still be installing {}", running.display());
         }
-        assert!(list.skipped.is_empty());
-        assert!(!crashed_there.exists());
+        let skipped: Vec<&str> = list.skipped.iter().map(|s| s.folder.as_str()).collect();
+        assert_eq!(skipped, ["crashed-there", "old-name"]);
+        assert!(list.skipped.iter().all(|s| s.reason.starts_with(&other)));
+        assert!(crashed_there.exists() && old_name.exists());
+        assert!(!old_launcher.exists());
         assert!(!crashed_here.exists());
         std::fs::remove_dir_all(&root).ok();
     }
