@@ -33,7 +33,7 @@ pub struct VersionMetadata {
     pub sha1: String,
 }
 
-pub async fn fetch_minecraft_versions(
+async fn fetch_minecraft_versions(
     client: &reqwest::Client,
 ) -> Result<VersionManifest, Error> {
     let cache_path = versions_dir().join("version_manifest.json");
@@ -135,16 +135,23 @@ fn version_key(version: &str) -> Vec<u64> {
     release.split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }
 
+/// Mojang's version list, fetched once and kept. The fetch at startup fails when
+/// the network is not up yet, so whatever needs the list then tries again.
+pub async fn minecraft_versions(state: &AppState) -> Result<&VersionManifest, Error> {
+    if let Some(manifest) = state.mc_versions.get() {
+        return Ok(manifest);
+    }
+    let manifest = fetch_minecraft_versions(&state.http_client).await?;
+    Ok(state.mc_versions.get_or_init(|| manifest))
+}
+
 #[tauri::command]
 pub async fn get_minecraft_versions(state: State<'_, AppState>) -> Result<Vec<GameVersion>, Error> {
-    match state.mc_versions.get() {
-        Some(manifest) => Ok(manifest.versions.iter().map(|v| GameVersion {
-            id: 0,
-            version_string: v.id.clone(),
-            release_type: v.rel_type.clone(),
-        }).collect()),
-        None => Ok(vec![]),
-    }
+    Ok(minecraft_versions(&state).await?.versions.iter().map(|v| GameVersion {
+        id: 0,
+        version_string: v.id.clone(),
+        release_type: v.rel_type.clone(),
+    }).collect())
 }
 
 #[tauri::command]

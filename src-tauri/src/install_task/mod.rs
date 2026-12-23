@@ -14,6 +14,7 @@ use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::commands::launch::kill_process_tree;
+use crate::commands::minecraft::minecraft_versions;
 use crate::{emit_progress, libraries_dir, versions_dir, AppState};
 use crate::http_utils::download_resource;
 use crate::maven::MavenCoords;
@@ -31,8 +32,7 @@ pub async fn ensure_vanilla(
     let client_manifest_path = version_dir.join(format!("{mc_version}.json"));
 
     if !client_manifest_path.exists() {
-        let version_metadata = state.mc_versions.get()
-            .ok_or_else(|| Error::Invalid("version manifest cache not yet populated".to_string()))?
+        let version_metadata = minecraft_versions(state).await?
             .versions
             .iter().find(|v| v.id == mc_version)
             .ok_or_else(|| Error::Invalid(format!(
