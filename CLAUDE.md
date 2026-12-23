@@ -53,7 +53,7 @@ src-tauri/src/
 │   ├── settings.rs          # get/save AppSettings, pick_folder, subfolder helpers
 │   ├── window.rs            # Startup splash (public/splash.html): close_splashscreen
 │   │                        # shows the hidden main window once the frontend mounts;
-│   │                        # closing it while a game runs only hides it
+│   │                        # closing it while an instance is busy only minimizes it
 │   └── launch/              # launch_instance + kill_instance
 │       ├── mod.rs           # Tauri command body + lifecycle
 │       ├── manifest.rs      # load_manifest + merge_manifest (inheritsFrom)

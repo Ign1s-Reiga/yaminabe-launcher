@@ -15,8 +15,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   world is not saved from two places at once.
 - Leave an install that another computer is still running alone, instead of
   removing it as interrupted.
-- Keep the launcher running, hidden, when you close it during a game, so other
-  computers still see the game. It quits when the last game ends.
+- Minimize the launcher instead of quitting when you close it during a game or
+  a modpack upgrade, so other computers still see the game and the upgrade ends.
 - Fetch the Minecraft version list again when it could not be fetched at
   startup, instead of showing no versions until a restart.
 

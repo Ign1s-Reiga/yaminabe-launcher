@@ -66,7 +66,7 @@ pub async fn launch_instance(
     // duplicate IPC call (e.g. after a WebView reload, whose registry no longer
     // remembers the live process) must not disturb the existing entry. The guard
     // frees only our own claim, and only on paths that reach here after claiming it.
-    let Some(activity) = ActivityGuard::claim(
+    let Some(_activity) = ActivityGuard::claim(
         &state.instance_activity, &instance_id, InstanceActivity::Preparing,
     ) else {
         return Err(Error::Busy(format!("instance '{instance_id}' is already busy")));
@@ -80,7 +80,7 @@ pub async fn launch_instance(
     };
     // Before the preparation, which can take minutes, so that other computers
     // see this launch from its start.
-    let running_here = RunningHere::mark(Path::new(&instance_location));
+    let _running_here = RunningHere::mark(Path::new(&instance_location));
     let instance_meta: Option<InstanceMeta> = crate::json::read_json(
         instance_meta_file(Path::new(&instance_location))
     ).ok();
@@ -350,12 +350,7 @@ pub async fn launch_instance(
             marker.computer
         )));
     }
-    let ended = spawn_and_drain(&java, &launch_args, &game_dir, &app_handle, &instance_id, &state).await;
-    // Both are let go first, as quitting does not wait for this function's end.
-    drop(running_here);
-    drop(activity);
-    crate::commands::window::quit_if_closed(&app_handle);
-    ended
+    spawn_and_drain(&java, &launch_args, &game_dir, &app_handle, &instance_id, &state).await
 }
 
 /// Record in the instance's `meta_file` that it was played at `played_at`. Read
