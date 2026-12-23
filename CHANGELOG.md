@@ -11,8 +11,6 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   restart during a game.
 - Show the new version after a modpack upgrade that finishes while the launcher
   asks whether to launch an instance running on another computer.
-- Quit when you close the launcher while a game is still being prepared, which
-  stops the launch. During a game or an upgrade it is still minimized.
 
 ## 1.5.0 — 2026-12-24
 

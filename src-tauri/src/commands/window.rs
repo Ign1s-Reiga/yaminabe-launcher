@@ -1,6 +1,6 @@
 use log::{error, warn};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
-use crate::{AppState, InstanceActivity};
+use crate::AppState;
 
 /// The window shown from launch until the main one has its frontend mounted.
 const SPLASH_LABEL: &str = "splashscreen";
@@ -33,8 +33,7 @@ pub fn close_splashscreen(app: AppHandle) {
 ///
 /// The main window is only minimized while a game runs or an instance is being
 /// changed: quitting would stop telling other computers about the game, or
-/// leave a modpack half upgraded. Quitting is the only way to stop a launch that
-/// still prepares, and is safe, as the next one completes its downloads.
+/// leave a modpack half upgraded.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else { return };
     if window.label() == SPLASH_LABEL {
@@ -48,6 +47,5 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 }
 
 fn is_busy(app: &AppHandle) -> bool {
-    app.state::<AppState>().instance_activity.lock().unwrap().values()
-        .any(|activity| !matches!(activity, InstanceActivity::Preparing))
+    !app.state::<AppState>().instance_activity.lock().unwrap().is_empty()
 }
