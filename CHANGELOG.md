@@ -9,6 +9,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   when a sync app or antivirus was using the launcher's file at that moment.
 - Clear that warning when the launcher starts again after a crash or a Windows
   restart during a game.
+- Never leave a library, asset list or native file cut off when the launcher
+  crashes while saving it, which made every later launch fail.
 - Show the new version after a modpack upgrade that finishes while the launcher
   asks whether to launch an instance running on another computer.
 - Quit when you close the launcher while a game is still being prepared, which

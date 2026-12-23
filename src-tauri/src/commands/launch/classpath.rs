@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::Library;
@@ -34,9 +35,14 @@ pub(super) fn extract_natives(
             if !name.ends_with(".dll") && !name.ends_with(".so") && !name.ends_with(".dylib") { continue; }
             let Some(file_name) = Path::new(&name).file_name() else { continue; };
             let dest = native_dir.join(file_name);
-            if dest.exists() { continue; }
-            let Ok(mut f) = std::fs::File::create(&dest) else { continue; };
-            std::io::copy(&mut entry, &mut f).ok();
+            // Another size is one that a crash cut off.
+            if std::fs::metadata(&dest).is_ok_and(|meta| meta.len() == entry.size()) { continue; }
+            let mut bytes = Vec::new();
+            let written = entry.read_to_end(&mut bytes).map_err(Error::IO)
+                .and_then(|_| crate::json::write_file(&dest, &bytes));
+            if let Err(e) = written {
+                log::warn!("cannot extract {}: {e}", dest.display());
+            }
         }
         native_dirs.push(native_dir);
     }
@@ -134,4 +140,33 @@ pub(super) fn build_classpath(
         if vanilla_jar.exists() { paths.push(vanilla_jar.to_string_lossy().into_owned()); }
     }
     (paths.join(";"), missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use super::*;
+
+    /// A native file that a crash cut off is extracted again, not trusted.
+    #[test]
+    fn a_native_file_cut_off_earlier_is_extracted_again() {
+        let root = std::env::temp_dir().join(format!("yaminabe-natives-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut jar = zip::ZipWriter::new(std::fs::File::create(root.join("natives.jar")).unwrap());
+        jar.start_file("lwjgl.dll", zip::write::SimpleFileOptions::default()).unwrap();
+        jar.write_all(b"whole file").unwrap();
+        jar.finish().unwrap();
+        let library: Library = serde_json::from_str(r#"{
+            "name": "org.lwjgl:lwjgl:2.9.4", "natives": {"windows": "natives-windows"},
+            "downloads": {"classifiers": {"natives-windows": {"path": "natives.jar", "sha1": "", "size": 0, "url": ""}}}
+        }"#).unwrap();
+        let extract = || extract_natives(std::slice::from_ref(&library), &root, &root.join("natives")).unwrap();
+
+        let dll = extract()[0].join("lwjgl.dll");
+        assert_eq!(std::fs::read(&dll).unwrap(), b"whole file");
+        std::fs::write(&dll, b"who").unwrap();
+        extract();
+        assert_eq!(std::fs::read(&dll).unwrap(), b"whole file");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
