@@ -19,7 +19,7 @@ use crate::commands::instance::{
 use crate::commands::java::{detect_java_installs, get_java_installs};
 use crate::commands::launch::{instance_running_elsewhere, kill_instance, launch_instance};
 use crate::commands::minecraft::{
-    VersionManifest, fetch_minecraft_versions, get_minecraft_versions, get_modloader_versions,
+    VersionManifest, get_minecraft_versions, get_modloader_versions, minecraft_versions,
 };
 use crate::commands::modfile::{
     download_mods, get_popular_modpacks, install_modpack, install_modpack_from_file,
@@ -357,16 +357,8 @@ pub fn run() {
             let handle = app.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
-                match fetch_minecraft_versions(&state.http_client).await {
-                    Ok(manifest) => {
-                        // `OnceLock::set` only fails if the cell is already
-                        // populated, which can't happen at first-launch init.
-                        // Log so it surfaces if that assumption ever breaks.
-                        if state.mc_versions.set(manifest).is_err() {
-                            warn!("Minecraft version manifest cache was unexpectedly already populated");
-                        }
-                    }
-                    Err(e) => warn!("failed to fetch Minecraft version manifest: {e}"),
+                if let Err(e) = minecraft_versions(&state).await {
+                    warn!("failed to fetch Minecraft version manifest: {e}");
                 }
             });
 

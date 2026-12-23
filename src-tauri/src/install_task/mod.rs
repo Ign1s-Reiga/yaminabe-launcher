@@ -5,7 +5,7 @@ pub mod installer_archive;
 pub use modloader::{ensure_fabric, ensure_forge, ensure_neoforge, ensure_quilt, version_manifest_path};
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 use log::{info, warn};
@@ -14,6 +14,7 @@ use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::commands::launch::kill_process_tree;
+use crate::commands::minecraft::minecraft_versions;
 use crate::{emit_progress, libraries_dir, versions_dir, AppState};
 use crate::http_utils::download_resource;
 use crate::maven::MavenCoords;
@@ -31,8 +32,7 @@ pub async fn ensure_vanilla(
     let client_manifest_path = version_dir.join(format!("{mc_version}.json"));
 
     if !client_manifest_path.exists() {
-        let version_metadata = state.mc_versions.get()
-            .ok_or_else(|| Error::Invalid("version manifest cache not yet populated".to_string()))?
+        let version_metadata = minecraft_versions(state).await?
             .versions
             .iter().find(|v| v.id == mc_version)
             .ok_or_else(|| Error::Invalid(format!(
@@ -60,6 +60,14 @@ pub async fn ensure_vanilla(
         log::warn!("log config pre-download failed for {mc_version}: {e}");
     }
     Ok(mc_version.to_string())
+}
+
+/// Whether `versions` holds both the manifest of `version_id` and the client jar
+/// of `mc_version`. The jar is downloaded after the game's manifest, so an
+/// install cut off between them leaves only the manifest.
+pub fn has_game_files(versions: &Path, version_id: &str, mc_version: &str) -> bool {
+    versions.join(version_id).join(format!("{version_id}.json")).exists()
+        && versions.join(mc_version).join(format!("{mc_version}.jar")).exists()
 }
 
 /// Held for a whole game and loader install. Installer jars go to fixed temp
@@ -236,10 +244,30 @@ pub fn maven_coord_to_path(coord: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::run_within;
+    use super::{has_game_files, run_within};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
     use tokio::process::Command;
+
+    /// An install cut off after the game's manifest has no client jar yet, so the
+    /// next launch has to install again, with or without a mod loader.
+    #[test]
+    fn a_game_without_its_client_jar_is_not_installed() {
+        let versions = std::env::temp_dir().join("yaminabe-has-game-files");
+        std::fs::remove_dir_all(&versions).ok();
+        for id in ["1.21", "fabric-1.21"] {
+            std::fs::create_dir_all(versions.join(id)).expect("create dir");
+            std::fs::write(versions.join(id).join(format!("{id}.json")), "{}").expect("write");
+        }
+        assert!(!has_game_files(&versions, "1.21", "1.21"));
+        assert!(!has_game_files(&versions, "fabric-1.21", "1.21"));
+
+        std::fs::write(versions.join("1.21/1.21.jar"), "").expect("write");
+        assert!(has_game_files(&versions, "1.21", "1.21"));
+        assert!(has_game_files(&versions, "fabric-1.21", "1.21"));
+        assert!(!has_game_files(&versions, "quilt-1.21", "1.21"));
+        std::fs::remove_dir_all(&versions).ok();
+    }
 
     /// Every other install waits for the running one, so a process that hangs
     /// has to be given up on, also one that ignores SIGTERM.

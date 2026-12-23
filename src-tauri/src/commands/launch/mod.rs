@@ -18,7 +18,7 @@ use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::commands::instance::{find_instance_dir, instance_meta_file};
 use crate::commands::java::download_java_runtime;
-use crate::install_task::{ensure_game_and_loader, version_manifest_path};
+use crate::install_task::{ensure_game_and_loader, has_game_files};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -154,7 +154,7 @@ pub async fn launch_instance(
     };
     // The game files live outside the instance, so one synced from another
     // computer arrives without them: install what its record names.
-    if !version_manifest_path(&version_id).exists() {
+    if !has_game_files(versions_dir(), &version_id, &mc_version) {
         let Some(meta) = instance_meta.as_ref() else {
             fail!(Error::Invalid("The required versions for launch could not be found.".to_string()));
         };
@@ -187,17 +187,8 @@ pub async fn launch_instance(
     // knowing only which one was last. Placed past the account, version and
     // manifest checks, so a launch that never gets going does not claim to have
     // been played. Non-fatal: losing the ordering beats failing the launch.
-    if let Some(meta) = instance_meta.as_ref() {
-        let played_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|since| since.as_millis() as i64)
-            .unwrap_or_default();
-        let mut stamped = meta.clone();
-        stamped.last_played = Some(played_at);
-        let path = instance_meta_file(Path::new(&instance_location));
-        if let Err(e) = crate::json::write_json(path, &stamped) {
-            log::warn!("failed to record last_played for '{instance_id}': {e}");
-        }
+    if let Err(e) = stamp_last_played(&instance_meta_file(Path::new(&instance_location)), now_ms()) {
+        log::warn!("failed to record last_played for '{instance_id}': {e}");
     }
 
     // jrePath in `.launcher/instance.json` wins; otherwise fetch the JRE the manifest
@@ -365,6 +356,14 @@ pub async fn launch_instance(
     drop(activity);
     crate::commands::window::quit_if_closed(&app_handle);
     ended
+}
+
+/// Record in the instance's `meta_file` that it was played at `played_at`. Read
+/// again here, as its settings can be saved while the launch installs the game.
+fn stamp_last_played(meta_file: &Path, played_at: i64) -> Result<(), Error> {
+    let mut meta: InstanceMeta = crate::json::read_json(meta_file)?;
+    meta.last_played = Some(played_at);
+    crate::json::write_json(meta_file, &meta)
 }
 
 /// Resolve the launch identity: hydrate the selected account (if any), refresh

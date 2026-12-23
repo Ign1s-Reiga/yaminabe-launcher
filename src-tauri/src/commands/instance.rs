@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use base64::Engine;
@@ -142,10 +141,16 @@ fn discard_unfinished_instance_dir(instance_path: &Path) {
 }
 
 /// The file in [`LAUNCHER_DIR`] that marks a new instance's folder as still
-/// being installed, from the folder's creation until its record is written. It
-/// holds the name of the computer installing it.
+/// being installed, from the folder's creation until its record is written.
 fn installing_marker(instance_dir: &Path) -> PathBuf {
     instance_dir.join(LAUNCHER_DIR).join("installing")
+}
+
+/// The file beside [`installing_marker`] that names the computer installing the
+/// folder. Apart from the marker, whose lock on Windows keeps a sync app from
+/// reading it.
+fn installing_computer(instance_dir: &Path) -> PathBuf {
+    instance_dir.join(LAUNCHER_DIR).join("installing-on")
 }
 
 /// Where a new folder's marker is made and locked before it moves into place,
@@ -177,9 +182,18 @@ impl NewInstanceDir {
     pub fn finish(mut self) {
         self.finished = true;
         drop(self.marker.take());
-        let marker = installing_marker(&self.path);
-        if let Err(e) = std::fs::remove_file(&marker) {
-            warn!("cannot remove {}: {e}", marker.display());
+        remove_marker(&self.path);
+    }
+}
+
+/// Remove the marker files of an install that is over.
+fn remove_marker(instance_dir: &Path) {
+    // The marker goes last: while it is there, a later scan tries again.
+    for path in [installing_computer(instance_dir), installing_marker(instance_dir)] {
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!("cannot remove {}: {e}", path.display());
         }
     }
 }
@@ -234,13 +248,13 @@ pub fn create_instance_dir(install_dir: &str, instance_name: &str) -> Result<New
     // Owned from here, so a marker that cannot be made still clears the folder.
     let mut new_dir = NewInstanceDir { path: instance_path, marker: None, finished: false };
     let staged = staged_marker(&new_dir.path);
-    let mut marker = File::create(&staged)?;
-    marker.write_all(crate::computer_name().as_bytes())?;
+    let marker = File::create(&staged)?;
     marker.lock()?;
     new_dir.marker = Some(marker);
     // Only after the lock: the scan reads a folder once `.launcher/` exists,
     // and takes an unlocked staged marker there for a crash's leftover.
     std::fs::create_dir(new_dir.path.join(LAUNCHER_DIR))?;
+    std::fs::write(installing_computer(&new_dir.path), crate::computer_name())?;
     std::fs::rename(&staged, installing_marker(&new_dir.path))?;
     Ok(new_dir)
 }
@@ -400,30 +414,34 @@ fn clear_interrupted_install(dir: &Path) {
     let marker_path = installing_marker(dir);
     // Only a free marker is a leftover. A held one is an install, in this
     // launcher or another, that is still running.
-    if marker_lock(&marker_path) != MarkerLock::Free || is_another_computers(&marker_path) {
+    if marker_lock(&marker_path) != MarkerLock::Free || may_install_elsewhere(dir) {
         return;
     }
     if instance_meta_file(dir).exists() {
-        if let Err(e) = std::fs::remove_file(&marker_path) {
-            warn!("cannot remove {}: {e}", marker_path.display());
-        }
+        remove_marker(dir);
     } else {
         info!("clearing {}, left by an interrupted install", dir.display());
         discard_unfinished_instance_dir(dir);
     }
 }
 
-/// Whether the marker at `path` is from an install on another computer sharing
-/// this folder through sync. Locks stay on the computer that took them, so that
-/// install may still be running, unless it began more than a day ago.
-fn is_another_computers(path: &Path) -> bool {
+/// Whether another computer sharing `dir` through sync may be installing it.
+/// Locks stay on the computer that took them, so only an install this computer
+/// is named for, or one begun over a day ago, is surely not running there. One
+/// without a name can be from a launcher before 1.5.0, which gave none.
+fn may_install_elsewhere(dir: &Path) -> bool {
     const LONGEST_INSTALL: Duration = Duration::from_secs(24 * 60 * 60);
-    let Ok(name) = std::fs::read_to_string(path) else { return true };
+    let name_file = installing_computer(dir);
+    let name = std::fs::read_to_string(&name_file).unwrap_or_default();
     let name = name.trim();
-    let recent = std::fs::metadata(path)
+    if !name.is_empty() && name.eq_ignore_ascii_case(&crate::computer_name()) {
+        return false;
+    }
+    // A time ahead of this computer's clock is recent too.
+    std::fs::metadata(&name_file)
+        .or_else(|_| std::fs::metadata(installing_marker(dir)))
         .and_then(|meta| meta.modified())
-        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < LONGEST_INSTALL));
-    !name.is_empty() && !name.eq_ignore_ascii_case(&crate::computer_name()) && recent
+        .is_ok_and(|time| time.elapsed().map_or(true, |age| age < LONGEST_INSTALL))
 }
 
 /// Whether `dir` is not an instance yet, nor a damaged one: an install is still
@@ -433,7 +451,7 @@ fn is_another_computers(path: &Path) -> bool {
 fn is_unfinished_install(dir: &Path) -> bool {
     // A record outweighs either marker. The folder is also the game's, so a
     // stray `.installing` in it may not be the launcher's.
-    if staged_marker_is_held(dir) || installing_marker(dir).exists() {
+    if staged_marker_is_held(dir) || installing_marker(dir).exists() || may_install_elsewhere(dir) {
         return !instance_meta_file(dir).exists();
     }
     let cache = dir.join(ProjectFileTarget::Modpack.directory());
@@ -703,7 +721,7 @@ pub fn toggle_state_instance_mod(
 #[cfg(test)]
 mod scan_tests {
     use super::{
-        create_instance_dir, installing_marker, instance_meta_file, modlist_file, scan_instances,
+        create_instance_dir, installing_computer, installing_marker, instance_meta_file, modlist_file, scan_instances,
         staged_marker, LAUNCHER_DIR,
     };
     use std::path::{Path, PathBuf};
@@ -775,9 +793,11 @@ mod scan_tests {
         let interrupted = root.join("interrupted");
         stage_pack(&interrupted);
         std::fs::write(installing_marker(&interrupted), b"").expect("write");
+        std::fs::write(installing_computer(&interrupted), crate::computer_name()).expect("write");
         let finished = root.join("finished");
         crate::json::write_json(instance_meta_file(&finished), &named("Finished")).expect("write");
         std::fs::write(installing_marker(&finished), b"").expect("write");
+        std::fs::write(installing_computer(&finished), crate::computer_name()).expect("write");
         let running = create_instance_dir(root_str, "Running").expect("create");
         // Caught between making `.launcher/` and moving the marker into it.
         let starting = root.join("starting");
@@ -796,6 +816,7 @@ mod scan_tests {
 
         assert!(!interrupted.exists());
         assert!(!installing_marker(&finished).exists());
+        assert!(!installing_computer(&finished).exists());
         assert!(installing_marker(running.path()).exists());
         assert!(!staged_marker(running.path()).exists());
         assert!(staged_marker(&starting).exists());
@@ -811,32 +832,53 @@ mod scan_tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// In a folder synced between computers, a marker is never locked here
-    /// when another computer's install holds it. One naming another computer
-    /// is left alone, unless it is more than a day old, and one naming this
-    /// computer is cleared as before.
+    /// In a folder synced between computers, a marker is never locked here when
+    /// another computer's install holds it. One that names another computer, or
+    /// none, is left alone and not reported, until it is a day old. The name can
+    /// arrive without the marker, which its lock keeps the sync app from reading.
     #[test]
     fn another_computers_install_is_left_alone_until_a_day_old() {
         let root = temp_root("other-computer");
-        let marked = |folder: &str, computer: &str| {
+        let marked = |folder: &str, marker: bool, computer: Option<&str>| {
             let dir = root.join(folder);
             std::fs::create_dir_all(dir.join(LAUNCHER_DIR)).expect("mkdir");
-            std::fs::write(installing_marker(&dir), computer).expect("write");
+            if marker {
+                std::fs::write(installing_marker(&dir), "").expect("write");
+            }
+            if let Some(computer) = computer {
+                std::fs::write(installing_computer(&dir), computer).expect("write");
+            }
             dir
         };
         let other = format!("not-{}", crate::computer_name());
-        let running_there = marked("running-there", &other);
-        let crashed_there = marked("crashed-there", &other);
+        let running_there = marked("running-there", true, Some(&other));
+        let only_the_name = marked("only-the-name", false, Some(&other));
+        let older_launcher = marked("older-launcher", true, None);
+        let crashed_there = marked("crashed-there", true, Some(&other));
         let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
-        std::fs::File::options().write(true).open(installing_marker(&crashed_there)).expect("open")
+        std::fs::File::options().write(true).open(installing_computer(&crashed_there)).expect("open")
             .set_modified(two_days_ago).expect("set time");
-        let crashed_here = marked("crashed-here", &crate::computer_name());
+        let crashed_here = marked("crashed-here", true, Some(&crate::computer_name()));
 
-        scan_instances(&root).expect("scan");
+        let list = scan_instances(&root).expect("scan");
 
-        assert!(installing_marker(&running_there).exists(), "another computer may still be installing it");
+        for running in [&running_there, &only_the_name, &older_launcher] {
+            assert!(running.exists(), "another computer may still be installing {}", running.display());
+        }
+        assert!(list.skipped.is_empty());
         assert!(!crashed_there.exists());
         assert!(!crashed_here.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The name is read by a sync app while the install runs and holds its lock.
+    #[test]
+    fn the_installing_computer_can_be_read_during_the_install() {
+        let root = temp_root("readable-name");
+        let running = create_instance_dir(root.to_str().expect("utf-8 path"), "Running").expect("create");
+        let name = std::fs::read_to_string(installing_computer(running.path())).expect("read");
+        assert_eq!(name, crate::computer_name());
+        drop(running);
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -853,6 +895,7 @@ mod scan_tests {
         kept.finish();
         assert!(instance_meta_file(&kept_path).exists());
         assert!(!installing_marker(&kept_path).exists());
+        assert!(!installing_computer(&kept_path).exists());
 
         let failed = create_instance_dir(root_str, "Failed").expect("create");
         let failed_path = failed.path().to_path_buf();
