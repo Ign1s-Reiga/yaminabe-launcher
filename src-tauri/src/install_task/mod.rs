@@ -13,6 +13,7 @@ use tauri::State;
 use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
+use crate::commands::java::download_java_runtime;
 use crate::commands::launch::kill_process_tree;
 use crate::commands::minecraft::minecraft_versions;
 use crate::{emit_progress, libraries_dir, versions_dir, AppState};
@@ -80,7 +81,7 @@ static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const INSTALLER_TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// Run `cmd` to its end, or kill it once `limit` has passed. What it started is
-/// killed too: Oracle's `java` on PATH only starts the real one and waits for it.
+/// killed too, as a Java launcher can start the real one and wait for it.
 async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::io::Result<ExitStatus> {
     let mut child = cmd.kill_on_drop(true).spawn()?;
     if let Ok(status) = tokio::time::timeout(limit, child.wait()).await {
@@ -99,8 +100,8 @@ async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::
     Err(std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))
 }
 
-/// Ensure the vanilla client and (if any) the mod loader for `mc_version` are
-/// installed, returning the `versions/<id>` the launch path should use. Shared
+/// Ensure the vanilla client, its Java runtime and (if any) the mod loader for
+/// `mc_version` are installed, returning the `versions/<id>` the launch path should use. Shared
 /// by instance creation, modpack install, and modpack upgrade.
 pub async fn ensure_game_and_loader(
     app_handle: &tauri::AppHandle,
@@ -122,6 +123,16 @@ pub async fn ensure_game_and_loader(
     emit_progress(app_handle, id, instance_name, &format!("Downloading Minecraft {mc_version}"), false, None);
     let vanilla_version_id = ensure_vanilla(mc_version, state).await?;
 
+    // Before the loader, as Forge's installer steps run on it.
+    let java_component = load_manifest(&vanilla_version_id)?.java_version
+        .map(|v| v.component)
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "java-runtime-epsilon".to_string());
+    emit_progress(app_handle, id, instance_name, &format!("Downloading Java ({java_component})"), false, None);
+    let java = download_java_runtime(&java_component, http_client).await
+        .map_err(|e| Error::Invalid(format!("failed to download recommended JRE '{java_component}': {e}")))?
+        .with_file_name("java.exe");
+
     let require_loader_version = || loader_version.as_deref()
         .ok_or_else(|| Error::Invalid(format!("Mod loader version required for {mod_loader}")));
     let loader_version_id = match mod_loader {
@@ -135,11 +146,11 @@ pub async fn ensure_game_and_loader(
         }
         ModLoader::Forge => {
             emit_progress(app_handle, id, instance_name, "Installing Forge", false, None);
-            Some(ensure_forge(mc_version, require_loader_version()?, http_client).await?)
+            Some(ensure_forge(mc_version, require_loader_version()?, &java, http_client).await?)
         }
         ModLoader::NeoForge => {
             emit_progress(app_handle, id, instance_name, "Installing NeoForge", false, None);
-            Some(ensure_neoforge(mc_version, require_loader_version()?, http_client).await?)
+            Some(ensure_neoforge(mc_version, require_loader_version()?, &java, http_client).await?)
         }
         ModLoader::Vanilla => None,
     };

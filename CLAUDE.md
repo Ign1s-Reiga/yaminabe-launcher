@@ -65,7 +65,6 @@ src-tauri/src/
 ├── install_task/            # Per-loader install pipelines (vanilla + loader prep)
 │   ├── mod.rs               # ensure_{vanilla,fabric,quilt,forge,neoforge} + ensure_libraries
 │   ├── vanilla.rs           # Pre-download vanilla libraries + log4j config
-│   ├── fabric_like.rs       # Fabric / Quilt installer + lib prefetch
 │   ├── forge_v1.rs          # Pre-1.13 Forge: runtime binpatching (universal jar under libraries/)
 │   ├── forge_v2.rs          # 1.13+ Forge / NeoForge: native PostProcessors pipeline
 │   └── installer_archive.rs # Zip-read helpers for installer jars (one-shot reads

@@ -1,4 +1,3 @@
-mod fabric_like;
 mod forge_v1;
 mod forge_v2;
 
@@ -7,7 +6,6 @@ use crate::http_utils::{fetch_json, rejected_status};
 use crate::maven::MavenCoords;
 use crate::{temp_dir, versions_dir};
 use log::{info, warn};
-use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use yaminabe_launcher_shared::datamodels::{ClientManifest, ModLoader};
 use yaminabe_launcher_shared::error::Error;
@@ -29,34 +27,23 @@ fn is_installed(manifest: &Path) -> bool {
     crate::json::read_json::<ClientManifest>(manifest).is_ok()
 }
 
-#[derive(Debug, Deserialize)]
-struct FabricLikeMetadata {
-    maven: String,
-}
-
+/// Install Fabric or Quilt. Their own installers only save this same profile as
+/// the version's manifest and download its libraries, but need Java to run.
 async fn ensure_fabric_like(
     loader: ModLoader,
     meta_url: &str,
-    maven_url: &str,
     mc_version: &str,
     loader_version: &str,
     client: &reqwest::Client,
 ) -> Result<String, Error> {
-    let installer_coords = fetch_json(client, &format!("{meta_url}installer/"))
-        .send::<Vec<FabricLikeMetadata>>().await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::Invalid(format!("No {loader} installer metadata available")))?
-        .maven;
-
-    let installer_path = MavenCoords::new(maven_url, &installer_coords)
-        .download(client, temp_dir()).await?;
-
-    fabric_like::run_installer(&loader, installer_path, mc_version, loader_version).await?;
-    let version_id = fetch_json(
+    // Without a slash at the end, which Quilt's server answers with 404.
+    let profile = fetch_json(
         client,
-        &format!("{meta_url}loader/{mc_version}/{loader_version}/profile/json/"),
-    ).send::<VersionInfo>().await?.id;
+        &format!("{meta_url}loader/{mc_version}/{loader_version}/profile/json"),
+    ).send::<ClientManifest>().await?;
+    let version_id = profile.id.clone()
+        .ok_or_else(|| Error::Invalid(format!("the {loader} profile has no id")))?;
+    crate::json::write_json(version_manifest_path(&version_id), &profile)?;
     super::ensure_libraries(&version_id, client).await?;
 
     info!("Installed {loader} - {loader_version} for MC {mc_version}");
@@ -71,7 +58,6 @@ pub async fn ensure_fabric(
     ensure_fabric_like(
         ModLoader::Fabric,
         "https://meta.fabricmc.net/v2/versions/",
-        "https://maven.fabricmc.net/",
         mc_version,
         loader_version,
         client,
@@ -86,7 +72,6 @@ pub async fn ensure_quilt(
     ensure_fabric_like(
         ModLoader::Quilt,
         "https://meta.quiltmc.org/v3/versions/",
-        "https://maven.quiltmc.org/repository/release/",
         mc_version,
         loader_version,
         client,
@@ -123,6 +108,7 @@ async fn fetch_forge_metadata(client: &reqwest::Client) -> Result<String, Error>
 pub async fn ensure_forge(
     mc_version: &str,
     loader_version: &str,
+    java: &Path,
     client: &reqwest::Client,
 ) -> Result<String, Error> {
     let forge_build = loader_version
@@ -160,7 +146,7 @@ pub async fn ensure_forge(
     // a universal jar an older release left cut off.
     let version_id = match install_type {
         ForgeInstallType::V1 => forge_v1::install(&installer_path)?,
-        ForgeInstallType::V2 => forge_v2::install(&ModLoader::Forge, &installer_path, client).await?,
+        ForgeInstallType::V2 => forge_v2::install(&ModLoader::Forge, &installer_path, java, client).await?,
     };
     // Also backfills what an earlier, interrupted install left out.
     super::ensure_libraries(&version_id, client).await?;
@@ -172,6 +158,7 @@ pub async fn ensure_forge(
 pub async fn ensure_neoforge(
     mc_version: &str,
     loader_version: &str,
+    java: &Path,
     client: &reqwest::Client,
 ) -> Result<String, Error> {
     let nf_version = loader_version
@@ -186,7 +173,7 @@ pub async fn ensure_neoforge(
 
     // It skips the processors once the manifest reads; ensure_libraries still
     // backfills any library they left out.
-    let version_id = forge_v2::install(&ModLoader::NeoForge, &installer_path, client).await?;
+    let version_id = forge_v2::install(&ModLoader::NeoForge, &installer_path, java, client).await?;
     super::ensure_libraries(&version_id, client).await?;
 
     info!("Installed NeoForge {nf_version} for MC {mc_version}");
@@ -198,11 +185,6 @@ pub async fn ensure_neoforge(
 enum ForgeInstallType {
     V1,
     V2,
-}
-
-#[derive(Deserialize)]
-struct VersionInfo {
-    id: String,
 }
 
 fn detect_install_type(installer_path: &std::path::Path) -> Result<ForgeInstallType, Error> {

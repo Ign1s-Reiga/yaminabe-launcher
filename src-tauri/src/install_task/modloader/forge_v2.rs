@@ -63,6 +63,7 @@ struct ProcessorSpec {
 pub async fn install(
     loader: &ModLoader,
     installer_path: &Path,
+    java: &Path,
     client: &reqwest::Client,
 ) -> Result<String, Error> {
     let installer_path = installer_path.to_path_buf();
@@ -219,7 +220,7 @@ pub async fn install(
 
         info!("[{loader}] processor {}/{total}: {main_class}", idx + 1);
 
-        let mut cmd = tokio::process::Command::new("java");
+        let mut cmd = tokio::process::Command::new(java);
         cmd.arg("-cp").arg(&classpath).arg(&main_class).args(&args);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);

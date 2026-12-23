@@ -9,6 +9,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   in a folder that OneDrive, Dropbox or Google Drive syncs.
 - Install a missing Minecraft version or mod loader when you launch an
   instance that came from another computer.
+- Install Quilt again, which failed because its server refused the request.
+- Install a mod loader without Java on the computer; the launcher uses its own.
 - Use the recommended Java when the one chosen for an instance is not on this
   computer.
 - Warn before launching an instance that another computer is running, so its
