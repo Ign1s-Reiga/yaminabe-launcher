@@ -124,7 +124,12 @@ pub fn App() -> impl IntoView {
     provide_context(ActivityDockOpen(dock_expanded));
 
     ipc::on_event::<InstallJob, _>(EVT_INSTALL_PROGRESS, move |job| {
-        let job_succeeded = job.done && job.error.is_none();
+        // A launch that installs its game changes no instance, and reloading would
+        // rebuild an open instance page and lose what is typed there.
+        let launching = running_registry.with_untracked(|list| {
+            list.iter().any(|r| r.id == job.id && r.status.is_active())
+        });
+        let job_succeeded = job.done && job.error.is_none() && !launching;
         let is_new = install_jobs.with_untracked(|list| !list.iter().any(|j| j.id == job.id));
         // A job that arrives already failed still has something to say. Without
         // this the dock stays shut and the install looks like it did nothing.
