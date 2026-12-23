@@ -78,11 +78,6 @@ fn migrate_legacy_meta(instance_dir: &Path) {
     }
 }
 
-/// Where an instance says which computer is running it, while one is.
-pub fn running_marker_file(instance_dir: &Path) -> PathBuf {
-    instance_dir.join(LAUNCHER_DIR).join("running.json")
-}
-
 pub fn modlist_file(instance_dir: &Path) -> PathBuf {
     instance_dir.join(LAUNCHER_DIR).join("modlist.json")
 }

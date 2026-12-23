@@ -3,10 +3,11 @@ mod assets;
 mod classpath;
 mod game_log;
 mod manifest;
+mod running;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use log::{info, warn};
+use std::time::{SystemTime, UNIX_EPOCH};
+use log::info;
 use tauri::{AppHandle, Emitter, State};
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, RunningMarker};
 use yaminabe_launcher_shared::error::Error;
@@ -15,7 +16,7 @@ use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
 use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
-use crate::commands::instance::{find_instance_dir, instance_meta_file, running_marker_file};
+use crate::commands::instance::{find_instance_dir, instance_meta_file};
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
 
@@ -26,6 +27,7 @@ use self::assets::download_assets;
 use self::classpath::{build_classpath, extract_natives, find_main_class_jar, jar_contains_class};
 use self::game_log::{drain, Entry};
 use self::manifest::merge_manifest;
+use self::running::{running_elsewhere, RunningHere};
 use crate::install_task::load_manifest;
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
@@ -55,6 +57,7 @@ pub async fn launch_instance(
     instance_id: String,
     mc_version: String,
     launch_mode: LaunchMode,
+    launch_anyway: bool,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     // Claim this id for the whole launch lifecycle (PID filled in once the
@@ -75,6 +78,9 @@ pub async fn launch_instance(
             .to_string_lossy()
             .into_owned()
     };
+    // Before the preparation, which can take minutes, so that other computers
+    // see this launch from its start.
+    let _running_here = RunningHere::mark(Path::new(&instance_location));
     let instance_meta: Option<InstanceMeta> = crate::json::read_json(
         instance_meta_file(Path::new(&instance_location))
     ).ok();
@@ -337,6 +343,13 @@ pub async fn launch_instance(
             log!(format!("    {arg:?}"));
         }
     }
+    // Asked again, as another computer may have started during the preparation.
+    if !launch_anyway && let Some(marker) = running_elsewhere(&game_dir) {
+        fail!(Error::Invalid(format!(
+            "{} started running this instance in the meantime. Launch it again to choose what to do.",
+            marker.computer
+        )));
+    }
     spawn_and_drain(&java, &launch_args, &game_dir, &app_handle, &instance_id, &state).await
 }
 
@@ -593,28 +606,7 @@ async fn spawn_and_drain(
     let t1 = tokio::spawn(drain(stdout, false, emit_to(instance_id.to_string())));
     let t2 = tokio::spawn(drain(stderr, true, emit_to(instance_id.to_string())));
 
-    // Tell other computers that share this instance through a synced folder
-    // that it runs here, until the game exits.
-    let marker = running_marker_file(game_dir);
-    let heartbeat = tokio::spawn({
-        let marker = marker.clone();
-        async move {
-            let mut tick = tokio::time::interval(HEARTBEAT);
-            loop {
-                tick.tick().await;
-                let here = RunningMarker { computer: crate::computer_name(), seen: now_ms() };
-                if let Err(e) = crate::json::write_json(&marker, &here) {
-                    warn!("cannot write {}: {e}", marker.display());
-                }
-            }
-        }
-    });
-    let status = child.wait().await;
-    // Awaited, so a write in flight cannot put the marker back after it is gone.
-    heartbeat.abort();
-    heartbeat.await.ok();
-    std::fs::remove_file(&marker).ok();
-    let status = status?;
+    let status = child.wait().await?;
     // The active-launches entry is cleared by launch_instance's guard on return.
     t1.await.ok();
     t2.await.ok();
@@ -646,19 +638,11 @@ async fn spawn_and_drain(
     Ok(())
 }
 
-/// How often a running game renews its [`RunningMarker`].
-const HEARTBEAT: Duration = Duration::from_secs(60);
-
-/// How long a [`RunningMarker`] counts after it was last renewed: a few
-/// heartbeats, plus the time a sync app takes to carry it over.
-const MARKER_LIFETIME_MS: i64 = 5 * 60 * 1000;
-
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as i64).unwrap_or_default()
 }
 
-/// The computer running `instance_id`, if it is not this one and renewed its
-/// marker recently: another computer sharing the instance through a synced
+/// The computer running `instance_id`, if it is not this one: another computer sharing the instance through a synced
 /// folder, where launching it too would make two copies of the same world.
 #[tauri::command(async)]
 pub fn instance_running_elsewhere(
@@ -667,14 +651,7 @@ pub fn instance_running_elsewhere(
 ) -> Result<Option<RunningMarker>, Error> {
     let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
     let dir = find_instance_dir(Path::new(&install_dir), &instance_id)?;
-    let marker = crate::json::read_json::<RunningMarker>(running_marker_file(&dir)).ok();
-    Ok(marker.filter(|marker| is_elsewhere(marker, &crate::computer_name(), now_ms())))
-}
-
-/// Whether `marker` says another computer than `here` ran the game within
-/// [`MARKER_LIFETIME_MS`] of `now`. One without a name is this computer's.
-fn is_elsewhere(marker: &RunningMarker, here: &str, now: i64) -> bool {
-    !marker.computer.is_empty() && !marker.computer.eq_ignore_ascii_case(here) && now - marker.seen < MARKER_LIFETIME_MS
+    Ok(running_elsewhere(&dir))
 }
 
 /// Terminate the Java process tree for a running instance. We shell out to
@@ -730,21 +707,6 @@ pub async fn kill_process_tree(pid: u32) -> Result<(), Error> {
 mod tests {
     use yaminabe_launcher_shared::datamodels::ClientManifest;
     use super::{build_launch_args, LaunchVars};
-
-    /// Only a recent marker from another computer warns. This computer's own,
-    /// one without a name, and one not renewed for a while do not.
-    #[test]
-    fn only_a_recent_marker_from_another_computer_counts() {
-        let marker = |computer: &str, seen: i64| yaminabe_launcher_shared::datamodels::RunningMarker {
-            computer: computer.to_string(),
-            seen,
-        };
-        let now = 10 * super::MARKER_LIFETIME_MS;
-        assert!(super::is_elsewhere(&marker("LAPTOP", now - 60_000), "DESKTOP", now));
-        assert!(!super::is_elsewhere(&marker("desktop", now - 60_000), "DESKTOP", now), "this computer's");
-        assert!(!super::is_elsewhere(&marker("", now), "DESKTOP", now));
-        assert!(!super::is_elsewhere(&marker("LAPTOP", now - super::MARKER_LIFETIME_MS), "DESKTOP", now), "too old");
-    }
 
     #[test]
     fn the_users_memory_wins_and_their_jvm_arguments_replace_the_manifest_defaults() {
