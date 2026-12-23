@@ -3,7 +3,7 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
-## 1.5.0 — 2026-12-23
+## 1.5.0 — 2026-12-24
 
 - Play the same instances on several computers by putting the Instance Root
   in a folder that OneDrive, Dropbox or Google Drive syncs.
@@ -15,6 +15,10 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   world is not saved from two places at once.
 - Leave an install that another computer is still running alone, instead of
   removing it as interrupted.
+- Keep the launcher running, hidden, when you close it during a game, so other
+  computers still see the game. It quits when the last game ends.
+- Fetch the Minecraft version list again when it could not be fetched at
+  startup, instead of showing no versions until a restart.
 
 ## 1.4.3 — 2026-12-23
 
