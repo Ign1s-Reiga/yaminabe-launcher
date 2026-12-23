@@ -202,6 +202,17 @@ pub fn runtimes_dir() -> &'static PathBuf {
 pub fn caches_dir() -> &'static PathBuf {
     CACHES_DIR.get().unwrap()
 }
+/// This computer's name, which tells apart the computers that share an Instance
+/// Root through a synced folder. Empty where the system does not say.
+pub fn computer_name() -> String {
+    // shortcut: macOS sets neither, so there every computer reads as this one;
+    // ask the system (gethostname) once macOS is released.
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// The launcher's own log, under `.yaminabe/logs` beside the rest of its data.
 pub fn logs_dir() -> &'static PathBuf {
     LOGS_DIR.get().unwrap()
