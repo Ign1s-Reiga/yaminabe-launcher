@@ -52,13 +52,15 @@ src-tauri/src/
 │   ├── modfile.rs           # Bridge to mod_repo: search, files, install, download
 │   ├── settings.rs          # get/save AppSettings, pick_folder, subfolder helpers
 │   ├── window.rs            # Startup splash (public/splash.html): close_splashscreen
-│   │                        # shows the hidden main window once the frontend mounts
+│   │                        # shows the hidden main window once the frontend mounts;
+│   │                        # closing it while a game runs only hides it
 │   └── launch/              # launch_instance + kill_instance
 │       ├── mod.rs           # Tauri command body + lifecycle
 │       ├── manifest.rs      # load_manifest + merge_manifest (inheritsFrom)
 │       ├── classpath.rs     # extract_natives, build_classpath, find_main_class_jar
 │       ├── game_log.rs      # drain (stdout/stderr → log entries) + GameLogReader (log4j XML events)
 │       ├── args.rs          # LaunchVars, substitute_vars, eval_rules, process_args
+│       ├── running.rs       # Per-computer "running here" marker for synced instances
 │       └── assets.rs        # Asset index sync against resources.download.minecraft.net
 ├── install_task/            # Per-loader install pipelines (vanilla + loader prep)
 │   ├── mod.rs               # ensure_{vanilla,fabric,quilt,forge,neoforge} + ensure_libraries
