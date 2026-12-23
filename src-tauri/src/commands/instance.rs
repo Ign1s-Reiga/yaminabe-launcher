@@ -11,10 +11,9 @@ use yaminabe_launcher_shared::datamodels::{
 };
 use yaminabe_launcher_shared::error::Error;
 use crate::{emit_progress, libraries_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
-use crate::commands::java::download_java_runtime;
 use crate::http_utils::download_resource;
 use crate::json::{read_json, read_json_or_default, write_json};
-use crate::install_task::{ensure_game_and_loader, version_manifest_path};
+use crate::install_task::ensure_game_and_loader;
 
 /// The launcher's own directory inside an instance. Its contents are the
 /// launcher's record of the instance, and no modpack may write there.
@@ -324,30 +323,6 @@ pub async fn create_instance(
         Ok(id) => id,
         Err(e) => fail!(e),
     };
-
-    // Resolve and download the JRE the game launches with. This is independent
-    // of the loader install (those installers shell out to the system `java`),
-    // but depends on the vanilla manifest `ensure_game_and_loader` just wrote.
-    let java_component = {
-        #[derive(serde::Deserialize, Default)]
-        struct JavaVersion { component: String }
-        #[derive(serde::Deserialize, Default)]
-        struct VersionJson {
-            #[serde(rename = "javaVersion", default)]
-            java_version: JavaVersion,
-        }
-        let json_path = version_manifest_path(&mc_version);
-        std::fs::read_to_string(&json_path).ok()
-            .and_then(|s| serde_json::from_str::<VersionJson>(&s).ok())
-            .map(|v| v.java_version.component)
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "java-runtime-epsilon".to_string())
-    };
-
-    step!(&format!("Downloading Java ({java_component})"));
-    if let Err(e) = download_java_runtime(&java_component, &state.http_client).await {
-        fail!(Error::Invalid(format!("failed to download recommended JRE '{java_component}': {e}")));
-    }
 
     instance_meta.version_id = version_id;
 
