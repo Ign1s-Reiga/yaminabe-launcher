@@ -1,5 +1,6 @@
 use log::{error, warn};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
+use crate::{AppState, InstanceActivity};
 
 /// The window shown from launch until the main one has its frontend mounted.
 const SPLASH_LABEL: &str = "splashscreen";
@@ -29,8 +30,30 @@ pub fn close_splashscreen(app: AppHandle) {
 
 /// Quit when the splash screen is closed by hand, as from the taskbar: the main
 /// window is still hidden, and would keep the launcher running unseen.
-pub fn quit_on_splash_closed(window: &Window, event: &WindowEvent) {
-    if window.label() == SPLASH_LABEL && matches!(event, WindowEvent::CloseRequested { .. }) {
+///
+/// The main window is only hidden while a game runs, so the launcher goes on
+/// telling other computers about it until [`quit_if_closed`] ends it.
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else { return };
+    if window.label() == SPLASH_LABEL {
         window.app_handle().exit(0);
+    } else if a_game_runs(window.app_handle()) {
+        match window.hide() {
+            Ok(()) => api.prevent_close(),
+            Err(e) => warn!("cannot hide the window, so the launcher quits: {e}"),
+        }
     }
+}
+
+/// Quit once the last game ends, if the main window was closed meanwhile.
+pub fn quit_if_closed(app: &AppHandle) {
+    let closed = app.get_webview_window("main").is_some_and(|main| matches!(main.is_visible(), Ok(false)));
+    if closed && !a_game_runs(app) {
+        app.exit(0);
+    }
+}
+
+fn a_game_runs(app: &AppHandle) -> bool {
+    app.state::<AppState>().instance_activity.lock().unwrap().values()
+        .any(|activity| matches!(activity, InstanceActivity::Running(_)))
 }
