@@ -8,7 +8,7 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 - Stop warning that an instance runs on another computer after its game ended,
   when a sync app or antivirus was using the launcher's file at that moment.
 - Clear that warning when the launcher starts again after a crash or a Windows
-  restart during a game.
+  restart during a game, unless the game is still running.
 - Show the new version after a modpack upgrade that finishes while the launcher
   asks whether to launch an instance running on another computer.
 - Quit when you close the launcher while a game is still being prepared, which

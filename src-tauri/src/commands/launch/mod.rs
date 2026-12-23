@@ -80,7 +80,7 @@ pub async fn launch_instance(
     };
     // Before the preparation, which can take minutes, so that other computers
     // see this launch from its start.
-    let _running_here = RunningHere::mark(Path::new(&instance_location));
+    let running_here = RunningHere::mark(Path::new(&instance_location));
     let instance_meta: Option<InstanceMeta> = crate::json::read_json(
         instance_meta_file(Path::new(&instance_location))
     ).ok();
@@ -121,6 +121,8 @@ pub async fn launch_instance(
     macro_rules! fail {
         ($e:expr) => {{
             let err = $e;
+            // Before the page offers to launch again.
+            running_here.end().await;
             emit_fail(&app_handle, &instance_id, err.to_string());
             return Err(err);
         }};
@@ -352,7 +354,7 @@ pub async fn launch_instance(
             marker.computer
         )));
     }
-    spawn_and_drain(&java, &launch_args, &game_dir, &app_handle, &instance_id, &state).await
+    spawn_and_drain(&java, &launch_args, &game_dir, &app_handle, &instance_id, &state, running_here).await
 }
 
 /// Record in the instance's `meta_file` that it was played at `played_at`. Read
@@ -565,6 +567,7 @@ async fn spawn_and_drain(
     app: &AppHandle,
     instance_id: &str,
     state: &State<'_, AppState>,
+    running_here: RunningHere,
 ) -> Result<(), Error> {
     emit_log(app, instance_id, "Starting process...");
 
@@ -583,6 +586,7 @@ async fn spawn_and_drain(
         Ok(c) => c,
         Err(e) => {
             let err = Error::ChildProcess(format!("spawning Java process: {e}"));
+            running_here.end().await;
             emit_fail(app, instance_id, err.to_string());
             return Err(err);
         }
@@ -593,6 +597,7 @@ async fn spawn_and_drain(
         // during the preparation phase would reach kill_instance before a PID
         // is recorded (the entry is still InstanceActivity::Preparing).
         app.emit(EVT_PROCESS_STARTED, instance_id).ok();
+        running_here.game_started(pid);
     }
 
     let emit_to = |instance_id: String| {
@@ -609,6 +614,8 @@ async fn spawn_and_drain(
     let t2 = tokio::spawn(drain(stderr, true, emit_to(instance_id.to_string())));
 
     let status = child.wait().await?;
+    // Before the page shows the game as ended and offers to launch it again.
+    running_here.end().await;
     // The active-launches entry is cleared by launch_instance's guard on return.
     t1.await.ok();
     t2.await.ok();
