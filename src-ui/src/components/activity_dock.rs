@@ -217,7 +217,8 @@ fn ago(seen: i64) -> String {
     match ((js_sys::Date::now() as i64 - seen) / 60_000).max(0) {
         0 => "less than a minute ago".to_string(),
         1 => "a minute ago".to_string(),
-        minutes => format!("{minutes} minutes ago"),
+        minutes @ 2..120 => format!("{minutes} minutes ago"),
+        minutes => format!("{} hours ago", minutes / 60),
     }
 }
 
@@ -266,7 +267,8 @@ pub fn RunningElsewhereDialog(registry: RunningRegistry) -> impl IntoView {
                         <p class=title>"Running on another computer"</p>
                         <p class=text>
                             {move || held.get().map(|(_, name, marker)| format!(
-                                "\"{name}\" was running on {} {}. Playing it here at the same time \
+                                "\"{name}\" was running on {} {}, and may still be, even if that \
+                                 computer is asleep. Playing it here at the same time \
                                  makes two versions of its world that the sync app cannot merge, \
                                  and progress in one of them can be lost.",
                                 marker.computer,

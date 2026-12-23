@@ -10,9 +10,9 @@ use super::now_ms;
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// How far a [`RunningMarker`]'s time may be from this computer's clock and
-/// still count. Wide enough for a slow sync app and for two clocks that differ,
-/// as only a crash leaves a marker behind.
-const MARKER_LIFETIME_MS: i64 = 15 * 60 * 1000;
+/// still count. A day, as a computer asleep with the game open renews nothing but
+/// saves its world on waking. Otherwise only a crash leaves a marker behind.
+const MARKER_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Each computer has a marker of its own, so none removes another's.
 fn marker_file(instance_dir: &Path, computer: &str) -> PathBuf {
@@ -92,13 +92,13 @@ mod tests {
         RunningMarker { computer: computer.to_string(), seen }
     }
 
-    /// Only a recent marker from another computer warns, also when its clock is
-    /// some minutes off. This computer's own, one without a name, and one far
+    /// Only a recent marker from another computer warns, also when it sleeps or
+    /// its clock is some minutes off. This computer's own, one without a name, and one far
     /// from now do not.
     #[test]
     fn only_a_recent_marker_from_another_computer_counts() {
         let now = 10 * MARKER_LIFETIME_MS;
-        assert!(is_elsewhere(&marker("LAPTOP", now - 6 * 60_000), "DESKTOP", now));
+        assert!(is_elsewhere(&marker("LAPTOP", now - 8 * 60 * 60_000), "DESKTOP", now), "asleep");
         assert!(is_elsewhere(&marker("LAPTOP", now + 6 * 60_000), "DESKTOP", now), "a fast clock");
         assert!(!is_elsewhere(&marker("desktop", now), "DESKTOP", now), "this computer's");
         assert!(!is_elsewhere(&marker("", now), "DESKTOP", now));
