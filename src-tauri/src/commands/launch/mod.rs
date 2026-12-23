@@ -17,7 +17,7 @@ use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::commands::instance::{find_instance_dir, instance_meta_file, running_marker_file};
 use crate::commands::java::download_java_runtime;
-use crate::install_task::{ensure_game_and_loader, version_manifest_path};
+use crate::install_task::{ensure_game_and_loader, has_game_files};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -148,7 +148,7 @@ pub async fn launch_instance(
     };
     // The game files live outside the instance, so one synced from another
     // computer arrives without them: install what its record names.
-    if !version_manifest_path(&version_id).exists() {
+    if !has_game_files(versions_dir(), &version_id, &mc_version) {
         let Some(meta) = instance_meta.as_ref() else {
             fail!(Error::Invalid("The required versions for launch could not be found.".to_string()));
         };
