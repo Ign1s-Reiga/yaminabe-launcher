@@ -36,9 +36,10 @@ async fn ensure_fabric_like(
     loader_version: &str,
     client: &reqwest::Client,
 ) -> Result<String, Error> {
+    // Without a slash at the end, which Quilt's server answers with 404.
     let profile = fetch_json(
         client,
-        &format!("{meta_url}loader/{mc_version}/{loader_version}/profile/json/"),
+        &format!("{meta_url}loader/{mc_version}/{loader_version}/profile/json"),
     ).send::<ClientManifest>().await?;
     let version_id = profile.id.clone()
         .ok_or_else(|| Error::Invalid(format!("the {loader} profile has no id")))?;
