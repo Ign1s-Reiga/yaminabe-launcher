@@ -3,6 +3,17 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.5.1 — 2026-12-24
+
+- Stop warning that an instance runs on another computer after its game ended,
+  when a sync app or antivirus was using the launcher's file at that moment.
+- Clear that warning when the launcher starts again after a crash or a Windows
+  restart during a game.
+- Show the new version after a modpack upgrade that finishes while the launcher
+  asks whether to launch an instance running on another computer.
+- Quit when you close the launcher while a game is still being prepared, which
+  stops the launch. During a game or an upgrade it is still minimized.
+
 ## 1.5.0 — 2026-12-24
 
 - Play the same instances on several computers by putting the Instance Root
