@@ -25,7 +25,6 @@ pub type InstallJob = InstallProgress;
 pub struct RunningInstance {
     pub id: String,
     pub name: String,
-    pub game_version: String,
     pub mode: LaunchMode,
     /// This run's log, in a signal of its own so a log line notifies only the
     /// log's readers, not everything that watches the registry. A relaunch gets
@@ -107,7 +106,6 @@ struct RowView {
 #[serde(rename_all = "camelCase")]
 struct LaunchArgs {
     instance_id: String,
-    mc_version: String,
     launch_mode: LaunchMode,
     launch_anyway: bool,
 }
@@ -132,7 +130,6 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
     let entry = RunningInstance {
         id: inst.id.clone(),
         name: inst.name.clone(),
-        game_version: inst.game_version.clone(),
         mode,
         log: ArcRwSignal::new(LogBuffer::default()),
         status: RunStatus::Preparing,
@@ -173,7 +170,6 @@ async fn launch_registered(registry: RunningRegistry, id: String, launch_anyway:
     let args = registry.with_untracked(|list| {
         list.iter().find(|r| r.id == id).map(|r| LaunchArgs {
             instance_id: r.id.clone(),
-            mc_version: r.game_version.clone(),
             launch_mode: r.mode,
             launch_anyway,
         })

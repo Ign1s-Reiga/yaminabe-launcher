@@ -55,7 +55,6 @@ fn emit_fail(app: &AppHandle, instance_id: &str, message: String) {
 pub async fn launch_instance(
     app_handle: tauri::AppHandle,
     instance_id: String,
-    mc_version: String,
     launch_mode: LaunchMode,
     launch_anyway: bool,
     state: State<'_, AppState>,
@@ -146,8 +145,10 @@ pub async fn launch_instance(
     // Source of truth: the version_id captured at install time and recorded
     // in `.launcher/instance.json`. Pre-refactor instances with no version_id field must
     // be re-created — we don't attempt to guess the on-disk folder name.
-    let version_id = match instance_meta.as_ref().map(|m| m.version_id.clone()) {
-        Some(id) if !id.is_empty() => id,
+    // The Minecraft version comes from there too: another computer can have
+    // upgraded the instance since the library was loaded.
+    let (version_id, mc_version) = match instance_meta.as_ref() {
+        Some(m) if !m.version_id.is_empty() => (m.version_id.clone(), m.game_version.clone()),
         _ => fail!(Error::Invalid(
             "Instance is missing versionId. Please re-create the instance after the latest refactor.".to_string()
         )),
