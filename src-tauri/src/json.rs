@@ -53,25 +53,58 @@ pub fn write_file(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), Error> {
     Ok(written?)
 }
 
-/// Rename `from` over `to`. Windows refuses that while another program, such as
-/// a virus scanner, has `to` open, so it is tried again for up to a second.
+/// Rename `from` over `to`, also while another program has `to` open.
 fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    retry_while_open(|| std::fs::rename(from, to))
+}
+
+/// Remove the file at `path`, if there is one, also while another program has
+/// it open.
+pub fn remove_file(path: &Path) -> std::io::Result<()> {
+    match retry_while_open(|| std::fs::remove_file(path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Run `change` on a file. Windows refuses it while another program, such as a
+/// virus scanner, has the file open, so it is tried again for up to a second.
+fn retry_while_open(change: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
     for _ in 0..20 {
-        match std::fs::rename(from, to) {
+        match change() {
             Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             result => return result,
         }
     }
-    std::fs::rename(from, to)
+    change()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{read_json, write_json};
+    use super::{read_json, remove_file, write_json};
+
+    /// A sync app reading the file only delays its removal.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_open_is_removed_once_closed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("yaminabe-remove-test-{}", std::process::id()));
+        std::fs::write(&path, "").unwrap();
+        let open = std::fs::File::options().read(true).share_mode(1).open(&path).unwrap();
+        assert!(std::fs::remove_file(&path).is_err());
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(open);
+        });
+        remove_file(&path).unwrap();
+        assert!(!path.exists());
+        remove_file(&path).unwrap();
+        reader.join().unwrap();
+    }
 
     #[test]
     fn writing_replaces_the_file_and_leaves_no_temp_file() {

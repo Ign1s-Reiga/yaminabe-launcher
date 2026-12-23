@@ -17,7 +17,7 @@ use crate::commands::instance::{
     save_instance_settings, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
-use crate::commands::launch::{instance_running_elsewhere, kill_instance, launch_instance};
+use crate::commands::launch::{clear_own_markers, instance_running_elsewhere, kill_instance, launch_instance};
 use crate::commands::minecraft::{
     VersionManifest, get_minecraft_versions, get_modloader_versions, minecraft_versions,
 };
@@ -329,6 +329,7 @@ pub fn run() {
                     .into_owned();
             }
             std::fs::create_dir_all(Path::new(&settings.instance_install_dir))?;
+            clear_own_markers(Path::new(&settings.instance_install_dir));
 
             let java_installs = detect_java_installs();
 
