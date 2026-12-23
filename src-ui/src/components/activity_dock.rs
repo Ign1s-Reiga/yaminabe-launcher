@@ -5,9 +5,10 @@ use leptos::{component, view, IntoView};
 use leptos_router::components::A;
 use phosphor_leptos::{Icon, IconWeight, CARET_DOWN, CARET_UP, STOP, X};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode};
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, RunningMarker};
 use yaminabe_launcher_shared::ipc::InstallProgress;
 use crate::components::log_viewer::{LogBuffer, LogEntry};
+use crate::components::ui::{Button, ButtonVariant, DialogBox, DialogFooter, DialogOverlay};
 use crate::ipc;
 use crate::signal_ext::HasId;
 
@@ -24,6 +25,7 @@ pub type InstallJob = InstallProgress;
 pub struct RunningInstance {
     pub id: String,
     pub name: String,
+    pub game_version: String,
     pub mode: LaunchMode,
     /// This run's log, in a signal of its own so a log line notifies only the
     /// log's readers, not everything that watches the registry. A relaunch gets
@@ -46,6 +48,9 @@ impl RunningInstance {
 pub enum RunStatus {
     /// Launch requested; libraries/assets resolving, process not yet spawned.
     Preparing,
+    /// Not launched yet: another computer sharing the instance through a
+    /// synced folder seems to be running it, so the user decides.
+    Held(RunningMarker),
     /// The Java process has spawned and is running.
     Running,
     /// The process exited (or never started) without an error.
@@ -57,7 +62,7 @@ pub enum RunStatus {
 impl RunStatus {
     /// A launch is in flight (preparing or running) — don't start another.
     pub fn is_active(&self) -> bool {
-        matches!(self, RunStatus::Preparing | RunStatus::Running)
+        matches!(self, RunStatus::Preparing | RunStatus::Held(_) | RunStatus::Running)
     }
     /// The process has actually spawned, so it can be stopped.
     pub fn is_stoppable(&self) -> bool {
@@ -67,6 +72,7 @@ impl RunStatus {
     pub fn label(&self) -> &'static str {
         match self {
             RunStatus::Preparing => "Preparing…",
+            RunStatus::Held(_) => "Waiting…",
             RunStatus::Running => "Running",
             RunStatus::Stopped => "Stopped",
             RunStatus::Errored(_) => "Error",
@@ -107,7 +113,7 @@ struct LaunchArgs {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct KillArgs {
+struct InstanceArgs {
     instance_id: String,
 }
 
@@ -125,6 +131,7 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
     let entry = RunningInstance {
         id: inst.id.clone(),
         name: inst.name.clone(),
+        game_version: inst.game_version.clone(),
         mode,
         log: ArcRwSignal::new(LogBuffer::default()),
         status: RunStatus::Preparing,
@@ -137,22 +144,46 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
         }
     });
 
-    let args = LaunchArgs {
-        instance_id: inst.id.clone(),
-        mc_version: inst.game_version.clone(),
-        launch_mode: mode,
-    };
     let id = inst.id.clone();
     leptos::task::spawn_local(async move {
-        if let Err(e) = ipc::call::<_, ()>("launch_instance", args).await {
-            registry.update(|list| {
-                if let Some(r) = list.iter_mut().find(|r| r.id == id) {
-                    r.push_log(format!("[launch_instance failed] {e}"));
-                    r.status = RunStatus::Errored(e);
-                }
-            });
+        // A check that fails only costs the warning, so the launch goes on.
+        let args = InstanceArgs { instance_id: id.clone() };
+        let elsewhere = ipc::call::<_, Option<RunningMarker>>("instance_running_elsewhere", args).await;
+        if let Ok(Some(marker)) = elsewhere {
+            set_status(registry, &id, RunStatus::Held(marker));
+        } else {
+            launch_registered(registry, id).await;
         }
     });
+}
+
+/// Set the status of the run registered for `id`.
+fn set_status(registry: RunningRegistry, id: &str, status: RunStatus) {
+    registry.update(|list| {
+        if let Some(r) = list.iter_mut().find(|r| r.id == id) {
+            r.status = status;
+        }
+    });
+}
+
+/// Run the backend launch for the run registered for `id`.
+async fn launch_registered(registry: RunningRegistry, id: String) {
+    let args = registry.with_untracked(|list| {
+        list.iter().find(|r| r.id == id).map(|r| LaunchArgs {
+            instance_id: r.id.clone(),
+            mc_version: r.game_version.clone(),
+            launch_mode: r.mode,
+        })
+    });
+    let Some(args) = args else { return };
+    if let Err(e) = ipc::call::<_, ()>("launch_instance", args).await {
+        registry.update(|list| {
+            if let Some(r) = list.iter_mut().find(|r| r.id == id) {
+                r.push_log(format!("[launch_instance failed] {e}"));
+                r.status = RunStatus::Errored(e);
+            }
+        });
+    }
 }
 
 /// Mark `id` as just played in the in-session instance list, so anything ordered
@@ -172,7 +203,7 @@ pub fn note_played(instances: RwSignal<Vec<InstanceMeta>>, id: &str) {
 /// that instance's log buffer so they surface in the viewer.
 pub fn stop_instance(registry: RunningRegistry, id: String) {
     leptos::task::spawn_local(async move {
-        if let Err(e) = ipc::call::<_, ()>("kill_instance", KillArgs { instance_id: id.clone() }).await {
+        if let Err(e) = ipc::call::<_, ()>("kill_instance", InstanceArgs { instance_id: id.clone() }).await {
             registry.with_untracked(|list| {
                 if let Some(r) = list.iter().find(|r| r.id == id) {
                     r.push_log(format!("[kill_instance failed] {e}"));
@@ -180,6 +211,82 @@ pub fn stop_instance(registry: RunningRegistry, id: String) {
             });
         }
     });
+}
+
+/// How long ago `seen` was, in words.
+fn ago(seen: i64) -> String {
+    match ((js_sys::Date::now() as i64 - seen) / 60_000).max(0) {
+        0 => "less than a minute ago".to_string(),
+        1 => "a minute ago".to_string(),
+        minutes => format!("{minutes} minutes ago"),
+    }
+}
+
+/// Asks what to do with a launch held because another computer, sharing the
+/// instance through a synced folder, seems to be running it. One at a time.
+#[component]
+pub fn RunningElsewhereDialog(registry: RunningRegistry) -> impl IntoView {
+    let held = Memo::new(move |_| {
+        registry.with(|list| {
+            list.iter().find_map(|r| match &r.status {
+                RunStatus::Held(marker) => Some((r.id.clone(), r.name.clone(), marker.clone())),
+                _ => None,
+            })
+        })
+    });
+    let cancel = move |_| {
+        let Some((id, _, marker)) = held.get_untracked() else { return };
+        registry.with_untracked(|list| {
+            if let Some(r) = list.iter().find(|r| r.id == id) {
+                r.push_log(format!("Not launched: it is running on {}.", marker.computer));
+            }
+        });
+        set_status(registry, &id, RunStatus::Stopped);
+    };
+    let launch_anyway = move |_| {
+        let Some((id, _, _)) = held.get_untracked() else { return };
+        set_status(registry, &id, RunStatus::Preparing);
+        leptos::task::spawn_local(launch_registered(registry, id));
+    };
+    let title = css! {
+        margin: 0 0 8px 0;
+        font-size: 1.1rem;
+        font-weight: 600;
+    };
+    let text = css! {
+        margin: 0;
+        font-size: 0.9rem;
+        opacity: 0.7;
+        line-height: 1.5;
+    };
+    view! {
+        <Show when=move || held.with(Option::is_some)>
+            <DialogOverlay>
+                <DialogBox>
+                    <div>
+                        <p class=title>"Running on another computer"</p>
+                        <p class=text>
+                            {move || held.get().map(|(_, name, marker)| format!(
+                                "\"{name}\" was running on {} {}. Playing it here at the same time \
+                                 makes two versions of its world that the sync app cannot merge, \
+                                 and progress in one of them can be lost.",
+                                marker.computer,
+                                ago(marker.seen),
+                            ))}
+                        </p>
+                    </div>
+                    <DialogFooter>
+                        <Button variant=ButtonVariant::Secondary on_click=Callback::new(cancel)>
+                            "Cancel"
+                        </Button>
+                        <Button variant=ButtonVariant::Primary on_click=Callback::new(launch_anyway)>
+                            "Launch anyway"
+                        </Button>
+                    </DialogFooter>
+                </DialogBox>
+            </DialogOverlay>
+        </Show>
+    }
 }
 
 fn plural(n: usize) -> &'static str {
@@ -590,7 +697,7 @@ pub fn ActivityDock(
                                     let dot = match &r.status {
                                         RunStatus::Errored(_) => dot_error,
                                         RunStatus::Running => dot_running,
-                                        RunStatus::Preparing => dot_preparing,
+                                        RunStatus::Preparing | RunStatus::Held(_) => dot_preparing,
                                         RunStatus::Stopped => dot_stopped,
                                     };
                                     view! {
