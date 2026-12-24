@@ -2,19 +2,20 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
-use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus, InstanceMeta, SyncChoice, SyncOutcome};
+use yaminabe_launcher_shared::datamodels::{AppSettings, DriveAccount, GoogleDriveStatus, InstanceMeta, SyncChoice, SyncOutcome, SyncSettings};
 use yaminabe_launcher_shared::error::Error;
-use crate::{ActivityGuard, AppState, InstanceActivity, emit_progress};
+use yaminabe_launcher_shared::ipc::{EVT_INSTALL_PROGRESS, InstallProgress};
+use crate::{ActivityGuard, AppState, InstanceActivity, emit_progress, settings_path};
 use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
 use crate::cloud::registry::CloudFolder;
 use crate::cloud::sync;
-use crate::commands::instance::{find_instance_dir, instance_meta_file};
-use crate::json::read_json;
+use crate::commands::instance::{find_instance_dir, hold_off_sync, instance_meta_file};
+use crate::json::{read_json, write_json};
 
 /// The user's own OAuth client and their sign-in with it. Both are kept only in
 /// the system's credential store.
@@ -128,6 +129,38 @@ pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccou
     drive(&state)?.account().await
 }
 
+#[tauri::command(async)]
+pub fn get_sync_settings(id: String, state: State<'_, AppState>) -> Result<SyncSettings, Error> {
+    let (install_dir, sync_all) = {
+        let settings = state.settings.read().unwrap();
+        (settings.instance_install_dir.clone(), settings.sync_all)
+    };
+    sync::settings(&find_instance_dir(Path::new(&install_dir), &id)?, sync_all)
+}
+
+/// Change whether an instance is synced, or which of its folders.
+#[tauri::command(async)]
+pub fn save_sync_settings(
+    id: String,
+    enabled: Option<bool>,
+    folders: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<(), Error> {
+    let _no_sync = hold_off_sync(&state, &id)?;
+    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    sync::save_settings(&find_instance_dir(Path::new(&install_dir), &id)?, enabled, folders)
+}
+
+/// Sync all instances, also new ones, or only the ones switched on.
+#[tauri::command(async)]
+pub fn set_sync_all(on: bool, state: State<'_, AppState>) -> Result<(), Error> {
+    let mut current = state.settings.write().unwrap();
+    let settings = AppSettings { sync_all: on, ..current.clone() };
+    write_json(settings_path(), &settings)?;
+    *current = settings;
+    Ok(())
+}
+
 /// Bring an instance and its copy in Google Drive in step. If both have changed,
 /// nothing happens until it is called again with the user's choice in `keep`.
 #[tauri::command]
@@ -158,7 +191,12 @@ pub async fn sync_instance(
     .await;
     if reported.load(Ordering::Relaxed) {
         match &outcome {
-            Ok(_) => emit_progress(&app, &id, &name, "Done", true, None),
+            Ok(outcome) => {
+                let unchanged = *outcome != SyncOutcome::Downloaded;
+                app.emit(EVT_INSTALL_PROGRESS, InstallProgress {
+                    id, name, step: "Done".to_string(), done: true, error: None, unchanged,
+                }).ok();
+            }
             Err(e) => emit_progress(&app, &id, &name, "Failed", false, Some(e.to_string())),
         }
     }

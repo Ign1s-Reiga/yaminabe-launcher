@@ -16,7 +16,8 @@ use crate::commands::auth::{
 use crate::commands::bookmark::{add_bookmark, get_bookmarks, load_bookmarks, remove_bookmark};
 use crate::commands::cloud::{
     cancel_google_drive_sign_in, check_google_drive, connect_google_drive, disconnect_google_drive,
-    get_google_drive_status, import_google_credentials, sync_instance,
+    get_google_drive_status, import_google_credentials, get_sync_settings, save_sync_settings,
+    set_sync_all, sync_instance,
 };
 use crate::commands::instance::{
     create_instance, delete_instance, get_instance_icon, get_instances, list_instance_mods,
@@ -66,7 +67,7 @@ pub fn emit_progress(
             step: step.to_string(),
             done,
             error,
-            for_launch: false,
+            unchanged: false,
         },
     ) {
         warn!("failed to emit {EVT_INSTALL_PROGRESS} for {id}: {e}");
@@ -422,6 +423,9 @@ pub fn run() {
             cancel_google_drive_sign_in,
             check_google_drive,
             disconnect_google_drive,
+            get_sync_settings,
+            save_sync_settings,
+            set_sync_all,
             sync_instance,
             checks_updates_on_launch,
             check_for_update,

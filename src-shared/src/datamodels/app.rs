@@ -113,6 +113,9 @@ pub struct AppSettings {
     pub window_height: u32,
     #[serde(default)]
     pub last_played_instance_id: String,
+    /// Whether an instance is synced that has no choice of its own.
+    #[serde(default)]
+    pub sync_all: bool,
 }
 
 impl Default for AppSettings {
@@ -125,6 +128,7 @@ impl Default for AppSettings {
             window_width: 0,
             window_height: 0,
             last_played_instance_id: String::new(),
+            sync_all: false,
         }
     }
 }

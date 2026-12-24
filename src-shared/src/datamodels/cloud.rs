@@ -37,6 +37,24 @@ pub struct CloudInstance {
     pub synced_by: String,
 }
 
+/// What an instance syncs, for its settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncSettings {
+    pub enabled: bool,
+    pub folders: Vec<SyncFolder>,
+    /// The revision this computer last had in common with the cloud.
+    pub last: Option<CloudInstance>,
+}
+
+/// A file or folder of an instance that can be synced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncFolder {
+    pub name: String,
+    pub chosen: bool,
+    /// In bytes, or `None` while the instance has none.
+    pub size: Option<u64>,
+}
+
 /// Which side to keep after both have changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SyncChoice {

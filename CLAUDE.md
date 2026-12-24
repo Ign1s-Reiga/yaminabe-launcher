@@ -53,7 +53,7 @@ src-tauri/src/
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
 │   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check;
-│   │                        # sync_instance
+│   │                        # sync_instance and the sync settings
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
 │   │                        # modpack icons (.launcher/icon.*), the locked install
 │   │                        # marker (.launcher/installing) + interrupted-install cleanup
@@ -130,7 +130,10 @@ src-ui/src/
 │   │   │                             # opens it via `ModpackInstaller`
 │   │   ├── login_modal.rs   # Microsoft device-code login dialog
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
-│   ├── google_drive.rs      # Settings' Google Drive section: setup steps, import, sign-in
+│   ├── google_drive.rs      # Settings' Google Drive section: setup steps, import, sign-in,
+│   │                        # switch to sync all instances
+│   ├── instance_sync.rs     # An instance's Cloud Sync settings: switch, folders, "Sync now",
+│   │                        # which side to keep
 │   ├── log_viewer.rs        # Dark sticky-tail log box used by `play.rs`. Tail mode
 │   │                        # only disengages on *upward* scrolls (downward events
 │   │                        # during log bursts are racey); text selection pauses

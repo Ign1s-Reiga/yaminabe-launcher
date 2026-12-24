@@ -44,8 +44,9 @@ pub fn SettingsPage() -> impl IntoView {
             curseforge_api_key: get("curseforge_api_key"),
             window_width: get_u32("window_width"),
             window_height: get_u32("window_height"),
-            // Not editable here: the backend keeps the one the last launch saved.
+            // Not editable here: the backend keeps the saved ones.
             last_played_instance_id: String::new(),
+            sync_all: false,
         };
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
