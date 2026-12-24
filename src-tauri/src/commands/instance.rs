@@ -348,11 +348,7 @@ pub async fn get_instances(state: State<'_, AppState>) -> Result<InstanceList, E
     if location.is_empty() {
         return Ok(InstanceList::default());
     }
-    let root = PathBuf::from(&location);
-    if !root.exists() {
-        return Ok(InstanceList::default());
-    }
-    let list = scan_instances(&root)?;
+    let list = scan_instances(Path::new(&location))?;
     for skipped in &list.skipped {
         warn!("skipped instance folder '{}': {}", skipped.folder, skipped.reason);
     }
@@ -366,6 +362,12 @@ pub async fn get_instances(state: State<'_, AppState>) -> Result<InstanceList, E
 /// filling, is not an instance and is ignored. One an interrupted install left
 /// is cleared away.
 fn scan_instances(root: &Path) -> Result<InstanceList, Error> {
+    // Fails for a synced drive that is not there yet, which must not look like
+    // an empty library.
+    std::fs::create_dir_all(root).map_err(|e| std::io::Error::other(format!(
+        "the Instance Root {} cannot be opened: {e}. If a sync app provides it, start that app and then \
+         the launcher again, or choose another folder in Settings", root.display()
+    )))?;
     let mut list = InstanceList::default();
     for entry in std::fs::read_dir(root)?.flatten() {
         let path = entry.path();
@@ -746,6 +748,19 @@ mod scan_tests {
         let cache = dir.join(ProjectFileTarget::Modpack.directory());
         std::fs::create_dir_all(&cache).expect("mkdir");
         std::fs::write(cache.join("pack.zip"), b"PK").expect("write");
+    }
+
+    /// A new Instance Root is created, and one that cannot be is no empty library.
+    #[test]
+    fn a_missing_root_is_created_or_reported() {
+        let root = temp_root("missing-root");
+        assert!(scan_instances(&root.join("new")).expect("scan").instances.is_empty());
+        assert!(root.join("new").is_dir());
+
+        std::fs::write(root.join("file"), b"").expect("write");
+        let error = scan_instances(&root.join("file").join("instances")).expect_err("no folder").to_string();
+        assert!(error.contains("cannot be opened"), "{error}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// Two instances that load, three whose metadata will not, and the folders
