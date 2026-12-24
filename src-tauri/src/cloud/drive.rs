@@ -14,7 +14,7 @@ use crate::http_utils::rejected_status;
 
 const API_URL: &str = "https://www.googleapis.com";
 const FOLDER_TYPE: &str = "application/vnd.google-apps.folder";
-const FILE_FIELDS: &str = "id,name,size,sha1Checksum";
+const FILE_FIELDS: &str = "id,name,sha1Checksum";
 
 /// How long a request may take that carries no file.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,13 +39,12 @@ pub struct Drive {
     pause: Duration,
 }
 
-/// Google sends 64-bit numbers as strings. A folder has neither size nor SHA-1.
+/// A folder has no SHA-1.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriveFile {
     pub id: String,
     pub name: String,
-    pub size: Option<String>,
     #[serde(rename = "sha1Checksum")]
     pub sha1: Option<String>,
 }

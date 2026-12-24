@@ -1,14 +1,20 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
-use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus};
+use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus, InstanceMeta, SyncChoice, SyncOutcome};
 use yaminabe_launcher_shared::error::Error;
-use crate::AppState;
+use crate::{ActivityGuard, AppState, InstanceActivity, emit_progress};
 use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
+use crate::cloud::registry::CloudFolder;
+use crate::cloud::sync;
+use crate::commands::instance::{find_instance_dir, instance_meta_file};
+use crate::json::read_json;
 
 /// The user's own OAuth client and their sign-in with it. Both are kept only in
 /// the system's credential store.
@@ -109,12 +115,54 @@ pub fn cancel_google_drive_sign_in(state: State<'_, AppState>) {
     state.google_sign_in_cancel.notify_waiters();
 }
 
-#[tauri::command]
-pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccount, Error> {
+/// The signed-in user's Google Drive.
+fn drive(state: &AppState) -> Result<Drive, Error> {
     let client = load_client()?;
     let refresh_token = read_optional(REFRESH_ENTRY)?
         .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
-    Drive::new(state.http_client.clone(), client, refresh_token).account().await
+    Ok(Drive::new(state.http_client.clone(), client, refresh_token))
+}
+
+#[tauri::command]
+pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccount, Error> {
+    drive(&state)?.account().await
+}
+
+/// Bring an instance and its copy in Google Drive in step. If both have changed,
+/// nothing happens until it is called again with the user's choice in `keep`.
+#[tauri::command]
+pub async fn sync_instance(
+    app: AppHandle,
+    id: String,
+    keep: Option<SyncChoice>,
+    state: State<'_, AppState>,
+) -> Result<SyncOutcome, Error> {
+    let Some(_activity) = ActivityGuard::claim(&state.instance_activity, &id, InstanceActivity::Syncing) else {
+        return Err(Error::Busy(format!("instance '{id}' is already busy")));
+    };
+    let drive = drive(&state)?;
+    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    let dir = find_instance_dir(Path::new(&install_dir), &id)?;
+    let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
+
+    // The activity dock only hears of a sync that has something to do.
+    let reported = AtomicBool::new(false);
+    let report = |step: &str| {
+        reported.store(true, Ordering::Relaxed);
+        emit_progress(&app, &id, &name, step, false, None);
+    };
+    let outcome = async {
+        let cloud = CloudFolder::open(&drive).await?;
+        sync::sync(&cloud, &dir, keep.as_ref(), &report).await
+    }
+    .await;
+    if reported.load(Ordering::Relaxed) {
+        match &outcome {
+            Ok(_) => emit_progress(&app, &id, &name, "Done", true, None),
+            Err(e) => emit_progress(&app, &id, &name, "Failed", false, Some(e.to_string())),
+        }
+    }
+    outcome
 }
 
 /// Forget the sign-in on this computer, and with `credentials` the OAuth client

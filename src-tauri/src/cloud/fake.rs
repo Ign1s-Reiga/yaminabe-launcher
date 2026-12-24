@@ -20,6 +20,8 @@ struct Store {
     files: Vec<File>,
     next_id: u32,
     uploads: u32,
+    /// How many more uploads are let through, if limited.
+    allowed: Option<u32>,
     /// What each upload session makes or replaces.
     sessions: Vec<Session>,
     before_upload: Option<(String, String, Vec<u8>)>,
@@ -112,6 +114,11 @@ impl Store {
                 ("200 OK", format!("Location: {base}/session/{}\r\n", self.sessions.len() - 1), Vec::new())
             }
             ("PUT", _) => {
+                match &mut self.allowed {
+                    Some(0) => return ("403 Forbidden", String::new(), Vec::new()),
+                    Some(allowed) => *allowed -= 1,
+                    None => {}
+                }
                 if let Some((parent, name, content)) = self.before_upload.take() {
                     self.add(&parent, &name, false, &content);
                 }
@@ -188,6 +195,14 @@ impl FakeDrive {
 
     pub fn names(&self) -> Vec<String> {
         self.store.lock().unwrap().files.iter().map(|f| f.name.clone()).collect()
+    }
+
+    pub fn refuse_uploads_after(&self, allowed: u32) {
+        self.store.lock().unwrap().allowed = Some(allowed);
+    }
+
+    pub fn size(&self, name: &str) -> usize {
+        self.store.lock().unwrap().files.iter().find(|f| f.name == name).expect("the file").content.len()
     }
 
     pub fn uploads(&self) -> u32 {

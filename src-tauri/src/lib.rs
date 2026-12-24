@@ -1,5 +1,3 @@
-// Cloud Sync will use it; nothing calls it yet.
-#[allow(dead_code)]
 mod archive;
 mod auth;
 mod cloud;
@@ -18,7 +16,7 @@ use crate::commands::auth::{
 use crate::commands::bookmark::{add_bookmark, get_bookmarks, load_bookmarks, remove_bookmark};
 use crate::commands::cloud::{
     cancel_google_drive_sign_in, check_google_drive, connect_google_drive, disconnect_google_drive,
-    get_google_drive_status, import_google_credentials,
+    get_google_drive_status, import_google_credentials, sync_instance,
 };
 use crate::commands::instance::{
     create_instance, delete_instance, get_instance_icon, get_instances, list_instance_mods,
@@ -91,6 +89,8 @@ pub enum InstanceActivity {
     /// change. The UI sends the user back to the library and tracks progress in
     /// the activity dock while this is in flight.
     Upgrading,
+    /// A sync with the cloud, which may replace the instance's folders.
+    Syncing,
 }
 
 /// Map of instance id → its in-flight exclusive activity.
@@ -422,6 +422,7 @@ pub fn run() {
             cancel_google_drive_sign_in,
             check_google_drive,
             disconnect_google_drive,
+            sync_instance,
             checks_updates_on_launch,
             check_for_update,
             install_update,

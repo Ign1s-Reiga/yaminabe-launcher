@@ -19,7 +19,7 @@ pub struct Archive {
 }
 
 /// Whether `name` stays one file or folder of its parent on every system.
-fn is_plain_name(name: &str) -> bool {
+pub fn is_plain_name(name: &str) -> bool {
     !is_current_dir(name) && !is_parent_dir(name) && !name.contains(['/', '\\', ':'])
 }
 
@@ -29,7 +29,7 @@ fn check_plain_name(name: &str) -> Result<(), Error> {
 
 /// Whether a file of `.launcher/` describes the instance. Everything else there,
 /// such as the running and install markers, belongs to one computer.
-fn is_instance_record(name: &str) -> bool {
+pub fn is_instance_record(name: &str) -> bool {
     matches!(name, "instance.json" | "modlist.json" | "pack_files.json" | "untracked_files.json")
         || name.starts_with("icon.")
 }
