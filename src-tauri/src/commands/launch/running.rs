@@ -109,8 +109,8 @@ fn remove_marker(marker: &Path) {
 }
 
 /// Remove the markers of this computer that a crash or shutdown left in the
-/// instances under `root`, for the launcher's start. One whose game still runs
-/// stays: the game outlives a launcher that crashed.
+/// instances under `root`. Only for before the first launch, whose own marker it
+/// would remove. One whose game still runs stays: it outlives a crashed launcher.
 pub fn clear_own_markers(root: &Path) {
     let here = crate::computer_name();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
