@@ -8,8 +8,9 @@ use serde::Serialize;
 use yaminabe_launcher_shared::error::Error;
 
 pub fn read_json<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<T, Error> {
-    let content = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&content)?)
+    // As bytes, so that a file that is not text counts as damaged JSON.
+    let content = std::fs::read(path)?;
+    Ok(serde_json::from_slice(&content)?)
 }
 
 pub fn read_json_or_default<T>(path: impl AsRef<Path>) -> Result<T, Error>
@@ -86,6 +87,15 @@ fn retry_while_open(change: impl Fn() -> std::io::Result<()>) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::{read_json, remove_file, write_json};
+    use yaminabe_launcher_shared::error::Error;
+
+    #[test]
+    fn a_file_that_is_not_text_is_damaged_json() {
+        let path = std::env::temp_dir().join(format!("yaminabe-not-text-{}", std::process::id()));
+        std::fs::write(&path, b"[\"\xff\xfe\"]").unwrap();
+        assert!(matches!(read_json::<Vec<String>>(&path), Err(Error::ParseJson(_))));
+        std::fs::remove_file(&path).unwrap();
+    }
 
     /// A sync app reading the file only delays its removal.
     #[cfg(windows)]
