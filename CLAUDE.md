@@ -53,7 +53,8 @@ src-tauri/src/
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
 │   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check;
-│   │                        # sync_instance and the sync settings
+│   │                        # sync_instance, the sync settings, the cloud's instances and
+│   │                        # their download
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
 │   │                        # modpack icons (.launcher/icon.*), the locked install
 │   │                        # marker (.launcher/installing) + interrupted-install cleanup
@@ -130,6 +131,8 @@ src-ui/src/
 │   │   │                             # opens it via `ModpackInstaller`
 │   │   ├── login_modal.rs   # Microsoft device-code login dialog
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
+│   ├── cloud_library.rs     # Library: instances only in Google Drive, with their download,
+│   │                        # and which local ones are there too
 │   ├── google_drive.rs      # Settings' Google Drive section: setup steps, import, sign-in,
 │   │                        # switch to sync all instances
 │   ├── instance_sync.rs     # An instance's Cloud Sync settings: switch, folders, "Sync now",

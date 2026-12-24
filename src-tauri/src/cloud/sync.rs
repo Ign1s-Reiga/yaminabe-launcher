@@ -154,6 +154,33 @@ pub async fn sync(
     outcome
 }
 
+/// Download an instance this computer does not have into its new folder `dir`,
+/// and keep it synced. `ram_mb` is the memory it gets here.
+pub async fn download_new(
+    cloud: &CloudFolder<'_>,
+    id: &str,
+    dir: &Path,
+    ram_mb: u32,
+    report: &Report<'_>,
+) -> Result<(), Error> {
+    // Of several after uploads at once, the next sync asks which to keep.
+    let manifest = cloud.newest(id).await?.into_iter().max_by_key(|m| m.instance.synced_at);
+    let manifest = manifest.ok_or_else(|| Error::Cloud("this instance is not there any more.".into()))?;
+    check_folders(&manifest.instance.folders)?;
+    let own = InstanceMeta { id: id.to_string(), ram_mb, ..Default::default() };
+    let state = SyncState { enabled: Some(true), ..Default::default() };
+    download(cloud, dir, &own, &state, &Fingerprints::new(), &manifest, report).await?;
+    Ok(())
+}
+
+/// Whether the instance in `dir` is synced, and then whether the `cloud` has a
+/// newer revision of it. What changed here is not looked for, as that takes long.
+pub fn is_cloud_newer(dir: &Path, sync_all: bool, cloud: &CloudInstance) -> Result<Option<bool>, Error> {
+    let state = load_state(dir)?;
+    let newer = state.synced.is_none_or(|synced| synced.manifest.instance.revision < cloud.revision);
+    Ok(state.enabled.unwrap_or(sync_all).then_some(newer))
+}
+
 async fn sync_instance(
     cloud: &CloudFolder<'_>,
     dir: &Path,
@@ -200,7 +227,7 @@ async fn sync_instance(
             Ok(conflict(&cloud.newest(&meta.id).await?, &state))
         }
         Step::Download(manifest) => {
-            let mut state = download(cloud, dir, &state, &current, manifest, report).await?;
+            let mut state = download(cloud, dir, &meta, &state, &current, manifest, report).await?;
             if newest.len() > 1 {
                 // Published again as the only newest one, so that no other
                 // computer has to choose as well.
@@ -416,10 +443,11 @@ async fn publish(cloud: &CloudFolder<'_>, dir: &Path, state: &mut SyncState, rev
 }
 
 /// Download what `manifest` has different, then swap it in. Until all of it has
-/// arrived, the instance stays as it is.
+/// arrived, the instance stays as it is. `own` has this computer's settings.
 async fn download(
     cloud: &CloudFolder<'_>,
     dir: &Path,
+    own: &InstanceMeta,
     state: &SyncState,
     current: &Fingerprints,
     manifest: &Manifest,
@@ -467,7 +495,7 @@ async fn download(
             continue;
         }
         // The folder itself stays, as it also holds what is this computer's own.
-        keep_own_settings(dir, &staging.join("new"), &manifest.instance.id)?;
+        keep_own_settings(own, &staging.join("new"), &manifest.instance.id)?;
         fingerprints.extend(self::fingerprint(&staging.join("new"), LAUNCHER_DIR)?.map(|f| (path, f)));
         let arrived = records(&staging.join("new"))?;
         let outdated = records(dir)?.into_iter().filter(|name| !arrived.contains(name));
@@ -505,13 +533,12 @@ fn records(dir: &Path) -> Result<BTreeSet<String>, Error> {
 }
 
 /// Another computer's Java path and memory may not fit this one.
-fn keep_own_settings(dir: &Path, new: &Path, id: &str) -> Result<(), Error> {
-    let own: InstanceMeta = read_json(instance_meta_file(dir))?;
+fn keep_own_settings(own: &InstanceMeta, new: &Path, id: &str) -> Result<(), Error> {
     let mut meta: InstanceMeta = read_json(instance_meta_file(new))?;
     if meta.id != id {
         return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", meta.name)));
     }
-    meta.jre_path = own.jre_path;
+    meta.jre_path = own.jre_path.clone();
     meta.ram_mb = own.ram_mb;
     write_json(instance_meta_file(new), &meta)
 }
@@ -982,6 +1009,34 @@ mod tests {
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(names(&laptop, true), ["saves", "screenshots"]);
         assert!(settings(&laptop.0, false).unwrap().enabled, "a download keeps the switch");
+    }
+
+    #[tokio::test]
+    async fn an_instance_is_downloaded_to_a_computer_without_it() {
+        let fake = FakeDrive::start().await;
+        let (desktop, _laptop) = in_step("download-new", &fake).await;
+        desktop.set_meta(|m| (m.ram_mb, m.jre_path) = (16384, "C:/desktop/java.exe".into()));
+        desktop.write("config/a.toml", "a");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let listed = cloud.repair().await.unwrap().instances.remove(0);
+
+        let tablet = Computer::new("download-new", "tablet");
+        // Only what a new instance's folder holds.
+        fs::remove_file(instance_meta_file(&tablet.0)).unwrap();
+        tablet.write(".launcher/installing", "");
+        download_new(&cloud, "1", &tablet.0, 2048, &|_| {}).await.unwrap();
+        assert_eq!(tablet.read("saves/World/level.dat").unwrap(), "day 1");
+        assert_eq!(tablet.read("config/a.toml").unwrap(), "a");
+        let meta = tablet.meta();
+        assert_eq!((meta.name.as_str(), meta.ram_mb, meta.jre_path.as_str()), ("Pack", 2048, ""));
+        assert_eq!(tablet.sync(&fake).await, SyncOutcome::UpToDate);
+        assert!(!tablet.0.join(".launcher/sync-backup").exists());
+
+        assert_eq!(is_cloud_newer(&tablet.0, false, &listed).unwrap(), Some(false));
+        assert_eq!(is_cloud_newer(&tablet.0, false, &CloudInstance { revision: 9, ..listed.clone() }).unwrap(), Some(true));
+        assert_eq!(is_cloud_newer(&desktop.0, false, &listed).unwrap(), None, "not switched on");
+        assert!(matches!(download_new(&cloud, "2", &tablet.0, 2048, &|_| {}).await, Err(Error::Cloud(_))));
     }
 
     #[test]

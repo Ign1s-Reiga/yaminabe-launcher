@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos::{component, view, web_sys, IntoView};
 use leptos_router::components::A;
 use leptos_router::hooks::use_navigate;
-use phosphor_leptos::{Icon, IconWeight, CLOCK, FOLDER_OPEN, GEAR_SIX, PLAY, TRASH};
+use phosphor_leptos::{Icon, IconWeight, CLOCK, CLOUD, CLOUD_ARROW_DOWN, FOLDER_OPEN, GEAR_SIX, PLAY, TRASH};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::InstanceMeta;
 use crate::components::card::Layout;
@@ -37,6 +37,9 @@ pub fn InstanceCard(
     #[prop(optional)] pending: bool,
     /// A square tile for a grid, or a full-width row for a list.
     #[prop(optional)] layout: Layout,
+    /// Whether Google Drive has a newer version, or `None` for an instance that
+    /// is not there.
+    #[prop(optional, into)] cloud: Signal<Option<bool>>,
 ) -> impl IntoView {
     // StoredValue keeps these Copy so they can be captured by the `Fn` closures
     // the context-menu's `<Show>` children require.
@@ -175,6 +178,13 @@ pub fn InstanceCard(
     };
     let meta_style = css! {
         font-size: 0.8rem;
+        opacity: 0.8;
+    };
+    let cloud_style = css! {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 0.75rem;
         opacity: 0.8;
     };
     let activity_chip = css! {
@@ -389,6 +399,19 @@ pub fn InstanceCard(
         (Layout::List, false) => row_wrapper,
         (Layout::List, true) => row_wrapper_pending,
     };
+    let cloud_mark = move || cloud.get().map(|newer| {
+        let (icon, text) = if newer {
+            (CLOUD_ARROW_DOWN, "Newer in Google Drive")
+        } else {
+            (CLOUD, "In Google Drive")
+        };
+        view! {
+            <span class=cloud_style>
+                <Icon icon=icon size="14px" weight=IconWeight::Bold />
+                {text}
+            </span>
+        }
+    });
     let content = match layout {
         Layout::Cards => view! {
             <Art instance=instance icon=icon />
@@ -397,6 +420,7 @@ pub fn InstanceCard(
                 <span class=activity_chip>{activity_label}</span>
                 <span class=name_style>{name}</span>
                 <span class=meta_style>{details}</span>
+                {cloud_mark}
             </div>
         }
         .into_any(),
@@ -408,6 +432,7 @@ pub fn InstanceCard(
             <div class=row_text>
                 <span class=name_style>{name}</span>
                 <span class=meta_style>{details}</span>
+                {cloud_mark}
                 {description.map(|text| view! { <span class=row_description>{text}</span> })}
             </div>
             <span class=row_chip>{activity_label}</span>
@@ -545,8 +570,9 @@ pub fn InstanceCard(
                         <p class=dialog_text>
                             {move || format!(
                                 "Delete \"{}\"? This permanently removes the instance folder \
-                                 and cannot be undone.",
-                                instance_name.get_value()
+                                 and cannot be undone.{}",
+                                instance_name.get_value(),
+                                if cloud.get().is_some() { " Its last synced version stays in Google Drive." } else { "" },
                             )}
                         </p>
                         {move || match dialog.get() {

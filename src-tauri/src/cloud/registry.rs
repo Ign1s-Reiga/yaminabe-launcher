@@ -126,8 +126,6 @@ impl<'a> CloudFolder<'a> {
     /// Bring the registry in line with the manifests and return it. This adds an
     /// entry that another computer's save dropped, and removes one whose folder
     /// the user deleted.
-    // The Library will call it to list the cloud's instances.
-    #[allow(dead_code)]
     pub async fn repair(&self) -> Result<Registry, Error> {
         let old = match self.registry().await {
             Ok(registry) => registry,

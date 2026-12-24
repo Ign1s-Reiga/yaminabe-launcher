@@ -1,6 +1,7 @@
 pub mod account_switcher;
 pub mod activity_dock;
 pub mod bookmark_toggle;
+pub mod cloud_library;
 pub mod google_drive;
 pub mod instance_sync;
 pub mod log_viewer;

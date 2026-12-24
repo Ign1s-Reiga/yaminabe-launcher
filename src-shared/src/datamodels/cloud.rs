@@ -55,6 +55,22 @@ pub struct SyncFolder {
     pub size: Option<u64>,
 }
 
+/// What the Library shows of the cloud.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CloudLibrary {
+    /// Instances this computer does not have.
+    pub available: Vec<CloudInstance>,
+    /// This computer's instances that are synced and in the cloud.
+    pub synced: Vec<SyncedInstance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncedInstance {
+    pub id: String,
+    /// Whether another computer has uploaded since the last sync here.
+    pub newer: bool,
+}
+
 /// Which side to keep after both have changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SyncChoice {
