@@ -266,14 +266,16 @@ pub fn find_instance_dir(install_dir: &Path, id: &str) -> Result<PathBuf, Error>
         migrate_legacy_meta(&path);
         match read_json::<InstanceMeta>(instance_meta_file(&path)) {
             Ok(meta) if meta.id == id => return Ok(path),
-            Err(Error::IO(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+            Ok(_) => {}
+            // Not an instance, such as a folder of the user's own.
+            Err(Error::IO(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
                 unreadable = Some(Error::InstanceUnreadable {
                     id: id.to_string(),
                     folder: entry.file_name().to_string_lossy().into_owned(),
-                    reason: Error::IO(e).to_string(),
+                    reason: e.to_string(),
                 });
             }
-            _ => {}
         }
     }
     Err(unreadable.unwrap_or_else(|| Error::NotExists(format!("Instance '{id}'"))))
@@ -779,6 +781,8 @@ mod scan_tests {
         assert_eq!(list.skipped[0].reason, "instance.json is missing");
         assert!(list.skipped[1].reason.starts_with("instance.json is malformed"), "{}", list.skipped[1].reason);
         assert_eq!(list.skipped[2].reason, "instance.json is missing");
+        let error = find_instance_dir(&root, "gone").expect_err("not there").to_string();
+        assert!(error.contains("'malformed' could not be read"), "{error}");
         std::fs::remove_dir_all(&root).ok();
     }
 
