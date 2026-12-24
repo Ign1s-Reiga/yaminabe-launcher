@@ -78,7 +78,7 @@ pub fn App() -> impl IntoView {
                     report_skipped(toasts, &skipped);
                     instances.set(list.instances);
                 }
-                Err(e) => log::error!("get_instances failed: {e}"),
+                Err(e) => toasts.push(WARNING, "The library could not be loaded".to_string(), vec![e]),
             }
         });
     });
@@ -205,27 +205,27 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Tell the user which instances were left out of the library. The
-/// backend's log has each one's reason; the toast names the folders.
+/// Tell the user which instances were left out of the library, and why if it is
+/// the same for all. The backend's log has each one's reason.
 fn report_skipped(toasts: Toasts, skipped: &[SkippedInstance]) {
     const SHOWN: usize = 3;
-    let (title, cause) = match skipped.len() {
+    let title = match skipped.len() {
         0 => return,
-        1 => (
-            "1 instance could not be loaded".to_string(),
-            "Its instance.json is missing, damaged or unreadable.",
-        ),
-        n => (
-            format!("{n} instances could not be loaded"),
-            "Their instance.json is missing, damaged or unreadable.",
-        ),
+        1 => "1 instance could not be loaded".to_string(),
+        n => format!("{n} instances could not be loaded"),
+    };
+    let reason = &skipped[0].reason;
+    let cause = if skipped.iter().all(|s| s.reason == *reason) {
+        reason
+    } else {
+        "Their instance.json is missing, damaged or unreadable"
     };
     let mut lines: Vec<String> = skipped.iter().take(SHOWN).map(|s| s.folder.clone()).collect();
     if skipped.len() > SHOWN {
         lines.push(format!("and {} more", skipped.len() - SHOWN));
     }
     lines.push(format!(
-        "{cause} The launcher's log in %LOCALAPPDATA%\\.yaminabe\\logs has the details."
+        "{cause}. The launcher's log in %LOCALAPPDATA%\\.yaminabe\\logs has the details."
     ));
     toasts.push(WARNING, title, lines);
 }
