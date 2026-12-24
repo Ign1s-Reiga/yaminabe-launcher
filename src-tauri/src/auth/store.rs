@@ -2,7 +2,7 @@ use log::warn;
 use yaminabe_launcher_shared::error::Error;
 use super::model::{AccountStore, MinecraftAccount, MinecraftAccountRecord, MinecraftAccountSecret};
 
-/// Keyring service name used for every per-account credential. Each account
+/// Keyring service name used for every credential. Each Minecraft account
 /// has two entries under this service — `<uuid>:mc_access` and
 /// `<uuid>:ms_refresh` — because Windows DPAPI caps a single credential
 /// blob at 2560 UTF-16 chars, which a combined JSON of the two tokens
@@ -32,7 +32,7 @@ fn keyring_entry(user: &str) -> Result<keyring_core::Entry, Error> {
         .map_err(|e| Error::Keyring(format!("entry for {user}: {e}")))
 }
 
-fn read_one(user: &str) -> Result<String, Error> {
+pub(crate) fn read_one(user: &str) -> Result<String, Error> {
     let entry = keyring_entry(user)?;
     entry.get_password().map_err(|e| match e {
         keyring_core::Error::NoEntry => Error::NotExists(format!("stored credential '{user}'")),
@@ -40,14 +40,14 @@ fn read_one(user: &str) -> Result<String, Error> {
     })
 }
 
-fn write_one(user: &str, value: &str) -> Result<(), Error> {
+pub(crate) fn write_one(user: &str, value: &str) -> Result<(), Error> {
     let entry = keyring_entry(user)?;
     entry
         .set_password(value)
         .map_err(|e| Error::Keyring(format!("write for {user}: {e}")))
 }
 
-fn delete_one(user: &str) -> Result<(), Error> {
+pub(crate) fn delete_one(user: &str) -> Result<(), Error> {
     let entry = keyring_entry(user)?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
@@ -112,21 +112,21 @@ pub fn save_record(store: &mut AccountStore, account: &MinecraftAccount) -> Resu
     store.save()
 }
 
+/// Keep a test run's credentials in memory instead of the system's store.
+#[cfg(test)]
+pub(crate) fn init_test_keyring() {
+    static MOCK_STORE_INIT: std::sync::Once = std::sync::Once::new();
+    MOCK_STORE_INIT.call_once(|| {
+        let store = keyring_core::mock::Store::new().expect("mock keyring store");
+        keyring_core::set_default_store(store);
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{delete_secret, read_secret, write_secret};
+    use super::{delete_secret, init_test_keyring, read_secret, write_secret};
     use super::super::model::MinecraftAccountSecret;
     use yaminabe_launcher_shared::error::Error;
-    use std::sync::Once;
-
-    static MOCK_STORE_INIT: Once = Once::new();
-
-    fn init_test_keyring() {
-        MOCK_STORE_INIT.call_once(|| {
-            let store = keyring_core::mock::Store::new().expect("mock keyring store");
-            keyring_core::set_default_store(store);
-        });
-    }
 
     #[test]
     fn secret_round_trip() {

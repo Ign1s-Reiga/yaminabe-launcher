@@ -35,6 +35,8 @@ zip = { version = "8", default-features = false, features = [
     "lzma",
 ] }
 sha1 = "0.11"
+sha2 = "0.11"
+getrandom = "0.4"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 keyring-core = "1"
 base64 = "0.22"

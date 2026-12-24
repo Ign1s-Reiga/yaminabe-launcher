@@ -1,4 +1,5 @@
 mod auth;
+mod cloud;
 mod commands;
 mod http_utils;
 mod install_task;
@@ -12,6 +13,10 @@ use crate::commands::auth::{
     remove_account, set_selected_account, start_microsoft_login,
 };
 use crate::commands::bookmark::{add_bookmark, get_bookmarks, load_bookmarks, remove_bookmark};
+use crate::commands::cloud::{
+    cancel_google_drive_sign_in, check_google_drive, connect_google_drive, disconnect_google_drive,
+    get_google_drive_status, import_google_credentials,
+};
 use crate::commands::instance::{
     create_instance, delete_instance, get_instance_icon, get_instances, list_instance_mods,
     save_instance_settings, toggle_state_instance_mod,
@@ -134,6 +139,8 @@ pub struct AppState {
     /// Cooperative cancel flag for an in-flight `start_microsoft_login` poll
     /// loop. `cancel_microsoft_login` flips it to `true` to abort cleanly.
     pub ms_login_cancel: Arc<AtomicBool>,
+    /// Wakes a Google Drive sign-in that waits for the browser, to cancel it.
+    pub google_sign_in_cancel: tokio::sync::Notify,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
 }
@@ -353,6 +360,7 @@ pub fn run() {
                 instance_activity: Arc::new(Mutex::new(HashMap::new())),
                 account_store: Mutex::new(account_store),
                 ms_login_cancel: Arc::new(AtomicBool::new(false)),
+                google_sign_in_cancel: tokio::sync::Notify::new(),
                 bookmarks: Mutex::new(load_bookmarks()),
             });
 
@@ -405,6 +413,12 @@ pub fn run() {
             set_selected_account,
             remove_account,
             check_account_session,
+            get_google_drive_status,
+            import_google_credentials,
+            connect_google_drive,
+            cancel_google_drive_sign_in,
+            check_google_drive,
+            disconnect_google_drive,
             checks_updates_on_launch,
             check_for_update,
             install_update,

@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod bookmark;
+pub mod cloud;
 pub mod instance;
 pub mod java;
 pub mod launch;
