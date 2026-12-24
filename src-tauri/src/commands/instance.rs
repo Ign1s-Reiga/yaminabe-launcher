@@ -367,8 +367,8 @@ fn scan_instances(root: &Path) -> Result<InstanceList, Error> {
     // Fails for a synced drive that is not there yet, which must not look like
     // an empty library.
     std::fs::create_dir_all(root).map_err(|e| std::io::Error::other(format!(
-        "the Instance Root {} cannot be opened: {e}. If a sync app provides it, start that app and then \
-         the launcher again, or choose another folder in Settings", root.display()
+        "the Instance Root {} cannot be opened: {e}. If a sync app provides it, start that app and try \
+         again, or choose another folder in Settings", root.display()
     )))?;
     let mut list = InstanceList::default();
     for entry in std::fs::read_dir(root)?.flatten() {

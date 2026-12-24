@@ -1,3 +1,4 @@
+use crate::app::LibraryError;
 use crate::bookmarks::Bookmarks;
 use crate::components::card::pack_tile::PackTile;
 use crate::components::card::result_card::ResultCard;
@@ -77,6 +78,7 @@ pub fn LibraryPage() -> impl IntoView {
     // ── instance state ─────────────────────────────────────────────────────
     let instances = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     let refresh   = use_context::<RwSignal<u32>>().expect("refresh context");
+    let library_error = use_context::<LibraryError>().expect("library error context").0;
 
     // ── modal state ────────────────────────────────────────────────────────
     let show_create_modal = RwSignal::new(false);
@@ -180,13 +182,36 @@ pub fn LibraryPage() -> impl IntoView {
             <InstanceCard instance=inst pending=true layout=layout />
         </For>
     };
+    let load_error = css! {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        padding: 80px 0;
+        font-size: 0.9rem;
+        text-align: center;
+        overflow-wrap: anywhere;
+    };
     let instance_list = move || {
+        if let Some(error) = library_error.get() {
+            return view! {
+                <div class=load_error>
+                    <span>{format!("The library could not be loaded. {error}")}</span>
+                    <Button
+                        variant=ButtonVariant::Secondary
+                        on_click=Callback::new(move |_| refresh.update(|n| *n += 1))
+                    >
+                        "Try again"
+                    </Button>
+                </div>
+            }.into_any();
+        }
         let layout = instance_layout.get();
         let container = match layout {
             Layout::Cards => grid,
             Layout::List => rows,
         };
-        view! { <div class=container>{instance_cards(layout)}</div> }
+        view! { <div class=container>{instance_cards(layout)}</div> }.into_any()
     };
 
     view! {
