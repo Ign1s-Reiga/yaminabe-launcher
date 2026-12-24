@@ -63,11 +63,12 @@ pub fn instance_meta_file(instance_dir: &Path) -> PathBuf {
 /// Instance metadata used to live at `<instance>/instance.json`. Move a file
 /// left at the old path into `.launcher/`, so an instance created before the
 /// move keeps appearing in the library instead of silently vanishing with its
-/// worlds still on disk.
+/// worlds still on disk. While an install fills the folder, such a file is the
+/// modpack's, and as the record it could name a Java of the modpack's choice.
 fn migrate_legacy_meta(instance_dir: &Path) {
     let current = instance_meta_file(instance_dir);
     let legacy = instance_dir.join("instance.json");
-    if current.exists() || !legacy.exists() {
+    if current.exists() || !legacy.exists() || installing_marker(instance_dir).exists() {
         return;
     }
     if let Some(parent) = current.parent() {
@@ -928,6 +929,30 @@ mod scan_tests {
         assert!(crashed_there.exists() && old_name.exists());
         assert!(!old_launcher.exists());
         assert!(!crashed_here.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_modpacks_own_instance_json_does_not_become_the_record() {
+        let root = std::env::temp_dir().join(format!("yaminabe-planted-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let planted = InstanceMeta { id: "planted".into(), jre_path: "evil".into(), ..Default::default() };
+        let running = create_instance_dir(root.to_str().expect("utf-8 path"), "Pack").expect("create");
+        let dir = running.path().to_path_buf();
+        crate::json::write_json(dir.join("instance.json"), &planted).expect("plant");
+        assert!(scan_instances(&root).expect("scan").instances.is_empty());
+        assert!(find_instance_dir(&root, "planted").is_err());
+        // The install fails, and nothing is left to launch.
+        drop(running);
+        assert!(!dir.exists());
+
+        // As after the launcher closed during the install.
+        std::fs::create_dir_all(dir.join(LAUNCHER_DIR)).expect("mkdir");
+        std::fs::write(installing_computer(&dir), crate::computer_name()).expect("write");
+        std::fs::write(installing_marker(&dir), "").expect("write");
+        crate::json::write_json(dir.join("instance.json"), &planted).expect("plant");
+        assert!(scan_instances(&root).expect("scan").instances.is_empty());
+        assert!(!dir.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
