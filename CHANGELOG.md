@@ -11,6 +11,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   a mod could not be switched on or off.
 - Mention in Settings that the Instance Root can be a folder that OneDrive,
   Dropbox or Google Drive syncs, to play on several computers.
+- Start also when the Instance Root's drive is missing, such as one that a sync
+  app provides.
 
 ## 1.5.3 — 2026-12-24
 
