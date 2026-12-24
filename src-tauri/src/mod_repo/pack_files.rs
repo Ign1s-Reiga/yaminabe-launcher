@@ -514,7 +514,7 @@ mod pack_files_tests {
     fn refuses_every_spelling_of_the_launcher_directory() {
         let root = Path::new("/instances/pack");
 
-        for spelling in [".launcher", ".Launcher", ".LAUNCHER", ".launcher.", ".launcher "] {
+        for spelling in [".launcher", ".Launcher", ".LAUNCHER", ".launcher.", ".launcher ", "LAUNCH~1", "launch~2."] {
             assert_eq!(
                 safe_destination(root, &format!("{spelling}/instance.json")),
                 None,
@@ -523,6 +523,7 @@ mod pack_files_tests {
         }
         // A directory that merely starts the same is the pack's to write.
         assert!(safe_destination(root, ".launcherpack/a.json").is_some());
+        assert!(safe_destination(root, "launch~pad/a.json").is_some());
     }
 
     /// The same trailing dots and spaces Windows drops before reaching

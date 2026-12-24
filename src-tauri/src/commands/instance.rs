@@ -26,11 +26,14 @@ pub const LAUNCHER_DIR: &str = ".launcher";
 ///
 /// An exact comparison refuses `.launcher` and admits `.Launcher`, which lands
 /// in the very same directory on Windows and macOS. Windows also drops trailing
-/// dots and spaces, so `.launcher.` and `.launcher ` arrive there too.
+/// dots and spaces, so `.launcher.` and `.launcher ` arrive there too, and it
+/// gives the directory a short name such as `LAUNCH~1`.
 pub fn is_launcher_dir(component: &str) -> bool {
-    component
-        .trim_end_matches(['.', ' '])
-        .eq_ignore_ascii_case(LAUNCHER_DIR)
+    let name = component.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let is_short_name = name
+        .strip_prefix("launch~")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    name == LAUNCHER_DIR || is_short_name
 }
 
 /// Whether a path component climbs to a parent directory.
