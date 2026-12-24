@@ -98,10 +98,8 @@ impl<'a> MavenCoords<'a> {
             bytes
         };
 
-        if let Some(parent) = file_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&file_path, &bytes)?;
+        // Whole or not at all, as a library that exists is not checked again.
+        crate::json::write_file(&file_path, &bytes)?;
         Ok(file_path)
     }
 }
