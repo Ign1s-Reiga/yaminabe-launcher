@@ -39,6 +39,7 @@ src-shared/src/
 src-tauri/src/
 ├── lib.rs                   # Tauri init, AppState, IPC handler registration
 ├── main.rs
+├── archive.rs               # Pack / unpack one folder of an instance as .tar.gz
 ├── http_utils.rs            # Shared HTTP+sha1: download_resource,
 │                            # fetch_and_verify, verify_sha1, download_from_maven
 ├── cloud/
