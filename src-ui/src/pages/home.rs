@@ -7,6 +7,7 @@ use leptos_router::hooks::use_navigate;
 use phosphor_leptos::{Icon, IconWeight, PLAY};
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, ModProjectInfo};
 
+use crate::app::LibraryError;
 use crate::changelog;
 use crate::trivia;
 use crate::components::activity_dock::{ActivityDockOpen, RunningRegistry, note_played, start_launch};
@@ -27,6 +28,7 @@ const TRIVIA_COUNT: usize = 2;
 pub fn HomePage() -> impl IntoView {
     let instances = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     let registry = use_context::<RunningRegistry>().expect("running registry");
+    let library_error = use_context::<LibraryError>().expect("library error context").0;
 
     // Most recently launched first. An instance that has never been played has
     // no stamp and is left out, so a fresh install shows an empty strip rather
@@ -238,7 +240,11 @@ pub fn HomePage() -> impl IntoView {
                     when=move || !recent.get().is_empty()
                     fallback=move || view! {
                         <p class=empty>
-                            "Nothing played yet. Launch an instance and it will show up here."
+                            {move || if library_error.with(Option::is_some) {
+                                "The library could not be loaded. The Library page says why."
+                            } else {
+                                "Nothing played yet. Launch an instance and it will show up here."
+                            }}
                         </p>
                     }
                 >

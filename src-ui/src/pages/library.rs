@@ -78,7 +78,9 @@ pub fn LibraryPage() -> impl IntoView {
     // ── instance state ─────────────────────────────────────────────────────
     let instances = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     let refresh   = use_context::<RwSignal<u32>>().expect("refresh context");
+    // A memo, as every load sets it and a change rebuilds all cards.
     let library_error = use_context::<LibraryError>().expect("library error context").0;
+    let library_error = Memo::new(move |_| library_error.get());
 
     // ── modal state ────────────────────────────────────────────────────────
     let show_create_modal = RwSignal::new(false);

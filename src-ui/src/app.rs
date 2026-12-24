@@ -71,11 +71,13 @@ pub fn App() -> impl IntoView {
     let skipped_reported: StoredValue<Vec<String>> = StoredValue::new(vec![]);
 
     Effect::new(move |_| {
-        // Track only — re-fetch instances whenever `refresh` bumps without
-        // depending on its actual value.
-        refresh.track();
+        // Re-fetch instances whenever `refresh` bumps.
+        let load = refresh.get();
         leptos::task::spawn_local(async move {
-            match ipc::call_noargs::<InstanceList>("get_instances").await {
+            let result = ipc::call_noargs::<InstanceList>("get_instances").await;
+            // A later load has begun, and only its answer counts.
+            if refresh.get_untracked() != load { return; }
+            match result {
                 Ok(list) => {
                     let now_skipped = list.skipped.iter().map(|s| s.path.clone()).collect();
                     let mut skipped = list.skipped;
@@ -86,9 +88,8 @@ pub fn App() -> impl IntoView {
                     library_error.set(None);
                 }
                 Err(e) => {
-                    // Those of an earlier Instance Root can no longer be used.
-                    instances.set(vec![]);
-                    skipped_reported.set_value(vec![]);
+                    // The known instances stay, as an open page of one, which may
+                    // be running, needs its entry.
                     library_error.set(Some(e.clone()));
                     toasts.push(WARNING, "The library could not be loaded".to_string(), vec![e]);
                 }
@@ -322,10 +323,12 @@ pub fn InstantPlayButton(
     // Inert when there's nothing to launch, or the target is already running —
     // we never start a second copy of the same instance.
     let disabled = Signal::derive(move || target.get().is_none() || is_running.get());
+    let library_error = use_context::<LibraryError>().expect("library error context").0;
     let title = move || {
         match target.get() {
             Some(i) if is_running.get() => format!("{} is already running", i.name),
             Some(i) => format!("Instant Play — {}", i.name),
+            None if library_error.with(Option::is_some) => "The library could not be loaded".to_string(),
             None => "No recently played instance".to_string(),
         }
     };
