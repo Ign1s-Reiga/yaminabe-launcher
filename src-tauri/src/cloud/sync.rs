@@ -165,6 +165,9 @@ async fn sync_instance(
 
     let mut paths = synced_paths(&state.folders);
     for manifest in &newest {
+        if manifest.instance.id != meta.id {
+            return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", manifest.instance.name)));
+        }
         check_folders(&manifest.instance.folders)?;
         paths.extend(manifest.instance.folders.iter().cloned());
     }
@@ -246,6 +249,15 @@ fn check_folders(folders: &[String]) -> Result<(), Error> {
     match folders.iter().find(|f| !is_plain_name(f) || is_launcher_dir(f) || !seen.insert(f.to_lowercase())) {
         Some(folder) => Err(Error::Invalid(format!("the cloud's list of folders holds '{folder}'"))),
         None => Ok(()),
+    }
+}
+
+/// Whether a swap may touch `path`: a file or folder of the instance, or one of
+/// the launcher's records.
+fn is_swap_path(path: &str) -> bool {
+    match path.split_once('/') {
+        Some((dir, record)) => dir == LAUNCHER_DIR && is_plain_name(record) && is_instance_record(record),
+        None => is_plain_name(path) && !is_launcher_dir(path),
     }
 }
 
@@ -445,6 +457,10 @@ pub fn finish_swap(dir: &Path) -> Result<(), Error> {
         return Ok(());
     }
     let swap: Swap = read_json(ready.join(SWAP_FILE))?;
+    // The instance's folder can be shared or copied, so its files are not trusted.
+    if let Some(path) = swap.replaced.iter().chain(&swap.removed).find(|path| !is_swap_path(path)) {
+        return Err(Error::Invalid(format!("an unfinished sync holds the path '{path}'")));
+    }
     let (new, old) = (ready.join("new"), ready.join("old"));
     // Made only once needed, as its absence says that it is the backup already.
     let set_aside = |path: &str| {
@@ -862,6 +878,30 @@ mod tests {
                 assert!(!computer.0.join(&ready).exists(), "{done}");
             }
         }
+    }
+
+    #[test]
+    fn a_swap_out_of_the_instance_is_refused() {
+        for bad in ["../evil", "C:/evil", "/evil", "", ".launcher", ".launcher/sync.json", ".launcher/icon.a/../../evil", "saves/x"] {
+            let computer = Computer::new("bad-swap", "desktop");
+            computer.write("saves/level.dat", "old");
+            let ready = format!("{LAUNCHER_DIR}/{READY_DIR}");
+            let swap = Swap { replaced: vec![], removed: vec!["saves".into(), bad.into()], state: SyncState::default() };
+            write_json(computer.0.join(&ready).join(SWAP_FILE), &swap).unwrap();
+            assert!(matches!(finish_swap(&computer.0), Err(Error::Invalid(_))), "{bad}");
+            assert_eq!(computer.read("saves/level.dat").unwrap(), "old", "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_another_instance_is_refused() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("other-id", &fake).await;
+        let mut manifest = load_state(&desktop.0).unwrap().synced.unwrap().manifest;
+        (manifest.instance.id, manifest.instance.revision) = ("2".into(), 2);
+        let folder = CloudFolder::open(&fake.drive).await.unwrap().instance_folder("1").await.unwrap();
+        fake.add(&folder, "manifest-2.json", &serde_json::to_vec(&manifest).unwrap());
+        assert!(matches!(laptop.try_sync(&fake, None).await, Err(Error::Invalid(_))));
     }
 
     #[test]
