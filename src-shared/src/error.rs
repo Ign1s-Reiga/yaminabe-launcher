@@ -10,6 +10,9 @@ pub enum Error {
     /// Directory or file is not exists.
     #[error("{0} is not exists.")]
     NotExists(String),
+    /// No instance has the id, but `folder` could not be read and may be it.
+    #[error("Instance '{id}' was not found, but the folder '{folder}' could not be read. {reason}")]
+    InstanceUnreadable { id: String, folder: String, reason: String },
     /// Error occurred while I/O operation.
     #[error("{}", io_message(.0))]
     IO(#[from] io::Error),

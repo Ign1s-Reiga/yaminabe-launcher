@@ -266,12 +266,17 @@ pub fn find_instance_dir(install_dir: &Path, id: &str) -> Result<PathBuf, Error>
         migrate_legacy_meta(&path);
         match read_json::<InstanceMeta>(instance_meta_file(&path)) {
             Ok(meta) if meta.id == id => return Ok(path),
-            Err(Error::IO(e)) if e.kind() != std::io::ErrorKind::NotFound => unreadable = Some(e),
+            Err(Error::IO(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                unreadable = Some(Error::InstanceUnreadable {
+                    id: id.to_string(),
+                    folder: entry.file_name().to_string_lossy().into_owned(),
+                    reason: Error::IO(e).to_string(),
+                });
+            }
             _ => {}
         }
     }
-    // One that could not be read is likely the instance asked for.
-    Err(unreadable.map_or_else(|| Error::NotExists(format!("Instance '{id}'")), Error::IO))
+    Err(unreadable.unwrap_or_else(|| Error::NotExists(format!("Instance '{id}'"))))
 }
 
 #[tauri::command]
@@ -790,7 +795,8 @@ mod scan_tests {
 
         let reason = scan_instances(&root).expect("scan").skipped.remove(0).reason;
         assert!(reason.contains("Another program"), "{reason}");
-        assert!(matches!(find_instance_dir(&root, &meta.id), Err(yaminabe_launcher_shared::error::Error::IO(_))));
+        let error = find_instance_dir(&root, &meta.id).expect_err("held").to_string();
+        assert!(error.contains("'held' could not be read. Another program"), "{error}");
 
         drop(held);
         assert_eq!(find_instance_dir(&root, &meta.id).expect("found"), root.join("held"));
