@@ -8,6 +8,7 @@ use bamboo_css_macro::css;
 use leptos::control_flow::Show;
 use leptos::prelude::*;
 use leptos::{IntoView, component, view, web_sys};
+use phosphor_leptos::WARNING;
 use std::collections::HashSet;
 use wasm_bindgen::JsCast;
 use yaminabe_launcher_shared::datamodels::{
@@ -30,11 +31,12 @@ pub fn ModManager(
     let mod_loader = StoredValue::new(mod_loader);
     let refresh: RwSignal<u32> = RwSignal::new(0);
     let show_add: RwSignal<bool> = RwSignal::new(false);
+    let toasts = use_context::<Toasts>().expect("toasts");
 
     let mods = LocalResource::new(move || {
         refresh.track();
         let id = instance_id.get_value();
-        async move { call_list_mods(id).await.unwrap_or_default() }
+        async move { call_list_mods(id).await }
     });
 
     // Mods whose automatic download failed — surfaced by the link card so the
@@ -42,6 +44,7 @@ pub fn ModManager(
     // instances can still have failures to repair.
     let failed_mods: Signal<Vec<ModListEntry>> = Signal::derive(move || {
         mods.get()
+            .and_then(Result::ok)
             .map(|list| {
                 list.into_iter()
                     .filter(|m| m.state == ModState::DownloadFailed)
@@ -123,7 +126,7 @@ pub fn ModManager(
         leptos::task::spawn_local(async move {
             match call_toggle_mod_state(id, file_name).await {
                 Ok(()) => refresh.update(|n| *n += 1),
-                Err(e) => log::error!("toggle_state_instance_mod failed: {e}"),
+                Err(e) => toasts.push(WARNING, "The mod could not be changed".to_string(), vec![e]),
             }
         });
     };
@@ -153,8 +156,9 @@ pub fn ModManager(
         <div class=if read_only { list_read_only } else { list }>
             {move || match mods.get() {
                 None => view! { <p class=empty>"Loading…"</p> }.into_any(),
-                Some(list) if list.is_empty() => view! { <p class=empty>"No mods installed."</p> }.into_any(),
-                Some(list) => list.into_iter().map(|m| {
+                Some(Err(e)) => view! { <p class=empty>{format!("The mods could not be loaded. {e}")}</p> }.into_any(),
+                Some(Ok(list)) if list.is_empty() => view! { <p class=empty>"No mods installed."</p> }.into_any(),
+                Some(Ok(list)) => list.into_iter().map(|m| {
                     let name = m.display_name().to_string();
                     let switch_label = name.clone();
                     let icon = m.icon_url.clone();

@@ -259,17 +259,19 @@ pub fn create_instance_dir(install_dir: &str, instance_name: &str) -> Result<New
 }
 
 pub fn find_instance_dir(install_dir: &Path, id: &str) -> Result<PathBuf, Error> {
-    install_dir.read_dir()?
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .find_map(|e| {
-            let path = e.path();
-            migrate_legacy_meta(&path);
-            let meta: InstanceMeta = read_json(instance_meta_file(&path)).ok()?;
-
-            if meta.id == id { Some(path) } else { None }
-        })
-        .ok_or_else(|| Error::NotExists(format!("Instance '{id}'")))
+    let mut unreadable = None;
+    for entry in install_dir.read_dir()?.flatten() {
+        let path = entry.path();
+        if !path.is_dir() { continue; }
+        migrate_legacy_meta(&path);
+        match read_json::<InstanceMeta>(instance_meta_file(&path)) {
+            Ok(meta) if meta.id == id => return Ok(path),
+            Err(Error::IO(e)) if e.kind() != std::io::ErrorKind::NotFound => unreadable = Some(e),
+            _ => {}
+        }
+    }
+    // One that could not be read is likely the instance asked for.
+    Err(unreadable.map_or_else(|| Error::NotExists(format!("Instance '{id}'")), Error::IO))
 }
 
 #[tauri::command]
@@ -502,7 +504,7 @@ fn skip_reason(error: &Error) -> String {
         Error::IO(e) if e.kind() == std::io::ErrorKind::NotFound => {
             "instance.json is missing".to_string()
         }
-        Error::IO(e) => format!("instance.json could not be read: {e}"),
+        Error::IO(_) => format!("instance.json could not be read. {error}"),
         Error::ParseJson(e) => format!("instance.json is malformed: {e}"),
         other => other.to_string(),
     }
@@ -604,8 +606,11 @@ pub fn list_instance_mods(
 ) -> Result<Vec<ModListEntry>, Error> {
     let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
     let instance_dir = find_instance_dir(Path::new(&install_dir), &instance_id)?;
-    let mut modlist: Vec<ModListEntry> = read_json(modlist_file(&instance_dir))
-        .unwrap_or_default();
+    let mut modlist: Vec<ModListEntry> = match read_json_or_default(modlist_file(&instance_dir)) {
+        // Damaged, so the jars themselves are all there is to list.
+        Err(Error::ParseJson(_)) => Vec::new(),
+        modlist => modlist?,
+    };
     let untracked = untracked_mods(&instance_dir, &modlist);
     modlist.extend(untracked);
     sort_modlist(&mut modlist);
@@ -714,8 +719,8 @@ pub fn toggle_state_instance_mod(
 #[cfg(test)]
 mod scan_tests {
     use super::{
-        create_instance_dir, installing_computer, installing_marker, instance_meta_file, modlist_file, scan_instances,
-        staged_marker, LAUNCHER_DIR,
+        create_instance_dir, find_instance_dir, installing_computer, installing_marker, instance_meta_file,
+        modlist_file, scan_instances, staged_marker, LAUNCHER_DIR,
     };
     use std::path::{Path, PathBuf};
     use yaminabe_launcher_shared::datamodels::{InstanceMeta, ProjectFileTarget};
@@ -769,6 +774,26 @@ mod scan_tests {
         assert_eq!(list.skipped[0].reason, "instance.json is missing");
         assert!(list.skipped[1].reason.starts_with("instance.json is malformed"), "{}", list.skipped[1].reason);
         assert_eq!(list.skipped[2].reason, "instance.json is missing");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An `instance.json` that a sync app holds is explained, both in the library
+    /// and to a command that looks for the instance, instead of being "missing".
+    #[cfg(windows)]
+    #[test]
+    fn an_instance_another_program_holds_is_explained() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp_root("held");
+        let meta = named("Held");
+        crate::json::write_json(instance_meta_file(&root.join("held")), &meta).expect("write");
+        let held = std::fs::File::options().read(true).share_mode(0).open(instance_meta_file(&root.join("held"))).expect("open");
+
+        let reason = scan_instances(&root).expect("scan").skipped.remove(0).reason;
+        assert!(reason.contains("Another program"), "{reason}");
+        assert!(matches!(find_instance_dir(&root, &meta.id), Err(yaminabe_launcher_shared::error::Error::IO(_))));
+
+        drop(held);
+        assert_eq!(find_instance_dir(&root, &meta.id).expect("found"), root.join("held"));
         std::fs::remove_dir_all(&root).ok();
     }
 

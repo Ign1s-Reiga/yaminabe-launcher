@@ -11,7 +11,7 @@ pub enum Error {
     #[error("{0} is not exists.")]
     NotExists(String),
     /// Error occurred while I/O operation.
-    #[error("I/O error: {0}")]
+    #[error("{}", io_message(.0))]
     IO(#[from] io::Error),
     #[error("Unexpected or malformed data: {0}")]
     Invalid(String),
@@ -62,6 +62,29 @@ pub enum Error {
     Update(String),
 }
 
+/// What went wrong with a file, saying what to do when Windows reports that a
+/// sync app has not downloaded it or that another program holds it.
+fn io_message(e: &io::Error) -> String {
+    match e.raw_os_error().filter(|_| cfg!(windows)) {
+        // The ERROR_CLOUD_FILE_* codes for a sync app that is closed, signed
+        // out or offline, or gave up on the download.
+        Some(code @ (362 | 386 | 388 | 389 | 393 | 395 | 398 | 404 | 426)) => format!(
+            "The file is not downloaded to this computer, and the sync app could not get it. \
+             Check that OneDrive, Dropbox or Google Drive is running and online, then try again (os error {code})"
+        ),
+        // Sharing and lock violation, a cloud file in use, and a file mapped to memory.
+        Some(code @ (32 | 33 | 391 | 1224)) => format!(
+            "Another program has the file open, such as a sync app, an antivirus or the game. \
+             Wait a moment or close it, then try again (os error {code})"
+        ),
+        Some(code @ 5) => format!(
+            "Windows refused access to the file. Another program, such as a sync app, may have it open, \
+             or you may not have permission to change it (os error {code})"
+        ),
+        _ => format!("I/O error: {e}"),
+    }
+}
+
 impl Error {
     /// Whether the error leaves open what the server makes of the request: it
     /// could not be reached, could not answer, or answered with something other
@@ -101,6 +124,16 @@ impl From<PathBuf> for InitializationError {
 #[cfg(test)]
 mod tests {
     use super::Error;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_a_sync_app_holds_is_explained() {
+        let message = |code| Error::IO(std::io::Error::from_raw_os_error(code)).to_string();
+        assert!(message(362).contains("not downloaded"), "{}", message(362));
+        assert!(message(32).contains("Another program has the file open"), "{}", message(32));
+        assert!(message(5).contains("refused access"), "{}", message(5));
+        assert!(message(2).starts_with("I/O error"), "{}", message(2));
+    }
 
     #[test]
     fn a_refusal_is_conclusive() {
