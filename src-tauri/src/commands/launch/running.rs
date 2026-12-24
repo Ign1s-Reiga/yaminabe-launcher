@@ -66,8 +66,14 @@ impl RunningHere {
     }
 
     /// Note the game's process, by which a restarted launcher can tell whether
-    /// the game still runs. In the background, as asking for its name takes a moment.
+    /// the game still runs. Its program's name follows in the background, as
+    /// asking for that takes a moment in which the launcher could crash.
     pub fn game_started(&self, pid: u32) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.pid = Some(pid);
+            write_marker(&self.marker, &state);
+        }
         let (marker, state) = (self.marker.clone(), self.state.clone());
         tokio::task::spawn_blocking(move || {
             let program = program_of(pid).unwrap_or_else(|e| {
@@ -76,7 +82,6 @@ impl RunningHere {
             });
             let mut state = state.lock().unwrap();
             if state.over { return; }
-            state.pid = Some(pid);
             state.program = program;
             write_marker(&marker, &state);
         });
@@ -229,7 +234,9 @@ mod tests {
         };
         assert!(written(|_| true).await);
         running.game_started(std::process::id());
-        assert!(written(|m| m.pid.is_some() && m.program.is_some()).await);
+        let at_once: RunningMarker = crate::json::read_json(&own).expect("read");
+        assert_eq!(at_once.pid, Some(std::process::id()), "saved before its name is known");
+        assert!(written(|m| m.program.is_some()).await);
         running.end().await;
 
         assert!(!own.exists());
