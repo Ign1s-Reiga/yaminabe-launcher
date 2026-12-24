@@ -60,6 +60,7 @@ pub fn emit_progress(
             step: step.to_string(),
             done,
             error,
+            for_launch: false,
         },
     ) {
         warn!("failed to emit {EVT_INSTALL_PROGRESS} for {id}: {e}");

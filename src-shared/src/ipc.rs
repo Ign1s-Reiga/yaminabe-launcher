@@ -84,6 +84,9 @@ pub struct InstallProgress {
     pub step: String,
     pub done: bool,
     pub error: Option<String>,
+    /// Whether the finished job was a launch installing its game, which leaves
+    /// the instance as it was. Set only when `done`.
+    pub for_launch: bool,
 }
 
 /// Microsoft device-code grant prompt, emitted once the backend has registered
