@@ -33,7 +33,7 @@ use crate::commands::settings::{
 use crate::commands::update::{
     PendingUpdate, check_for_update, checks_updates_on_launch, install_update,
 };
-use crate::commands::window::{close_splashscreen, on_window_event};
+use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
 use log::warn;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -276,6 +276,8 @@ fn init_dirs(app: &tauri::App) -> Result<(), InitializationError> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First, so that a second launcher quits before it touches any file.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_running_launcher(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

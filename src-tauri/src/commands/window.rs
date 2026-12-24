@@ -28,6 +28,16 @@ pub fn close_splashscreen(app: AppHandle) {
     }
 }
 
+/// Bring the main window forward when the launcher is started a second time.
+/// Behind the splash screen it is still hidden, and shows itself soon.
+pub fn show_running_launcher(app: &AppHandle) {
+    let Some(main) = app.get_webview_window("main") else { return };
+    if !main.is_visible().unwrap_or(true) { return; }
+    if let Err(e) = main.unminimize().and_then(|()| main.set_focus()) {
+        warn!("cannot bring the main window forward: {e}");
+    }
+}
+
 /// Quit when the splash screen is closed by hand, as from the taskbar: the main
 /// window is still hidden, and would keep the launcher running unseen.
 ///
