@@ -60,6 +60,9 @@ pub enum Error {
     /// mislabelled as an authentication error.
     #[error("Credential storage failed: {0}")]
     Keyring(String),
+    /// Google Drive refused a request or gave an unusable answer.
+    #[error("Google Drive: {0}")]
+    Cloud(String),
     /// Checking for, downloading or installing a launcher update.
     #[error("Update failed: {0}")]
     Update(String),
