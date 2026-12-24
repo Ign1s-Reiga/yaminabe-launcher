@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.5.2 — 2026-12-24
+
+- Keep warning other computers about a game that still runs after the launcher
+  crashed, also with a custom Java or while a sync app uses the launcher's file.
+- Bring the open launcher to the front when you start it a second time, instead
+  of opening another one.
+- Always show the new version after a modpack upgrade, also when you launch the
+  instance just as the upgrade finishes.
+
 ## 1.5.1 — 2026-12-24
 
 - Stop warning that an instance runs on another computer after its game ended,
