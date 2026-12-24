@@ -17,7 +17,7 @@ use crate::commands::instance::{
     save_instance_settings, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
-use crate::commands::launch::{clear_own_markers, instance_running_elsewhere, kill_instance, launch_instance};
+use crate::commands::launch::{instance_running_elsewhere, kill_instance, launch_instance};
 use crate::commands::minecraft::{
     VersionManifest, get_minecraft_versions, get_modloader_versions, minecraft_versions,
 };
@@ -36,7 +36,7 @@ use crate::commands::update::{
 use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
 use log::warn;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::{Emitter, Manager};
@@ -331,7 +331,6 @@ pub fn run() {
                     .to_string_lossy()
                     .into_owned();
             }
-            clear_own_markers(Path::new(&settings.instance_install_dir));
 
             let java_installs = detect_java_installs();
 

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::Duration;
 use base64::Engine;
 use log::{info, warn};
@@ -13,6 +14,7 @@ use yaminabe_launcher_shared::error::Error;
 use crate::{emit_progress, libraries_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
 use crate::http_utils::download_resource;
 use crate::json::{read_json, read_json_or_default, write_json};
+use crate::commands::launch::clear_own_markers;
 use crate::install_task::ensure_game_and_loader;
 
 /// The launcher's own directory inside an instance. Its contents are the
@@ -351,6 +353,10 @@ pub async fn get_instances(state: State<'_, AppState>) -> Result<InstanceList, E
         return Ok(InstanceList::default());
     }
     let list = scan_instances(Path::new(&location))?;
+    // Not at the start, as a synced drive may only appear later. Nothing can be
+    // launched before the library has loaded once.
+    static MARKERS_CLEARED: Once = Once::new();
+    MARKERS_CLEARED.call_once(|| clear_own_markers(Path::new(&location)));
     for skipped in &list.skipped {
         warn!("skipped instance folder '{}': {}", skipped.folder, skipped.reason);
     }
