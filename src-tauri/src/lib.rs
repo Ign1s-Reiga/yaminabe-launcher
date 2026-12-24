@@ -331,7 +331,6 @@ pub fn run() {
                     .to_string_lossy()
                     .into_owned();
             }
-            std::fs::create_dir_all(Path::new(&settings.instance_install_dir))?;
             clear_own_markers(Path::new(&settings.instance_install_dir));
 
             let java_installs = detect_java_installs();
