@@ -65,8 +65,8 @@ impl Default for InstanceMeta {
 
 /// Which computer runs an instance, kept in its folder from launch to exit so
 /// that others sharing it through a synced folder can tell. `seen` is when that
-/// computer last said so, in milliseconds since the Unix epoch, and `pid` the
-/// game's process there once it has started.
+/// computer last said so, in milliseconds since the Unix epoch, and `pid` and
+/// `program` the game's process there and its name, once it has started.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningMarker {
@@ -74,6 +74,8 @@ pub struct RunningMarker {
     pub seen: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 /// The instances found in the install directory, and the ones that could not

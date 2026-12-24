@@ -31,12 +31,15 @@ pub struct RunningHere {
 struct State {
     /// Set once the marker is to stay away.
     over: bool,
-    /// The game's process, once started.
+    /// The game's process and its program's name, once started.
     pid: Option<u32>,
+    program: Option<String>,
 }
 
-fn write_marker(marker: &Path, pid: Option<u32>) {
-    let here = RunningMarker { computer: crate::computer_name(), seen: now_ms(), pid };
+fn write_marker(marker: &Path, state: &State) {
+    let here = RunningMarker {
+        computer: crate::computer_name(), seen: now_ms(), pid: state.pid, program: state.program.clone(),
+    };
     if let Err(e) = crate::json::write_json(marker, &here) {
         warn!("cannot write {}: {e}", marker.display());
     }
@@ -55,7 +58,7 @@ impl RunningHere {
                     tick.tick().await;
                     let state = state.lock().unwrap();
                     if state.over { return; }
-                    write_marker(&marker, state.pid);
+                    write_marker(&marker, &state);
                 }
             }
         });
@@ -63,11 +66,20 @@ impl RunningHere {
     }
 
     /// Note the game's process, by which a restarted launcher can tell whether
-    /// the game still runs.
+    /// the game still runs. In the background, as asking for its name takes a moment.
     pub fn game_started(&self, pid: u32) {
-        let mut state = self.state.lock().unwrap();
-        state.pid = Some(pid);
-        write_marker(&self.marker, state.pid);
+        let (marker, state) = (self.marker.clone(), self.state.clone());
+        tokio::task::spawn_blocking(move || {
+            let program = program_of(pid).unwrap_or_else(|e| {
+                warn!("cannot tell the program of the game's process {pid}: {e}");
+                None
+            });
+            let mut state = state.lock().unwrap();
+            if state.over { return; }
+            state.pid = Some(pid);
+            state.program = program;
+            write_marker(&marker, &state);
+        });
     }
 
     /// Remove the marker. Waits here, not in a drop, as a sync app that has it
@@ -95,41 +107,61 @@ fn remove_marker(marker: &Path) {
 /// instances under `root`, for the launcher's start. One whose game still runs
 /// stays: the game outlives a launcher that crashed.
 pub fn clear_own_markers(root: &Path) {
-    clear_markers_of_ended_games(root, is_java_running);
-}
-
-fn clear_markers_of_ended_games(root: &Path, runs: impl Fn(u32) -> bool) {
     let here = crate::computer_name();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let marker = marker_file(&entry.path(), &here);
-        let pid = crate::json::read_json::<RunningMarker>(&marker).ok().and_then(|m| m.pid);
-        if !pid.is_some_and(&runs) {
+        if marker.exists() && !may_still_run(&marker) {
             remove_marker(&marker);
         }
     }
 }
 
-/// Whether process `pid` is a Java one, as another program can have been given
-/// the number since the game ended.
-fn is_java_running(pid: u32) -> bool {
+/// Whether the game that `marker` names may still run. So it is taken when that
+/// cannot be told, as a needless warning is better than none.
+fn may_still_run(marker: &Path) -> bool {
+    let RunningMarker { pid, program, .. } = match crate::json::read_json(marker) {
+        Ok(marker) => marker,
+        Err(e) => {
+            warn!("keeping {}, which cannot be read: {e}", marker.display());
+            return true;
+        }
+    };
+    let Some(pid) = pid else { return false };
+    match program_of(pid) {
+        // Another program can have been given the number since the game ended.
+        Ok(Some(now)) => program.is_none_or(|program| program == now),
+        Ok(None) => false,
+        Err(e) => {
+            warn!("keeping {}, as process {pid} cannot be checked: {e}", marker.display());
+            true
+        }
+    }
+}
+
+/// The name of the program that process `pid` runs, or `None` without such a process.
+fn program_of(pid: u32) -> std::io::Result<Option<String>> {
     #[cfg(windows)]
     let output = {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .creation_flags(0x08000000)
-            .output()
+            .output()?
     };
     #[cfg(not(windows))]
-    let output = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output();
-    match output {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).to_lowercase().contains("java"),
-        Err(e) => {
-            // Taken for running, as a needless warning is better than none.
-            warn!("cannot tell whether process {pid} still runs: {e}");
-            true
-        }
+    let output = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output()?;
+    // `ps` fails for a missing process too, but only an error has a message.
+    if !output.status.success() && (cfg!(windows) || !output.stderr.is_empty()) {
+        return Err(std::io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_string()));
     }
+    let output = String::from_utf8_lossy(&output.stdout);
+    // `tasklist` quotes the name, and says so in plain words if there is no process.
+    let name = if cfg!(windows) {
+        output.trim().strip_prefix('"').and_then(|row| row.split('"').next())
+    } else {
+        Some(output.trim())
+    };
+    Ok(name.filter(|name| !name.is_empty()).map(str::to_string))
 }
 
 /// Another computer that is running the instance in `instance_dir`, the one
@@ -161,7 +193,7 @@ mod tests {
     use super::*;
 
     fn marker(computer: &str, seen: i64) -> RunningMarker {
-        RunningMarker { computer: computer.to_string(), seen, pid: None }
+        RunningMarker { computer: computer.to_string(), seen, pid: None, program: None }
     }
 
     /// Only a recent marker from another computer warns, also when it sleeps or
@@ -188,13 +220,16 @@ mod tests {
         let own = marker_file(&dir, &crate::computer_name());
 
         let running = RunningHere::mark(&dir);
-        for _ in 0..200 {
-            if own.exists() { break; }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(own.exists());
-        running.game_started(42);
-        assert_eq!(crate::json::read_json::<RunningMarker>(&own).expect("read").pid, Some(42));
+        let written = async |done: fn(&RunningMarker) -> bool| {
+            for _ in 0..1000 {
+                if crate::json::read_json(&own).is_ok_and(|m| done(&m)) { return true; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        };
+        assert!(written(|_| true).await);
+        running.game_started(std::process::id());
+        assert!(written(|m| m.pid.is_some() && m.program.is_some()).await);
         running.end().await;
 
         assert!(!own.exists());
@@ -203,30 +238,36 @@ mod tests {
     }
 
     /// The launcher's start clears what a crash left of this computer's, not
-    /// the marker of another one, nor one whose game still runs.
+    /// the marker of another one, nor one whose game runs or cannot be checked.
     #[test]
-    fn a_start_clears_only_this_computers_markers() {
+    fn a_start_clears_only_the_markers_of_ended_games() {
         let root = std::env::temp_dir().join(format!("yaminabe-own-markers-{}", std::process::id()));
-        let dir = root.join("pack");
         let here = crate::computer_name();
         let there = marker(&format!("not-{here}"), now_ms());
-        for m in [&marker(&here, now_ms()), &there] {
-            crate::json::write_json(marker_file(&dir, &m.computer), m).expect("write");
-        }
+        crate::json::write_json(marker_file(&root.join("preparing"), &there.computer), &there).expect("write");
 
-        let playing = marker_file(&root.join("playing"), &here);
-        let ended = marker_file(&root.join("ended"), &here);
-        for (path, pid) in [(&playing, 1), (&ended, 2)] {
-            write_marker(path, Some(pid));
-        }
+        // The test itself stands in for a game whose program is not named java.
+        let pid = std::process::id();
+        let program = program_of(pid).expect("ask").expect("runs");
+        let left = |name: &str, pid: Option<u32>, program: Option<&str>| {
+            let path = marker_file(&root.join(name), &here);
+            write_marker(&path, &State { over: false, pid, program: program.map(str::to_string) });
+            path
+        };
+        let preparing = left("preparing", None, None);
+        let playing = left("playing", Some(pid), Some(&program));
+        let nameless = left("nameless", Some(pid), None);
+        let reused = left("reused", Some(pid), Some("java.exe"));
+        // Not a process number on either system: no multiple of 4, and too big.
+        let ended = left("ended", Some(999_999_999), Some("java.exe"));
+        let unreadable = left("unreadable", None, None);
+        std::fs::write(&unreadable, "{").expect("write");
 
-        clear_markers_of_ended_games(&root, |pid| pid == 1);
+        clear_own_markers(&root);
 
-        assert!(!marker_file(&dir, &here).exists());
-        assert!(playing.exists());
-        assert!(!ended.exists());
-        assert!(!is_java_running(std::process::id()), "this test is not a game");
-        assert_eq!(running_elsewhere(&dir), Some(there));
+        let kept = [&preparing, &playing, &nameless, &reused, &ended, &unreadable].map(|path| path.exists());
+        assert_eq!(kept, [false, true, true, false, false, true]);
+        assert_eq!(running_elsewhere(&root.join("preparing")), Some(there));
         std::fs::remove_dir_all(&root).ok();
     }
 }
