@@ -3,6 +3,11 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.6.2 — 2026-12-24
+
+- Security: stop modpacks from changing the launcher's own files of an instance,
+  such as its Java path, through the folder's short name on Windows.
+
 ## 1.6.1 — 2026-12-24
 
 - Keep the reason on the Library page when the Instance Root cannot be opened,
