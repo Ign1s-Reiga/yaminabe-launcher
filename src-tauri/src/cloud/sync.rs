@@ -231,9 +231,11 @@ fn state_file(dir: &Path) -> std::path::PathBuf {
 }
 
 fn load_state(dir: &Path) -> Result<SyncState, Error> {
-    match read_json_or_default(state_file(dir)) {
+    let state = read_json_or_default(state_file(dir))
+        .and_then(|state: SyncState| check_folders(&state.folders).map(|()| state));
+    match state {
         // As if never synced, which asks before it replaces anything.
-        Err(Error::ParseJson(e)) => {
+        Err(e @ (Error::ParseJson(_) | Error::Invalid(_))) => {
             warn!("the sync state of {} is damaged: {e}", dir.display());
             Ok(SyncState::default())
         }
@@ -308,12 +310,12 @@ fn synced_paths(folders: &[String]) -> BTreeSet<String> {
     folders.iter().cloned().chain([LAUNCHER_DIR.to_string()]).collect()
 }
 
-/// Refuse folders from the cloud that would lead out of the instance, into the
+/// Refuse folders that would lead out of the instance, into the
 /// launcher's own folder, or to the same place twice.
 fn check_folders(folders: &[String]) -> Result<(), Error> {
     let mut seen = HashSet::new();
     match folders.iter().find(|f| !is_plain_name(f) || is_launcher_dir(f) || !seen.insert(f.to_lowercase())) {
-        Some(folder) => Err(Error::Invalid(format!("the cloud's list of folders holds '{folder}'"))),
+        Some(folder) => Err(Error::Invalid(format!("the list of folders to sync holds '{folder}'"))),
         None => Ok(()),
     }
 }
@@ -1032,11 +1034,14 @@ mod tests {
     }
 
     #[test]
-    fn bad_folders_from_the_cloud_are_refused() {
+    fn bad_folders_are_refused() {
         for bad in [&["../saves"][..], &["C:"], &[".Launcher"], &[""], &["saves", "Saves"], &["a/b"]] {
             let folders: Vec<String> = bad.iter().map(|f| f.to_string()).collect();
             assert!(check_folders(&folders).is_err(), "{bad:?}");
         }
         assert!(check_folders(&SyncState::default().folders).is_ok());
+        let computer = Computer::new("bad-folders", "desktop");
+        save_state(&computer.0, &SyncState { folders: vec!["../..".into()], ..Default::default() }).unwrap();
+        assert_eq!(load_state(&computer.0).unwrap().folders, DEFAULT_FOLDERS);
     }
 }
