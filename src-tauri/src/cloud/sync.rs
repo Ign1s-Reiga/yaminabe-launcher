@@ -166,7 +166,7 @@ pub async fn download_new(
     // Of several after uploads at once, the next sync asks which to keep.
     let manifest = cloud.newest(id).await?.into_iter().max_by_key(|m| m.instance.synced_at);
     let manifest = manifest.ok_or_else(|| Error::Cloud("this instance is not there any more.".into()))?;
-    check_folders(&manifest.instance.folders)?;
+    check_manifest(&manifest, id)?;
     let own = InstanceMeta { id: id.to_string(), ram_mb, ..Default::default() };
     let state = SyncState { enabled: Some(true), ..Default::default() };
     download(cloud, dir, &own, &state, &Fingerprints::new(), &manifest, report).await?;
@@ -200,10 +200,7 @@ async fn sync_instance(
 
     let mut paths = synced_paths(&state.folders);
     for manifest in &newest {
-        if manifest.instance.id != meta.id {
-            return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", manifest.instance.name)));
-        }
-        check_folders(&manifest.instance.folders)?;
+        check_manifest(manifest, &meta.id)?;
         paths.extend(manifest.instance.folders.iter().cloned());
     }
     let current = {
@@ -335,6 +332,14 @@ fn size(path: &Path) -> Result<Option<u64>, Error> {
 /// The folders to sync, and always the launcher's record of the instance.
 fn synced_paths(folders: &[String]) -> BTreeSet<String> {
     folders.iter().cloned().chain([LAUNCHER_DIR.to_string()]).collect()
+}
+
+/// Refuse a manifest that is not about the instance `id`.
+fn check_manifest(manifest: &Manifest, id: &str) -> Result<(), Error> {
+    if manifest.instance.id != id {
+        return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", manifest.instance.name)));
+    }
+    check_folders(&manifest.instance.folders)
 }
 
 /// Refuse folders that would lead out of the instance, into the
@@ -495,7 +500,7 @@ async fn download(
             continue;
         }
         // The folder itself stays, as it also holds what is this computer's own.
-        keep_own_settings(own, &staging.join("new"), &manifest.instance.id)?;
+        keep_own_settings(own, &staging.join("new"))?;
         fingerprints.extend(self::fingerprint(&staging.join("new"), LAUNCHER_DIR)?.map(|f| (path, f)));
         let arrived = records(&staging.join("new"))?;
         let outdated = records(dir)?.into_iter().filter(|name| !arrived.contains(name));
@@ -533,9 +538,9 @@ fn records(dir: &Path) -> Result<BTreeSet<String>, Error> {
 }
 
 /// Another computer's Java path and memory may not fit this one.
-fn keep_own_settings(own: &InstanceMeta, new: &Path, id: &str) -> Result<(), Error> {
+fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
     let mut meta: InstanceMeta = read_json(instance_meta_file(new))?;
-    if meta.id != id {
+    if meta.id != own.id {
         return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", meta.name)));
     }
     meta.jre_path = own.jre_path.clone();
@@ -1058,9 +1063,16 @@ mod tests {
         let (desktop, laptop) = in_step("other-id", &fake).await;
         let mut manifest = load_state(&desktop.0).unwrap().synced.unwrap().manifest;
         (manifest.instance.id, manifest.instance.revision) = ("2".into(), 2);
-        let folder = CloudFolder::open(&fake.drive).await.unwrap().instance_folder("1").await.unwrap();
-        fake.add(&folder, "manifest-2.json", &serde_json::to_vec(&manifest).unwrap());
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        fake.add(&cloud.instance_folder("1").await.unwrap(), "manifest-2.json", &manifest);
         assert!(matches!(laptop.try_sync(&fake, None).await, Err(Error::Invalid(_))));
+
+        let tablet = Computer::new("other-id", "tablet");
+        assert!(matches!(download_new(&cloud, "1", &tablet.0, 2048, &|_| {}).await, Err(Error::Invalid(_))));
+        // The manifest is right here, but the settings in its archive are of "1".
+        fake.add(&cloud.instance_folder("2").await.unwrap(), "manifest-2.json", &manifest);
+        assert!(matches!(download_new(&cloud, "2", &tablet.0, 2048, &|_| {}).await, Err(Error::Invalid(_))));
     }
 
     #[test]
