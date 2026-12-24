@@ -1,0 +1,406 @@
+use std::collections::HashSet;
+use std::io::Cursor;
+
+use log::warn;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use yaminabe_launcher_shared::datamodels::CloudInstance;
+use yaminabe_launcher_shared::error::Error;
+use super::drive::{Drive, DriveFile, Target};
+use crate::http_utils::sha1_hex;
+
+const ROOT_FOLDER: &str = "Yaminabe Launcher";
+const INSTANCES_FOLDER: &str = "instances";
+const REGISTRY_FILE: &str = "registry.json";
+
+/// The version of the files' layout. A launcher leaves a newer one alone.
+const FORMAT: u32 = 1;
+
+/// How often an entry is written again after another computer overwrote it.
+const MAX_SAVES: u32 = 4;
+
+/// The list of the instances in the cloud. It is only an index: what counts are
+/// the manifests, from which [`CloudFolder::repair`] can make it again.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Registry {
+    format: u32,
+    pub instances: Vec<CloudInstance>,
+}
+
+/// One revision of an instance. It is uploaded after its archives and never
+/// changed, so a revision with a manifest is complete.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    format: u32,
+    pub instance: CloudInstance,
+    pub archives: Vec<ArchiveRef>,
+}
+
+/// An archive of a revision. The ID names it, as two computers that upload at
+/// once make two files of the same name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveRef {
+    /// The file or folder of the instance it holds.
+    pub path: String,
+    pub file_id: String,
+    pub size: u64,
+    pub sha1: String,
+}
+
+#[derive(Deserialize)]
+struct FormatOnly {
+    format: u32,
+}
+
+impl Registry {
+    fn new(instances: Vec<CloudInstance>) -> Self {
+        Registry { format: FORMAT, instances }
+    }
+}
+
+impl Manifest {
+    pub fn new(instance: CloudInstance, archives: Vec<ArchiveRef>) -> Self {
+        Manifest { format: FORMAT, instance, archives }
+    }
+}
+
+/// The name an archive of `path` gets in the cloud.
+pub fn archive_name(path: &str, revision: u64) -> String {
+    format!("{path}-{revision}.tar.gz")
+}
+
+/// The revision in a name such as `saves-7.tar.gz`.
+fn revision_in(name: &str, extension: &str) -> Option<u64> {
+    name.strip_suffix(extension)?.rsplit_once('-')?.1.parse().ok()
+}
+
+fn manifest_revision(file: &DriveFile) -> Option<u64> {
+    file.name.starts_with("manifest-").then(|| revision_in(&file.name, ".json"))?
+}
+
+fn newest_revision(files: &[DriveFile]) -> Option<u64> {
+    files.iter().filter_map(manifest_revision).max()
+}
+
+/// The launcher's folder in the user's Google Drive.
+pub struct CloudFolder<'a> {
+    drive: &'a Drive,
+    root: String,
+    instances: String,
+}
+
+impl<'a> CloudFolder<'a> {
+    pub async fn open(drive: &'a Drive) -> Result<Self, Error> {
+        let root = drive.ensure_folder("root", ROOT_FOLDER).await?;
+        let instances = drive.ensure_folder(&root, INSTANCES_FOLDER).await?;
+        Ok(CloudFolder { drive, root, instances })
+    }
+
+    /// The ID of the folder that holds an instance's archives and manifests.
+    pub async fn instance_folder(&self, id: &str) -> Result<String, Error> {
+        self.drive.ensure_folder(&self.instances, id).await
+    }
+
+    pub async fn registry(&self) -> Result<Registry, Error> {
+        match self.registry_file().await? {
+            Some(file) => self.read(&file.id).await,
+            None => Ok(Registry::new(Vec::new())),
+        }
+    }
+
+    /// Every launcher uses the oldest, should two have made one at once.
+    async fn registry_file(&self) -> Result<Option<DriveFile>, Error> {
+        Ok(self.drive.list(&self.root).await?.into_iter().find(|f| f.name == REGISTRY_FILE))
+    }
+
+    async fn write_registry(&self, registry: &Registry) -> Result<(), Error> {
+        let existing = self.registry_file().await?;
+        let target = match &existing {
+            Some(file) => Target::Replace(&file.id),
+            None => Target::New { folder: &self.root, name: REGISTRY_FILE },
+        };
+        self.write(target, registry).await
+    }
+
+    /// Bring the registry in line with the manifests and return it. This adds an
+    /// entry that another computer's save dropped, and removes one whose folder
+    /// the user deleted.
+    pub async fn repair(&self) -> Result<Registry, Error> {
+        let old = match self.registry().await {
+            Ok(registry) => registry,
+            Err(Error::ParseJson(e)) => {
+                warn!("the cloud registry is damaged, making it again: {e}");
+                Registry::new(Vec::new())
+            }
+            Err(e) => return Err(e),
+        };
+        let mut instances: Vec<CloudInstance> = Vec::new();
+        for folder in self.drive.list(&self.instances).await? {
+            let files = self.drive.list(&folder.id).await?;
+            // Without a manifest, its first upload is unfinished.
+            let Some(revision) = newest_revision(&files) else { continue };
+            let known = old.instances.iter().find(|i| i.id == folder.name && i.revision == revision);
+            let instance = match known {
+                Some(instance) => instance.clone(),
+                None => match self.manifests(&files, revision).await?.into_iter().next() {
+                    Some(manifest) => manifest.instance,
+                    None => continue,
+                },
+            };
+            match instances.iter_mut().find(|i| i.id == instance.id) {
+                Some(other) if other.revision < instance.revision => *other = instance,
+                Some(_) => {}
+                None => instances.push(instance),
+            }
+        }
+        let new = Registry::new(instances);
+        if new != old {
+            self.write_registry(&new).await?;
+        }
+        Ok(new)
+    }
+
+    /// The manifests of an instance's newest revision. More than one means that
+    /// computers uploaded at once, and the user has to say which to keep.
+    pub async fn newest(&self, id: &str) -> Result<Vec<Manifest>, Error> {
+        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        match newest_revision(&files) {
+            Some(revision) => self.manifests(&files, revision).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    async fn manifests(&self, files: &[DriveFile], revision: u64) -> Result<Vec<Manifest>, Error> {
+        let mut manifests = Vec::new();
+        for file in files.iter().filter(|f| manifest_revision(f) == Some(revision)) {
+            manifests.push(self.read(&file.id).await?);
+        }
+        Ok(manifests)
+    }
+
+    /// Make a revision count, once all its archives are uploaded. `false` means
+    /// that another computer has published this revision or a later one, so the
+    /// user has to say which to keep.
+    pub async fn publish(&self, manifest: &Manifest) -> Result<bool, Error> {
+        let instance = &manifest.instance;
+        let folder = self.instance_folder(&instance.id).await?;
+        if newest_revision(&self.drive.list(&folder).await?).is_some_and(|newest| newest >= instance.revision) {
+            return Ok(false);
+        }
+        let name = format!("manifest-{}.json", instance.revision);
+        self.write(Target::New { folder: &folder, name: &name }, manifest).await?;
+        // Another computer may have done the same since the look above.
+        let published = self.drive.list(&folder).await?.iter().filter_map(manifest_revision).filter(|r| *r >= instance.revision).count();
+        if published > 1 {
+            return Ok(false);
+        }
+        self.save_entry(instance).await?;
+        Ok(true)
+    }
+
+    /// Put an instance into the registry. Google can't refuse a save based on an
+    /// old registry, so this looks again after each one whether the entry stayed.
+    async fn save_entry(&self, instance: &CloudInstance) -> Result<(), Error> {
+        for _ in 0..MAX_SAVES {
+            let mut registry = self.registry().await?;
+            match registry.instances.iter_mut().find(|i| i.id == instance.id) {
+                Some(entry) if entry == instance || entry.revision > instance.revision => return Ok(()),
+                Some(entry) => *entry = instance.clone(),
+                None => registry.instances.push(instance.clone()),
+            }
+            self.write_registry(&registry).await?;
+        }
+        // Not lost: the manifest is there, and the next repair reads it.
+        warn!("other computers keep changing the cloud registry; '{}' is added at the next repair", instance.name);
+        Ok(())
+    }
+
+    /// Delete what neither the newest revision nor the one before it uses. An
+    /// archive as new as the newest revision stays, as an upload may be under way.
+    pub async fn clean(&self, id: &str) -> Result<(), Error> {
+        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        let mut revisions: Vec<u64> = files.iter().filter_map(manifest_revision).collect();
+        revisions.sort_unstable_by(|a, b| b.cmp(a));
+        revisions.dedup();
+        // Without an earlier revision there is nothing old.
+        let [newest, previous, ..] = revisions[..] else { return Ok(()) };
+        let mut used = HashSet::new();
+        for revision in [newest, previous] {
+            for manifest in self.manifests(&files, revision).await? {
+                used.extend(manifest.archives.into_iter().map(|a| a.file_id));
+            }
+        }
+        // Old manifests go first, so that none is left without its archives.
+        for file in files.iter().filter(|f| manifest_revision(f).is_some_and(|r| r < previous)) {
+            self.drive.delete(&file.id).await?;
+        }
+        for file in &files {
+            if revision_in(&file.name, ".tar.gz").is_some_and(|r| r < newest) && !used.contains(&file.id) {
+                self.drive.delete(&file.id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn read<T: DeserializeOwned>(&self, id: &str) -> Result<T, Error> {
+        let bytes = self.drive.read(id).await?;
+        // First, as the rest of a newer format may not be readable.
+        if serde_json::from_slice::<FormatOnly>(&bytes)?.format > FORMAT {
+            return Err(Error::Cloud("a newer version of the launcher made these files. Update this launcher to sync.".into()));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    async fn write<T: Serialize>(&self, target: Target<'_>, value: &T) -> Result<(), Error> {
+        let bytes = serde_json::to_vec_pretty(value)?;
+        let (size, sha1) = (bytes.len() as u64, sha1_hex(&bytes));
+        self.drive.upload(target, &mut Cursor::new(bytes), size, &sha1, |_| {}).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::fake::FakeDrive;
+    use yaminabe_launcher_shared::datamodels::ModLoader;
+
+    fn instance(id: &str, revision: u64) -> CloudInstance {
+        CloudInstance {
+            id: id.into(),
+            name: format!("Pack {id}"),
+            game_version: "1.20.1".into(),
+            mod_loader: ModLoader::Forge,
+            folders: vec!["saves".into()],
+            revision,
+            synced_at: 1,
+            synced_by: "DESKTOP".into(),
+        }
+    }
+
+    /// Upload one archive for `path` and return how a manifest names it.
+    async fn archive(fake: &FakeDrive, cloud: &CloudFolder<'_>, id: &str, path: &str, revision: u64) -> ArchiveRef {
+        let folder = cloud.instance_folder(id).await.unwrap();
+        let file_id = fake.add(&folder, &archive_name(path, revision), b"x");
+        ArchiveRef { path: path.into(), file_id, size: 1, sha1: sha1_hex(b"x") }
+    }
+
+    #[tokio::test]
+    async fn a_published_revision_is_found_again() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        assert!(cloud.registry().await.unwrap().instances.is_empty());
+        assert!(cloud.newest("1").await.unwrap().is_empty());
+
+        let first = Manifest::new(instance("1", 1), vec![archive(&fake, &cloud, "1", "saves", 1).await]);
+        assert!(cloud.publish(&first).await.unwrap());
+        assert!(cloud.publish(&Manifest::new(instance("2", 1), vec![])).await.unwrap());
+        let second = Manifest::new(instance("1", 2), first.archives.clone());
+        assert!(cloud.publish(&second).await.unwrap());
+
+        // Another computer opens the same folder instead of making its own.
+        let other = CloudFolder::open(&fake.drive).await.unwrap();
+        assert_eq!(other.registry().await.unwrap().instances, [instance("1", 2), instance("2", 1)]);
+        assert_eq!(other.newest("1").await.unwrap(), [second]);
+        assert_eq!(fake.names().iter().filter(|n| *n == REGISTRY_FILE).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_revision_that_is_not_the_newest_is_a_conflict() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        for revision in [6, 7] {
+            assert!(cloud.publish(&Manifest::new(instance("1", revision), vec![])).await.unwrap());
+        }
+        for behind in [6, 7] {
+            assert!(!cloud.publish(&Manifest::new(instance("1", behind), vec![])).await.unwrap());
+        }
+        assert_eq!(fake.names().iter().filter(|n| n.starts_with("manifest-")).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn two_uploads_at_once_are_both_kept() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let folder = cloud.instance_folder("1").await.unwrap();
+        // The other computer's manifest arrives between this one's look and upload.
+        let theirs = Manifest::new(CloudInstance { synced_by: "LAPTOP".into(), ..instance("1", 1) }, vec![]);
+        fake.add_before_next_upload(&folder, "manifest-1.json", &serde_json::to_vec(&theirs).unwrap());
+        let ours = Manifest::new(instance("1", 1), vec![]);
+        assert!(!cloud.publish(&ours).await.unwrap());
+        assert_eq!(cloud.newest("1").await.unwrap(), [theirs, ours]);
+    }
+
+    #[tokio::test]
+    async fn an_entry_another_computer_overwrote_is_saved_again() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        cloud.save_entry(&instance("1", 1)).await.unwrap();
+        // Saved over ours right after it, from a registry without it.
+        let theirs = serde_json::to_vec(&Registry::new(vec![instance("1", 1), instance("3", 1)])).unwrap();
+        fake.overwrite_after_next_upload(REGISTRY_FILE, &theirs);
+        cloud.save_entry(&instance("2", 1)).await.unwrap();
+        let ids: Vec<String> = cloud.registry().await.unwrap().instances.into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["1", "3", "2"]);
+    }
+
+    #[tokio::test]
+    async fn a_repair_follows_the_manifests() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        assert!(cloud.publish(&Manifest::new(instance("1", 2), vec![])).await.unwrap());
+        assert!(cloud.publish(&Manifest::new(instance("2", 1), vec![])).await.unwrap());
+        // An upload that has not got to its manifest yet does not count.
+        archive(&fake, &cloud, "3", "saves", 1).await;
+
+        for broken in [&br#"{"format":1,"instances":[]}"#[..], b"cut off"] {
+            fake.overwrite(REGISTRY_FILE, broken);
+            assert_eq!(cloud.repair().await.unwrap().instances, [instance("1", 2), instance("2", 1)]);
+            assert_eq!(cloud.registry().await.unwrap().instances.len(), 2);
+        }
+        // The user deleted the folder in Google Drive.
+        fake.drive.delete(&cloud.instance_folder("1").await.unwrap()).await.unwrap();
+        assert_eq!(cloud.repair().await.unwrap().instances, [instance("2", 1)]);
+        let before = fake.uploads();
+        cloud.repair().await.unwrap();
+        assert_eq!(fake.uploads(), before, "a registry that is right is not written again");
+    }
+
+    #[tokio::test]
+    async fn a_newer_format_is_left_alone() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        cloud.save_entry(&instance("1", 1)).await.unwrap();
+        fake.overwrite(REGISTRY_FILE, br#"{"format":2,"packs":{}}"#);
+        let before = fake.uploads();
+        for error in [cloud.registry().await.err(), cloud.repair().await.err(), cloud.save_entry(&instance("2", 1)).await.err()] {
+            assert!(error.unwrap().to_string().contains("Update this launcher"));
+        }
+        assert_eq!(fake.uploads(), before);
+    }
+
+    #[tokio::test]
+    async fn cleaning_keeps_the_last_two_revisions() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let mods = archive(&fake, &cloud, "1", "mods", 1).await;
+        for revision in 1..=4 {
+            let saves = archive(&fake, &cloud, "1", "saves", revision).await;
+            assert!(cloud.publish(&Manifest::new(instance("1", revision), vec![mods.clone(), saves])).await.unwrap());
+        }
+        // Left by an upload that broke off, and by one that is under way.
+        archive(&fake, &cloud, "1", "config", 2).await;
+        archive(&fake, &cloud, "1", "config", 5).await;
+        let folder = cloud.instance_folder("1").await.unwrap();
+        fake.add(&folder, "my notes.txt", b"");
+
+        cloud.clean("1").await.unwrap();
+        let mut left: Vec<String> = fake.drive.list(&folder).await.unwrap().into_iter().map(|f| f.name).collect();
+        left.sort();
+        assert_eq!(left, [
+            "config-5.tar.gz", "manifest-3.json", "manifest-4.json", "mods-1.tar.gz", "my notes.txt",
+            "saves-3.tar.gz", "saves-4.tar.gz",
+        ]);
+    }
+}

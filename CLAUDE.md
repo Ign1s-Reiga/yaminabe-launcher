@@ -44,8 +44,10 @@ src-tauri/src/
 │                            # fetch_and_verify, verify_sha1, download_from_maven
 ├── cloud/
 │   ├── drive.rs             # Google Drive files: list, folders, upload in parts, download
-│   └── google.rs            # Google Drive sign-in with the user's own OAuth client:
-│                            # credentials file, browser + loopback listener
+│   ├── fake.rs              # Tests only: a Google Drive in memory
+│   ├── google.rs            # Google Drive sign-in with the user's own OAuth client:
+│   │                        # credentials file, browser + loopback listener
+│   └── registry.rs          # Cloud folder: registry.json, revisions' manifests, cleaning
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove

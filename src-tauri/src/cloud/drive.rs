@@ -184,6 +184,21 @@ impl Drive {
         }
     }
 
+    /// A signed-in Drive at a test's own server, which repeats without waiting.
+    #[cfg(test)]
+    pub(crate) fn for_test(api_url: &str) -> Self {
+        let client = GoogleClient::from_file(
+            br#"{"installed":{"client_id":"1.apps.googleusercontent.com","client_secret":"s"}}"#,
+        )
+        .unwrap();
+        Drive {
+            access: Mutex::new(Some(("token".into(), Instant::now() + Duration::from_secs(3600)))),
+            api_url: api_url.to_string(),
+            pause: Duration::from_millis(1),
+            ..Drive::new(Client::new(), client, "refresh".into())
+        }
+    }
+
     /// Whose Drive this is and how full, which shows that the whole setup works.
     pub async fn account(&self) -> Result<DriveAccount, Error> {
         let about: About = self
@@ -483,6 +498,7 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud::fake::{header, read_request};
     use crate::http_utils::sha1_hex;
     use std::io::Cursor;
     use std::path::PathBuf;
@@ -495,40 +511,18 @@ mod tests {
     async fn fake(replies: Vec<String>) -> (Drive, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let client = GoogleClient::from_file(
-            br#"{"installed":{"client_id":"1.apps.googleusercontent.com","client_secret":"s"}}"#,
-        )
-        .unwrap();
-        let mut drive = Drive::new(Client::new(), client, "refresh".into());
-        drive.api_url = base.clone();
-        drive.pause = Duration::from_millis(1);
-        drive.access = Mutex::new(Some(("token".into(), Instant::now() + Duration::from_secs(3600))));
+        let drive = Drive::for_test(&base);
         let server = tokio::spawn(async move {
             let mut heads = Vec::new();
             for reply in replies {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let end = loop {
-                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break end;
-                    }
-                    assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
-                };
-                let head = String::from_utf8(request[..end].to_vec()).unwrap();
-                let length = header(&head, "content-length").map_or(0, |v| v.parse::<usize>().unwrap());
-                while request.len() < end + 4 + length {
-                    assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
-                }
+                let (head, _) = read_request(&mut stream).await;
                 stream.write_all(reply.replace("{base}", &base).as_bytes()).await.unwrap();
                 heads.push(head);
             }
             heads
         });
         (drive, server)
-    }
-
-    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
-        head.lines().filter_map(|l| l.split_once(": ")).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
     }
 
     fn reply(status: &str, headers: &str, body: &str) -> String {
