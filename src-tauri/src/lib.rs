@@ -1,3 +1,6 @@
+// Cloud Sync will use it; nothing calls it yet.
+#[allow(dead_code)]
+mod archive;
 mod auth;
 mod commands;
 mod http_utils;
