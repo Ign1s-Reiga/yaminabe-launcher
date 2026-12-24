@@ -23,39 +23,64 @@ fn marker_file(instance_dir: &Path, computer: &str) -> PathBuf {
 /// runs on this one, until dropped.
 pub struct RunningHere {
     marker: PathBuf,
-    /// Set once the marker is to stay away. Held while writing it, so a write
-    /// in flight cannot put it back.
-    over: Arc<Mutex<bool>>,
+    /// Held while writing the marker, so a write in flight cannot put it back.
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Set once the marker is to stay away.
+    over: bool,
+    /// The game's process, once started.
+    pid: Option<u32>,
+}
+
+fn write_marker(marker: &Path, pid: Option<u32>) {
+    let here = RunningMarker { computer: crate::computer_name(), seen: now_ms(), pid };
+    if let Err(e) = crate::json::write_json(marker, &here) {
+        warn!("cannot write {}: {e}", marker.display());
+    }
 }
 
 impl RunningHere {
     pub fn mark(instance_dir: &Path) -> Self {
         let marker = marker_file(instance_dir, &crate::computer_name());
-        let over = Arc::new(Mutex::new(false));
+        let state = Arc::new(Mutex::new(State::default()));
         tokio::spawn({
             let marker = marker.clone();
-            let over = over.clone();
+            let state = state.clone();
             async move {
                 let mut tick = tokio::time::interval(HEARTBEAT);
                 loop {
                     tick.tick().await;
-                    let over = over.lock().unwrap();
-                    if *over { return; }
-                    let here = RunningMarker { computer: crate::computer_name(), seen: now_ms() };
-                    if let Err(e) = crate::json::write_json(&marker, &here) {
-                        warn!("cannot write {}: {e}", marker.display());
-                    }
+                    let state = state.lock().unwrap();
+                    if state.over { return; }
+                    write_marker(&marker, state.pid);
                 }
             }
         });
-        Self { marker, over }
+        Self { marker, state }
+    }
+
+    /// Note the game's process, by which a restarted launcher can tell whether
+    /// the game still runs.
+    pub fn game_started(&self, pid: u32) {
+        let mut state = self.state.lock().unwrap();
+        state.pid = Some(pid);
+        write_marker(&self.marker, state.pid);
+    }
+
+    /// Remove the marker. Waits here, not in a drop, as a sync app that has it
+    /// open can delay that by a second.
+    pub async fn end(self) {
+        tokio::task::spawn_blocking(move || drop(self)).await.ok();
     }
 }
 
 impl Drop for RunningHere {
     fn drop(&mut self) {
-        let mut over = self.over.lock().unwrap();
-        *over = true;
+        let mut state = self.state.lock().unwrap();
+        state.over = true;
         remove_marker(&self.marker);
     }
 }
@@ -67,12 +92,43 @@ fn remove_marker(marker: &Path) {
 }
 
 /// Remove the markers of this computer that a crash or shutdown left in the
-/// instances under `root`. For the launcher's start, when it runs none. A second
-/// launcher's go too, but its next heartbeat brings them back.
+/// instances under `root`, for the launcher's start. One whose game still runs
+/// stays: the game outlives a launcher that crashed.
 pub fn clear_own_markers(root: &Path) {
+    clear_markers_of_ended_games(root, is_java_running);
+}
+
+fn clear_markers_of_ended_games(root: &Path, runs: impl Fn(u32) -> bool) {
     let here = crate::computer_name();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        remove_marker(&marker_file(&entry.path(), &here));
+        let marker = marker_file(&entry.path(), &here);
+        let pid = crate::json::read_json::<RunningMarker>(&marker).ok().and_then(|m| m.pid);
+        if !pid.is_some_and(&runs) {
+            remove_marker(&marker);
+        }
+    }
+}
+
+/// Whether process `pid` is a Java one, as another program can have been given
+/// the number since the game ended.
+fn is_java_running(pid: u32) -> bool {
+    #[cfg(windows)]
+    let output = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(0x08000000)
+            .output()
+    };
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "comm="]).output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).to_lowercase().contains("java"),
+        Err(e) => {
+            // Taken for running, as a needless warning is better than none.
+            warn!("cannot tell whether process {pid} still runs: {e}");
+            true
+        }
     }
 }
 
@@ -105,7 +161,7 @@ mod tests {
     use super::*;
 
     fn marker(computer: &str, seen: i64) -> RunningMarker {
-        RunningMarker { computer: computer.to_string(), seen }
+        RunningMarker { computer: computer.to_string(), seen, pid: None }
     }
 
     /// Only a recent marker from another computer warns, also when it sleeps or
@@ -137,7 +193,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(own.exists());
-        drop(running);
+        running.game_started(42);
+        assert_eq!(crate::json::read_json::<RunningMarker>(&own).expect("read").pid, Some(42));
+        running.end().await;
 
         assert!(!own.exists());
         assert_eq!(running_elsewhere(&dir), Some(there));
@@ -145,7 +203,7 @@ mod tests {
     }
 
     /// The launcher's start clears what a crash left of this computer's, not
-    /// the marker of another one.
+    /// the marker of another one, nor one whose game still runs.
     #[test]
     fn a_start_clears_only_this_computers_markers() {
         let root = std::env::temp_dir().join(format!("yaminabe-own-markers-{}", std::process::id()));
@@ -156,9 +214,18 @@ mod tests {
             crate::json::write_json(marker_file(&dir, &m.computer), m).expect("write");
         }
 
-        clear_own_markers(&root);
+        let playing = marker_file(&root.join("playing"), &here);
+        let ended = marker_file(&root.join("ended"), &here);
+        for (path, pid) in [(&playing, 1), (&ended, 2)] {
+            write_marker(path, Some(pid));
+        }
+
+        clear_markers_of_ended_games(&root, |pid| pid == 1);
 
         assert!(!marker_file(&dir, &here).exists());
+        assert!(playing.exists());
+        assert!(!ended.exists());
+        assert!(!is_java_running(std::process::id()), "this test is not a game");
         assert_eq!(running_elsewhere(&dir), Some(there));
         std::fs::remove_dir_all(&root).ok();
     }
