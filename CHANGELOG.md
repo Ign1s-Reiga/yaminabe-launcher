@@ -3,6 +3,11 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.6.1 — 2026-12-24
+
+- Keep the reason on the Library page when the Instance Root cannot be opened,
+  with a button to try again, instead of an empty library or old instances.
+
 ## 1.6.0 — 2026-12-24
 
 - Explain what to do when a sync app has not downloaded a file, or when another
