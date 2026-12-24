@@ -55,10 +55,16 @@ styled!(MainViewNavbar, nav, {
     justify-content: center;
 });
 
+/// Why the library could not be loaded, until a load succeeds.
+#[derive(Clone, Copy)]
+pub struct LibraryError(pub RwSignal<Option<String>>);
+
 #[component]
 pub fn App() -> impl IntoView {
     let instances: RwSignal<Vec<InstanceMeta>> = RwSignal::new(vec![]);
     let refresh: RwSignal<u32> = RwSignal::new(0);
+    let library_error = RwSignal::new(None);
+    provide_context(LibraryError(library_error));
     let toasts = Toasts::provide();
     // A skipped folder is reported once while it stays skipped, not on every
     // reload. Kept by full path, as a new Instance Root can hold the same name.
@@ -77,8 +83,15 @@ pub fn App() -> impl IntoView {
                     skipped_reported.set_value(now_skipped);
                     report_skipped(toasts, &skipped);
                     instances.set(list.instances);
+                    library_error.set(None);
                 }
-                Err(e) => toasts.push(WARNING, "The library could not be loaded".to_string(), vec![e]),
+                Err(e) => {
+                    // Those of an earlier Instance Root can no longer be used.
+                    instances.set(vec![]);
+                    skipped_reported.set_value(vec![]);
+                    library_error.set(Some(e.clone()));
+                    toasts.push(WARNING, "The library could not be loaded".to_string(), vec![e]);
+                }
             }
         });
     });
