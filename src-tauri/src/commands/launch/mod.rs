@@ -11,7 +11,7 @@ use log::info;
 use tauri::{AppHandle, Emitter, State};
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, RunningMarker};
 use yaminabe_launcher_shared::error::Error;
-use yaminabe_launcher_shared::ipc::{LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
+use yaminabe_launcher_shared::ipc::{InstallProgress, EVT_INSTALL_PROGRESS, LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
 use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
 use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
@@ -175,7 +175,9 @@ pub async fn launch_instance(
             crate::emit_progress(&app_handle, &instance_id, &meta.name, "Failed", false, Some(e.to_string()));
             fail!(e);
         }
-        crate::emit_progress(&app_handle, &instance_id, &meta.name, "Done", true, None);
+        app_handle.emit(EVT_INSTALL_PROGRESS, InstallProgress {
+            id: instance_id.clone(), name: meta.name.clone(), step: "Done".to_string(), done: true, error: None, for_launch: true,
+        }).ok();
     }
     let child_manifest = match load_manifest(&version_id) {
         Ok(m) => m,
