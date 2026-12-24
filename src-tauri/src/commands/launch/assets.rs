@@ -42,7 +42,7 @@ pub(super) async fn download_assets(
         let sha1 = asset_index.sha1.as_ref()
             .ok_or_else(|| Error::Invalid(format!("asset index {} missing sha1", asset_index.id)))?;
         let bytes = fetch_and_verify(client, url, sha1, &format!("asset index {}", asset_index.id)).await?;
-        std::fs::write(&index_path, &bytes)?;
+        crate::json::write_file(&index_path, &bytes)?;
         bytes
     };
 

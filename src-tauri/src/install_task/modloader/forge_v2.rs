@@ -148,7 +148,7 @@ pub async fn install(
                     if !artifact.sha1.is_empty() {
                         verify_sha1(&buf, Some(&artifact.sha1), &format!("embedded {embedded}"))?;
                     }
-                    std::fs::write(&dest, &buf)?;
+                    crate::json::write_file(&dest, &buf)?;
                     true
                 }
                 Err(_) => false,
