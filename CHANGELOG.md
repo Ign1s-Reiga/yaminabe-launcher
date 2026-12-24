@@ -3,6 +3,11 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.5.3 — 2026-12-24
+
+- Keep warning other computers about a running game also when the launcher
+  crashed just after starting it.
+
 ## 1.5.2 — 2026-12-24
 
 - Keep warning other computers about a game that still runs after the launcher
