@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.6.0 — 2026-12-24
+
+- Explain what to do when a sync app has not downloaded a file, or when another
+  program has it open.
+- Say why an instance, the library or a mod list could not be loaded, and when
+  a mod could not be switched on or off.
+- Mention in Settings that the Instance Root can be a folder that OneDrive,
+  Dropbox or Google Drive syncs, to play on several computers.
+
 ## 1.5.3 — 2026-12-24
 
 - Keep warning other computers about a running game also when the launcher
