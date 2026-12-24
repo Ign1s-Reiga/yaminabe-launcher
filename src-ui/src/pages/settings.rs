@@ -76,7 +76,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 <SettingsSection id="general" heading="General">
                                     <SettingsProp
                                         label="Instance Root"
-                                        hint="Parent directory for new instances. Each instance is created in a subfolder named after the instance."
+                                        hint="Parent directory for new instances. Each instance is created in a subfolder named after the instance. To play the same instances on several computers, choose a folder that OneDrive, Dropbox or Google Drive syncs, and the same one on each computer."
                                     >
                                         <PathInput
                                             default_value=s.instance_install_dir
