@@ -67,20 +67,30 @@ pub fn instance_meta_file(instance_dir: &Path) -> PathBuf {
 /// move keeps appearing in the library instead of silently vanishing with its
 /// worlds still on disk. While an install fills the folder, such a file is the
 /// modpack's, and as the record it could name a Java of the modpack's choice.
+/// Next to a record it is one left by such a modpack, and is set aside so that
+/// it never replaces that record.
 fn migrate_legacy_meta(instance_dir: &Path) {
     let current = instance_meta_file(instance_dir);
     let legacy = instance_dir.join("instance.json");
-    if current.exists() || !legacy.exists() || installing_marker(instance_dir).exists() {
+    // The marker first: an install removes it only after writing the record. An
+    // error is not an absence, so nothing is moved on one.
+    if !legacy.is_file() || !matches!(installing_marker(instance_dir).try_exists(), Ok(false)) {
         return;
     }
-    if let Some(parent) = current.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            warn!("cannot create {} for legacy metadata: {e}", parent.display());
+    let target = match current.try_exists() {
+        Ok(true) => instance_dir.join("instance.json.unused"),
+        Ok(false) => current,
+        Err(e) => {
+            warn!("cannot look for {}: {e}", current.display());
             return;
         }
+    };
+    if let Err(e) = std::fs::create_dir_all(instance_dir.join(LAUNCHER_DIR)) {
+        warn!("cannot create the launcher's folder in {}: {e}", instance_dir.display());
+        return;
     }
-    match std::fs::rename(&legacy, &current) {
-        Ok(()) => info!("moved legacy metadata into {}", current.display()),
+    match std::fs::rename(&legacy, &target) {
+        Ok(()) => info!("moved {} to {}", legacy.display(), target.display()),
         Err(e) => warn!("cannot move {}: {e}", legacy.display()),
     }
 }
@@ -955,6 +965,23 @@ mod scan_tests {
         crate::json::write_json(dir.join("instance.json"), &planted).expect("plant");
         assert!(scan_instances(&root).expect("scan").instances.is_empty());
         assert!(!dir.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_leftover_instance_json_does_not_replace_the_record() {
+        let root = temp_root("leftover");
+        let dir = root.join("pack");
+        crate::json::write_json(instance_meta_file(&dir), &named("Mine")).expect("write");
+        crate::json::write_json(dir.join("instance.json"), &named("Planted")).expect("plant");
+        assert_eq!(scan_instances(&root).expect("scan").instances[0].name, "Mine");
+        assert!(dir.join("instance.json.unused").is_file());
+
+        // The record goes missing later, and the leftover does not take its place.
+        std::fs::remove_file(instance_meta_file(&dir)).expect("remove");
+        let list = scan_instances(&root).expect("scan");
+        assert!(list.instances.is_empty());
+        assert_eq!(list.skipped[0].reason, "instance.json is missing");
         std::fs::remove_dir_all(&root).ok();
     }
 
