@@ -27,11 +27,16 @@ pub const LAUNCHER_DIR: &str = ".launcher";
 ///
 /// An exact comparison refuses `.launcher` and admits `.Launcher`, which lands
 /// in the very same directory on Windows and macOS. Windows also drops trailing
-/// dots and spaces, so `.launcher.` and `.launcher ` arrive there too.
+/// dots and spaces, so `.launcher.` and `.launcher ` arrive there too, and it
+/// gives the directory a short name such as `LAUNCH~1`, or `LA1B2C~1` with a
+/// hash once similar names are taken.
 pub fn is_launcher_dir(component: &str) -> bool {
-    component
-        .trim_end_matches(['.', ' '])
-        .eq_ignore_ascii_case(LAUNCHER_DIR)
+    let name = component.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let is_short_name = name.split_once('~').is_some_and(|(start, number)| {
+        let is_hashed = start.strip_prefix("la").is_some_and(|hash| hash.len() == 4 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        (start == "launch" || is_hashed) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    });
+    name == LAUNCHER_DIR || is_short_name
 }
 
 /// Whether a path component climbs to a parent directory.
@@ -61,21 +66,34 @@ pub fn instance_meta_file(instance_dir: &Path) -> PathBuf {
 /// Instance metadata used to live at `<instance>/instance.json`. Move a file
 /// left at the old path into `.launcher/`, so an instance created before the
 /// move keeps appearing in the library instead of silently vanishing with its
-/// worlds still on disk.
+/// worlds still on disk. While an install fills the folder, such a file is the
+/// modpack's, and as the record it could name a Java of the modpack's choice.
+/// Next to a record it is one left by such a modpack, and is set aside so that
+/// it never replaces that record.
 fn migrate_legacy_meta(instance_dir: &Path) {
     let current = instance_meta_file(instance_dir);
     let legacy = instance_dir.join("instance.json");
-    if current.exists() || !legacy.exists() {
+    // Before the record: an install removes these only after writing it. A sync
+    // app may bring only the name. An error is not an absence.
+    let installing = [installing_marker(instance_dir), installing_computer(instance_dir)];
+    if !legacy.is_file() || installing.iter().any(|path| !matches!(path.try_exists(), Ok(false))) {
         return;
     }
-    if let Some(parent) = current.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            warn!("cannot create {} for legacy metadata: {e}", parent.display());
+    let target = match current.try_exists() {
+        // Where no modpack can put a file or folder in its way.
+        Ok(true) => instance_dir.join(LAUNCHER_DIR).join("unused-instance.json"),
+        Ok(false) => current,
+        Err(e) => {
+            warn!("cannot look for {}: {e}", current.display());
             return;
         }
+    };
+    if let Err(e) = std::fs::create_dir_all(instance_dir.join(LAUNCHER_DIR)) {
+        warn!("cannot create the launcher's folder in {}: {e}", instance_dir.display());
+        return;
     }
-    match std::fs::rename(&legacy, &current) {
-        Ok(()) => info!("moved legacy metadata into {}", current.display()),
+    match std::fs::rename(&legacy, &target) {
+        Ok(()) => info!("moved {} to {}", legacy.display(), target.display()),
         Err(e) => warn!("cannot move {}: {e}", legacy.display()),
     }
 }
@@ -940,6 +958,60 @@ mod scan_tests {
         assert!(crashed_there.exists() && old_name.exists());
         assert!(!old_launcher.exists());
         assert!(!crashed_here.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_modpacks_own_instance_json_does_not_become_the_record() {
+        let root = std::env::temp_dir().join(format!("yaminabe-planted-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let planted = InstanceMeta { id: "planted".into(), jre_path: "evil".into(), ..Default::default() };
+        let running = create_instance_dir(root.to_str().expect("utf-8 path"), "Pack").expect("create");
+        let dir = running.path().to_path_buf();
+        crate::json::write_json(dir.join("instance.json"), &planted).expect("plant");
+        assert!(scan_instances(&root).expect("scan").instances.is_empty());
+        assert!(find_instance_dir(&root, "planted").is_err());
+        // The install fails, and nothing is left to launch.
+        drop(running);
+        assert!(!dir.exists());
+
+        // As after the launcher closed during the install.
+        std::fs::create_dir_all(dir.join(LAUNCHER_DIR)).expect("mkdir");
+        std::fs::write(installing_computer(&dir), crate::computer_name()).expect("write");
+        std::fs::write(installing_marker(&dir), "").expect("write");
+        crate::json::write_json(dir.join("instance.json"), &planted).expect("plant");
+        assert!(scan_instances(&root).expect("scan").instances.is_empty());
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_leftover_instance_json_does_not_replace_the_record() {
+        let root = temp_root("leftover");
+        let dir = root.join("pack");
+        crate::json::write_json(instance_meta_file(&dir), &named("Mine")).expect("write");
+        crate::json::write_json(dir.join("instance.json"), &named("Planted")).expect("plant");
+        assert_eq!(scan_instances(&root).expect("scan").instances[0].name, "Mine");
+        assert!(dir.join(LAUNCHER_DIR).join("unused-instance.json").is_file());
+
+        // The record goes missing later, and the leftover does not take its place.
+        std::fs::remove_file(instance_meta_file(&dir)).expect("remove");
+        let list = scan_instances(&root).expect("scan");
+        assert!(list.instances.is_empty());
+        assert_eq!(list.skipped[0].reason, "instance.json is missing");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A sync app cannot copy the locked marker, only the name beside it.
+    #[test]
+    fn an_instance_json_is_not_taken_while_another_computer_installs() {
+        let root = temp_root("planted-elsewhere");
+        let dir = root.join("pack");
+        std::fs::create_dir_all(dir.join(LAUNCHER_DIR)).expect("mkdir");
+        std::fs::write(installing_computer(&dir), "OTHER").expect("write");
+        crate::json::write_json(dir.join("instance.json"), &named("Planted")).expect("plant");
+        assert!(scan_instances(&root).expect("scan").instances.is_empty());
+        assert!(!instance_meta_file(&dir).exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
