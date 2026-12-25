@@ -24,7 +24,7 @@ struct SyncAllArgs {
 
 /// Connects the user's Google Drive through an OAuth client they made in their
 /// own Google Cloud project: the import of its file, the sign-in, and whose Drive
-/// it is once that works. An information button shows the steps to make the file.
+/// it is once that works. An information button opens the steps to make the file.
 #[component]
 pub fn GoogleDriveSection() -> impl IntoView {
     // `None` until the backend has answered.
@@ -112,7 +112,7 @@ pub fn GoogleDriveSection() -> impl IntoView {
     let steps = css! {
         font-size: 0.88rem;
         line-height: 1.6;
-        margin: 0 0 16px 0;
+        margin: 0;
         padding-left: 20px;
         & li { margin-bottom: 8px; }
         & a { color: #3a9e5f; }
@@ -120,7 +120,10 @@ pub fn GoogleDriveSection() -> impl IntoView {
     let text = css! {
         font-size: 0.88rem;
         margin: 0 0 14px 0;
-        & a { color: #3a9e5f; }
+    };
+    let guide_link = css! {
+        font-size: 0.88rem;
+        color: #3a9e5f;
     };
     let problem = css! {
         font-size: 0.85rem;
@@ -172,28 +175,37 @@ pub fn GoogleDriveSection() -> impl IntoView {
                 variant=ButtonVariant::Secondary
                 icon=INFO
                 label="How to import credentials"
-                on_click=Callback::new(move |_| show_steps.update(|on| *on = !*on))
-                attr:aria-expanded=move || if show_steps.get() { "true" } else { "false" }
+                on_click=Callback::new(move |_| show_steps.set(true))
             />
         </div>
         <Show when=move || show_steps.get() fallback=|| ()>
-            <ol class=steps>
-                <li>
-                    "Open "
-                    <a href=PERSONAL_SETUP_URL target="_blank">"Google's Personal mode setup"</a>
-                    " with the Google account whose Drive you want to use. Choose \"Desktop app\", accept Google's terms if you agree, and click Continue."
-                </li>
-                <li>"Click \"Download JSON\" before you close the dialog. Google shows the secret only once."</li>
-                <li>
-                    "Turn on the "
-                    <a href=DRIVE_API_URL target="_blank">"Google Drive API"</a>
-                    " for that project."
-                </li>
-                <li>"Import the downloaded file here, then sign in with the same account."</li>
-            </ol>
-            <p class=text>
-                <a href=GUIDE_URL target="_blank">"Full guide and help with problems"</a>
-            </p>
+            <ModalOverlay>
+                <ModalBox>
+                    <ModalBody>
+                        <h2 style="margin: 0 0 16px 0;">"How to import credentials"</h2>
+                        <ol class=steps>
+                            <li>
+                                "Open "
+                                <a href=PERSONAL_SETUP_URL target="_blank">"Google's Personal mode setup"</a>
+                                " with the Google account whose Drive you want to use. Choose \"Desktop app\", accept Google's terms if you agree, and click Continue."
+                            </li>
+                            <li>"Click \"Download JSON\" before you close Google's dialog. Google shows the secret only once."</li>
+                            <li>
+                                "Turn on the "
+                                <a href=DRIVE_API_URL target="_blank">"Google Drive API"</a>
+                                " for that project."
+                            </li>
+                            <li>"Close this, click \"Import credentials file\", pick the downloaded file, then sign in with the same account."</li>
+                        </ol>
+                    </ModalBody>
+                    <ModalFooter>
+                        <a class=guide_link href=GUIDE_URL target="_blank">"Full guide and help with problems"</a>
+                        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| show_steps.set(false))>
+                            "Close"
+                        </Button>
+                    </ModalFooter>
+                </ModalBox>
+            </ModalOverlay>
         </Show>
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
         {move || match status.get() {
