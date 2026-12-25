@@ -4,7 +4,8 @@ Yaminabe Launcher has no server and no shared Google account. You make a small,
 free Google Cloud project of your own, and the launcher uses that. It takes a few
 minutes, once.
 
-The launcher only prepares Cloud Sync so far. Instances are not synced yet.
+An instance syncs only when you press **Sync now** in its Settings tab. Nothing
+syncs by itself yet.
 
 ## Set it up
 
