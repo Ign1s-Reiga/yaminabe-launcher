@@ -34,6 +34,11 @@ pub fn safe_destination(instance_path: &Path, relative: &str) -> Option<PathBuf>
     if is_launcher_dir(components[0]) {
         return None;
     }
+    // The record's old place, from where the launcher would take it for its own.
+    // Windows ignores case, and drops dots and spaces at the end.
+    if components[0].trim_end_matches(['.', ' ']).eq_ignore_ascii_case("instance.json") {
+        return None;
+    }
     Some(
         components
             .iter()
@@ -504,6 +509,17 @@ mod pack_files_tests {
         assert_eq!(safe_destination(root, ".."), None);
         // An ordinary path still resolves, including a nested one.
         assert_eq!(safe_destination(root, "mods/sub/a.jar"), Some(root.join("mods").join("sub").join("a.jar")));
+    }
+
+    #[test]
+    fn refuses_a_record_at_its_old_place() {
+        let root = Path::new("/instances/pack");
+        for path in ["instance.json", "./Instance.JSON", "instance.json. ", "instance.json/a.txt"] {
+            assert_eq!(safe_destination(root, path), None, "{path}");
+        }
+        for honest in ["config/instance.json", "instance.json.bak", "minecraftinstance.json"] {
+            assert!(safe_destination(root, honest).is_some(), "{honest}");
+        }
     }
 
     /// The launcher's own directory is refused however the pack spells it.
