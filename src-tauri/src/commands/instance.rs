@@ -72,13 +72,15 @@ pub fn instance_meta_file(instance_dir: &Path) -> PathBuf {
 fn migrate_legacy_meta(instance_dir: &Path) {
     let current = instance_meta_file(instance_dir);
     let legacy = instance_dir.join("instance.json");
-    // The marker first: an install removes it only after writing the record. An
-    // error is not an absence, so nothing is moved on one.
-    if !legacy.is_file() || !matches!(installing_marker(instance_dir).try_exists(), Ok(false)) {
+    // Before the record: an install removes these only after writing it. A sync
+    // app may bring only the name. An error is not an absence.
+    let installing = [installing_marker(instance_dir), installing_computer(instance_dir)];
+    if !legacy.is_file() || installing.iter().any(|path| !matches!(path.try_exists(), Ok(false))) {
         return;
     }
     let target = match current.try_exists() {
-        Ok(true) => instance_dir.join("instance.json.unused"),
+        // Where no modpack can put a file or folder in its way.
+        Ok(true) => instance_dir.join(LAUNCHER_DIR).join("unused-instance.json"),
         Ok(false) => current,
         Err(e) => {
             warn!("cannot look for {}: {e}", current.display());
@@ -975,13 +977,26 @@ mod scan_tests {
         crate::json::write_json(instance_meta_file(&dir), &named("Mine")).expect("write");
         crate::json::write_json(dir.join("instance.json"), &named("Planted")).expect("plant");
         assert_eq!(scan_instances(&root).expect("scan").instances[0].name, "Mine");
-        assert!(dir.join("instance.json.unused").is_file());
+        assert!(dir.join(LAUNCHER_DIR).join("unused-instance.json").is_file());
 
         // The record goes missing later, and the leftover does not take its place.
         std::fs::remove_file(instance_meta_file(&dir)).expect("remove");
         let list = scan_instances(&root).expect("scan");
         assert!(list.instances.is_empty());
         assert_eq!(list.skipped[0].reason, "instance.json is missing");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A sync app cannot copy the locked marker, only the name beside it.
+    #[test]
+    fn an_instance_json_is_not_taken_while_another_computer_installs() {
+        let root = temp_root("planted-elsewhere");
+        let dir = root.join("pack");
+        std::fs::create_dir_all(dir.join(LAUNCHER_DIR)).expect("mkdir");
+        std::fs::write(installing_computer(&dir), "OTHER").expect("write");
+        crate::json::write_json(dir.join("instance.json"), &named("Planted")).expect("plant");
+        assert!(scan_instances(&root).expect("scan").instances.is_empty());
+        assert!(!instance_meta_file(&dir).exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
