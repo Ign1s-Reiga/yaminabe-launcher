@@ -1,3 +1,4 @@
+use super::app::RunningMarker;
 use super::minecraft::ModLoader;
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +21,7 @@ pub struct DriveAccount {
 }
 
 /// An instance in the launcher's cloud folder, as the registry lists it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudInstance {
     pub id: String,
@@ -88,5 +89,14 @@ pub enum SyncOutcome {
     Downloaded,
     /// Both sides have changed, so the user has to choose. Holds the cloud's
     /// revisions: more than one after other computers uploaded at once.
+    Conflict(Vec<CloudInstance>),
+}
+
+/// What the user has to decide before a launch goes on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LaunchQuestion {
+    /// Another computer seems to be running the instance.
+    RunningElsewhere(RunningMarker),
+    /// As [`SyncOutcome::Conflict`].
     Conflict(Vec<CloudInstance>),
 }

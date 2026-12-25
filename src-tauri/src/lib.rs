@@ -16,15 +16,15 @@ use crate::commands::auth::{
 use crate::commands::bookmark::{add_bookmark, get_bookmarks, load_bookmarks, remove_bookmark};
 use crate::commands::cloud::{
     cancel_google_drive_sign_in, check_google_drive, connect_google_drive, disconnect_google_drive,
-    download_cloud_instance, get_cloud_library, get_google_drive_status, import_google_credentials, get_sync_settings, save_sync_settings,
-    set_sync_all, sync_instance,
+    download_cloud_instance, get_cloud_library, get_google_drive_status, import_google_credentials, get_sync_settings,
+    prepare_launch, save_sync_settings, set_sync_all, sync_instance,
 };
 use crate::commands::instance::{
     create_instance, delete_instance, get_instance_icon, get_instances, list_instance_mods,
     save_instance_settings, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
-use crate::commands::launch::{instance_running_elsewhere, kill_instance, launch_instance};
+use crate::commands::launch::{kill_instance, launch_instance};
 use crate::commands::minecraft::{
     VersionManifest, get_minecraft_versions, get_modloader_versions, minecraft_versions,
 };
@@ -388,7 +388,6 @@ pub fn run() {
             open_instance_subfolder,
             launch_instance,
             kill_instance,
-            instance_running_elsewhere,
             search_projects,
             list_project_files,
             install_modpack,
@@ -425,6 +424,7 @@ pub fn run() {
             disconnect_google_drive,
             get_sync_settings,
             save_sync_settings,
+            prepare_launch,
             set_sync_all,
             sync_instance,
             get_cloud_library,

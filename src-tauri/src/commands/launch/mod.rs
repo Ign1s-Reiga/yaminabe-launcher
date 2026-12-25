@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use log::info;
 use tauri::{AppHandle, Emitter, State};
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, RunningMarker};
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode};
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::{InstallProgress, EVT_INSTALL_PROGRESS, LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
 use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
 use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
+use crate::commands::cloud::sync_after_launch;
 use crate::commands::instance::{find_instance_dir, instance_meta_file};
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
@@ -27,12 +28,12 @@ use self::assets::download_assets;
 use self::classpath::{build_classpath, extract_natives, find_main_class_jar, jar_contains_class};
 use self::game_log::{drain, Entry};
 use self::manifest::merge_manifest;
-use self::running::{running_elsewhere, RunningHere};
-pub use self::running::clear_own_markers;
+use self::running::RunningHere;
+pub use self::running::{clear_own_markers, last_elsewhere, running_elsewhere};
 use crate::install_task::load_manifest;
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
-fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
+pub fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
     app.emit(EVT_INSTANCE_LOG, LogLine {
         instance_id: instance_id.to_string(), line: line.into(), event: None, done: false, error: None,
     }).ok();
@@ -66,12 +67,26 @@ pub async fn launch_instance(
     // duplicate IPC call (e.g. after a WebView reload, whose registry no longer
     // remembers the live process) must not disturb the existing entry. The guard
     // frees only our own claim, and only on paths that reach here after claiming it.
-    let Some(_activity) = ActivityGuard::claim(
+    let Some(activity) = ActivityGuard::claim(
         &state.instance_activity, &instance_id, InstanceActivity::Preparing,
     ) else {
         return Err(Error::Busy(format!("instance '{instance_id}' is already busy")));
     };
+    let launched = run_launch(app_handle.clone(), instance_id.clone(), launch_mode, launch_anyway, state).await;
+    // In the background, as the page need not wait for the upload. It keeps the
+    // claim, so nothing else gets at the instance before.
+    tokio::spawn(sync_after_launch(app_handle, instance_id, activity));
+    launched
+}
 
+/// Prepare and run the game until it ends. The caller holds the activity slot.
+async fn run_launch(
+    app_handle: AppHandle,
+    instance_id: String,
+    launch_mode: LaunchMode,
+    launch_anyway: bool,
+    state: State<'_, AppState>,
+) -> Result<(), Error> {
     let instance_location = {
         let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
         find_instance_dir(Path::new(&install_dir), &instance_id)?
@@ -653,18 +668,6 @@ async fn spawn_and_drain(
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as i64).unwrap_or_default()
-}
-
-/// The computer running `instance_id`, if it is not this one: another computer sharing the instance through a synced
-/// folder, where launching it too would make two copies of the same world.
-#[tauri::command(async)]
-pub fn instance_running_elsewhere(
-    instance_id: String,
-    state: State<'_, AppState>,
-) -> Result<Option<RunningMarker>, Error> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let dir = find_instance_dir(Path::new(&install_dir), &instance_id)?;
-    Ok(running_elsewhere(&dir))
 }
 
 /// Terminate the Java process tree for a running instance. We shell out to

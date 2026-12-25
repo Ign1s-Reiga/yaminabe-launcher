@@ -172,17 +172,21 @@ fn program_of(pid: u32) -> std::io::Result<Option<String>> {
 /// Another computer that is running the instance in `instance_dir`, the one
 /// seen last if there are several.
 pub fn running_elsewhere(instance_dir: &Path) -> Option<RunningMarker> {
-    let (here, now) = (crate::computer_name(), now_ms());
-    std::fs::read_dir(instance_dir.join(LAUNCHER_DIR)).ok()?
+    let markers = std::fs::read_dir(instance_dir.join(LAUNCHER_DIR)).ok()?
         .flatten()
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             name.starts_with("running-") && name.ends_with(".json")
         })
-        .filter_map(|entry| crate::json::read_json::<RunningMarker>(entry.path()).ok())
-        .filter(|marker| is_elsewhere(marker, &here, now))
-        .max_by_key(|marker| marker.seen)
+        .filter_map(|entry| crate::json::read_json::<RunningMarker>(entry.path()).ok());
+    last_elsewhere(markers)
+}
+
+/// The marker of another computer that was seen last, if any still counts.
+pub fn last_elsewhere(markers: impl IntoIterator<Item = RunningMarker>) -> Option<RunningMarker> {
+    let (here, now) = (crate::computer_name(), now_ms());
+    markers.into_iter().filter(|marker| is_elsewhere(marker, &here, now)).max_by_key(|marker| marker.seen)
 }
 
 /// Whether `marker` says another computer than `here` runs the game around

@@ -53,8 +53,8 @@ src-tauri/src/
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
 │   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check;
-│   │                        # sync_instance, the sync settings, the cloud's instances and
-│   │                        # their download
+│   │                        # sync_instance, the syncs around a launch, the sync settings,
+│   │                        # the cloud's instances and their download
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
 │   │                        # modpack icons (.launcher/icon.*), the locked install
 │   │                        # marker (.launcher/installing) + interrupted-install cleanup

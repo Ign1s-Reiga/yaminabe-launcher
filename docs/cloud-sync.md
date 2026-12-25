@@ -3,8 +3,8 @@
 Sign in to Google Drive in the launcher, and keep chosen instances in sync between
 computers through a folder that belongs to the launcher. Part of issue #252.
 
-Status: steps 1 to 6 are built. A sync starts only by hand, and none has run with
-the real Google Drive. Google Drive comes first. OneDrive has been
+Status: all steps are built, but no sync has run with the real Google Drive yet.
+Google Drive comes first. OneDrive has been
 tried and works, see the end, and can follow later.
 
 ## What the user sees
@@ -28,6 +28,7 @@ Yaminabe Launcher/
 ├── registry.json
 └── instances/<instance id>/
     ├── manifest-7.json
+    ├── running-DESKTOP.json
     ├── launcher-7.tar.gz
     ├── saves-7.tar.gz
     ├── config-5.tar.gz
@@ -110,14 +111,17 @@ has them.
 | No | Yes | Download |
 | Yes | Yes | Ask which one to keep, and back up the other |
 
-- **Before a launch:** check, and download if the cloud is newer.
+- **Before a launch:** check, and download if the cloud is newer. Changes made only
+  here wait until the game ends, so that an upload does not hold it up.
 - **After the game ends:** upload what changed.
 - **"Sync now":** the same check at any time.
-- **Offline:** the game launches anyway, with a notice. If both sides changed
-  meanwhile, the next sync asks.
-- **Running on another computer:** a `runningOn` entry in the registry, added with
-  step 7, gives the same
-  warning as the marker file does today.
+- **Offline:** the game launches anyway, after waiting at most 10 seconds for an
+  answer, with a notice in its log. If both sides changed meanwhile, the next sync
+  asks.
+- **Running on another computer:** each computer puts a `running-<computer>.json`
+  into the instance's cloud folder at a launch, and deletes it once the changes are
+  uploaded. Others then warn as for the marker file in a synced folder, for up to a
+  day. It is not in the registry, where two computers could overwrite each other's.
 
 A sync takes the instance's activity slot, like an upgrade. It cannot be
 launched, changed or deleted meanwhile, and closing the window minimizes it.

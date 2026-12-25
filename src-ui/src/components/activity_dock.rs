@@ -5,7 +5,7 @@ use leptos::{component, view, IntoView};
 use leptos_router::components::A;
 use phosphor_leptos::{Icon, IconWeight, CARET_DOWN, CARET_UP, STOP, X};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, RunningMarker};
+use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, LaunchMode, LaunchQuestion, SyncChoice};
 use yaminabe_launcher_shared::ipc::InstallProgress;
 use crate::components::log_viewer::{LogBuffer, LogEntry};
 use crate::components::ui::{Button, ButtonVariant, DialogBox, DialogFooter, DialogOverlay};
@@ -47,9 +47,9 @@ impl RunningInstance {
 pub enum RunStatus {
     /// Launch requested; libraries/assets resolving, process not yet spawned.
     Preparing,
-    /// Not launched yet: another computer sharing the instance through a
-    /// synced folder seems to be running it, so the user decides.
-    Held(RunningMarker),
+    /// Not launched yet, as the user has to decide something. `launch_anyway`
+    /// is whether they already chose to although another computer runs it.
+    Held { question: LaunchQuestion, launch_anyway: bool },
     /// The Java process has spawned and is running.
     Running,
     /// The process exited (or never started) without an error.
@@ -61,7 +61,7 @@ pub enum RunStatus {
 impl RunStatus {
     /// A launch is in flight (preparing or running) — don't start another.
     pub fn is_active(&self) -> bool {
-        matches!(self, RunStatus::Preparing | RunStatus::Held(_) | RunStatus::Running)
+        matches!(self, RunStatus::Preparing | RunStatus::Held { .. } | RunStatus::Running)
     }
     /// The process has actually spawned, so it can be stopped.
     pub fn is_stoppable(&self) -> bool {
@@ -71,7 +71,7 @@ impl RunStatus {
     pub fn label(&self) -> &'static str {
         match self {
             RunStatus::Preparing => "Preparing…",
-            RunStatus::Held(_) => "Waiting…",
+            RunStatus::Held { .. } => "Waiting…",
             RunStatus::Running => "Running",
             RunStatus::Stopped => "Stopped",
             RunStatus::Errored(_) => "Error",
@@ -112,6 +112,14 @@ struct LaunchArgs {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PrepareArgs {
+    id: String,
+    keep: Option<SyncChoice>,
+    launch_anyway: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct InstanceArgs {
     instance_id: String,
 }
@@ -142,15 +150,13 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
         }
     });
 
-    let id = inst.id.clone();
-    leptos::task::spawn_local(async move {
-        // A check that fails only costs the warning, so the launch goes on.
-        let args = InstanceArgs { instance_id: id.clone() };
-        let elsewhere = ipc::call::<_, Option<RunningMarker>>("instance_running_elsewhere", args).await;
-        if let Ok(Some(marker)) = elsewhere {
-            set_status(registry, &id, RunStatus::Held(marker));
-        } else {
-            launch_registered(registry, id, false).await;
+    leptos::task::spawn_local(launch_registered(registry, inst.id.clone(), None, false));
+}
+
+fn push_log(registry: RunningRegistry, id: &str, line: String) {
+    registry.with_untracked(|list| {
+        if let Some(r) = list.iter().find(|r| r.id == id) {
+            r.push_log(line);
         }
     });
 }
@@ -164,9 +170,28 @@ fn set_status(registry: RunningRegistry, id: &str, status: RunStatus) {
     });
 }
 
-/// Run the backend launch for the run registered for `id`. With `launch_anyway`,
-/// also when another computer is running it.
-async fn launch_registered(registry: RunningRegistry, id: String, launch_anyway: bool) {
+/// Run the backend launch for the run registered for `id`, or hold it with a
+/// question. `keep` and `launch_anyway` are the user's answers so far.
+async fn launch_registered(registry: RunningRegistry, id: String, keep: Option<SyncChoice>, launch_anyway: bool) {
+    let takes_cloud = matches!(keep, Some(SyncChoice::Cloud(_)));
+    let args = PrepareArgs { id: id.clone(), keep, launch_anyway };
+    match ipc::call::<_, Option<LaunchQuestion>>("prepare_launch", args).await {
+        Ok(None) => {}
+        Ok(Some(question)) => {
+            set_status(registry, &id, RunStatus::Held { question, launch_anyway });
+            return;
+        }
+        // Not with the version that the user chose to replace.
+        Err(e) if takes_cloud => {
+            push_log(registry, &id, format!("Not launched: the other version could not be downloaded. {e}"));
+            set_status(registry, &id, RunStatus::Errored(e));
+            return;
+        }
+        // As without a connection, which must not keep anyone from playing.
+        Err(e) => push_log(registry, &id, format!(
+            "warning: could not get a newer version of this instance, so this computer's is launched: {e}"
+        )),
+    }
     let args = registry.with_untracked(|list| {
         list.iter().find(|r| r.id == id).map(|r| LaunchArgs {
             instance_id: r.id.clone(),
@@ -223,31 +248,31 @@ pub fn ago(seen: i64) -> String {
     }
 }
 
-/// Asks what to do with a launch held because another computer, sharing the
-/// instance through a synced folder, seems to be running it. One at a time.
+/// Asks what a held launch waits for: whether to play although another computer
+/// seems to run the instance, or which version to keep. One at a time.
 #[component]
-pub fn RunningElsewhereDialog(registry: RunningRegistry) -> impl IntoView {
+pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
     let held = Memo::new(move |_| {
         registry.with(|list| {
             list.iter().find_map(|r| match &r.status {
-                RunStatus::Held(marker) => Some((r.id.clone(), r.name.clone(), marker.clone())),
+                RunStatus::Held { question, launch_anyway } => {
+                    Some((r.id.clone(), r.name.clone(), question.clone(), *launch_anyway))
+                }
                 _ => None,
             })
         })
     });
     let cancel = move |_| {
-        let Some((id, _, marker)) = held.get_untracked() else { return };
-        registry.with_untracked(|list| {
-            if let Some(r) = list.iter().find(|r| r.id == id) {
-                r.push_log(format!("Not launched: it is running on {}.", marker.computer));
-            }
+        let Some((id, _, question, _)) = held.get_untracked() else { return };
+        push_log(registry, &id, match question {
+            LaunchQuestion::RunningElsewhere(marker) => format!("Not launched: it is running on {}.", marker.computer),
+            LaunchQuestion::Conflict(_) => "Not launched: no version was chosen.".to_string(),
         });
         set_status(registry, &id, RunStatus::Stopped);
     };
-    let launch_anyway = move |_| {
-        let Some((id, _, _)) = held.get_untracked() else { return };
-        set_status(registry, &id, RunStatus::Preparing);
-        leptos::task::spawn_local(launch_registered(registry, id, true));
+    let go_on = move |id: &str, keep: Option<SyncChoice>, launch_anyway: bool| {
+        set_status(registry, id, RunStatus::Preparing);
+        leptos::task::spawn_local(launch_registered(registry, id.to_string(), keep, launch_anyway));
     };
     let title = css! {
         margin: 0 0 8px 0;
@@ -260,35 +285,84 @@ pub fn RunningElsewhereDialog(registry: RunningRegistry) -> impl IntoView {
         opacity: 0.7;
         line-height: 1.5;
     };
-    view! {
-        <Show when=move || held.with(Option::is_some)>
+    let versions = css! {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    };
+
+    let running_elsewhere = move |id: String| view! {
+        <DialogFooter>
+            <Button variant=ButtonVariant::Secondary on_click=Callback::new(cancel)>
+                "Cancel"
+            </Button>
+            <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| go_on(&id, None, true))>
+                "Launch anyway"
+            </Button>
+        </DialogFooter>
+    };
+    let conflict = move |id: String, cloud: Vec<CloudInstance>, launch_anyway: bool| {
+        let version = move |label: String, keep: SyncChoice| {
+            let id = id.clone();
+            view! {
+                <Button
+                    variant=ButtonVariant::Secondary
+                    on_click=Callback::new(move |_| go_on(&id, Some(keep.clone()), launch_anyway))
+                >
+                    {label}
+                </Button>
+            }
+        };
+        let here = version("Keep this computer's".to_string(), SyncChoice::Here);
+        let others = cloud.into_iter().map(|cloud| {
+            let label = format!("Keep the one from {}, {}", cloud.synced_by, ago(cloud.synced_at));
+            version(label, SyncChoice::Cloud(cloud))
+        }).collect_view();
+        view! {
+            <div class=versions>{here}{others}</div>
+            <DialogFooter>
+                <Button variant=ButtonVariant::Secondary on_click=Callback::new(cancel)>
+                    "Cancel"
+                </Button>
+            </DialogFooter>
+        }
+    };
+    move || held.get().map(|(id, name, question, launch_anyway)| {
+        let (heading, about, answers) = match question {
+            LaunchQuestion::RunningElsewhere(marker) => (
+                "Running on another computer",
+                format!(
+                    "\"{name}\" was running on {} {}, and may still be, even if that \
+                     computer is asleep. Playing it here at the same time \
+                     makes two versions of its world that cannot be merged, \
+                     and progress in one of them can be lost.",
+                    marker.computer,
+                    ago(marker.seen),
+                ),
+                running_elsewhere(id).into_any(),
+            ),
+            LaunchQuestion::Conflict(cloud) => (
+                "Which version do you want to play?",
+                format!(
+                    "\"{name}\" has changed both here and on another computer. If you keep the \
+                     other one, this computer's is saved in .launcher/sync-backup until the next \
+                     download. If you keep this one, Google Drive holds the other until the next upload."
+                ),
+                conflict(id, cloud, launch_anyway).into_any(),
+            ),
+        };
+        view! {
             <DialogOverlay>
                 <DialogBox>
                     <div>
-                        <p class=title>"Running on another computer"</p>
-                        <p class=text>
-                            {move || held.get().map(|(_, name, marker)| format!(
-                                "\"{name}\" was running on {} {}, and may still be, even if that \
-                                 computer is asleep. Playing it here at the same time \
-                                 makes two versions of its world that the sync app cannot merge, \
-                                 and progress in one of them can be lost.",
-                                marker.computer,
-                                ago(marker.seen),
-                            ))}
-                        </p>
+                        <p class=title>{heading}</p>
+                        <p class=text>{about}</p>
                     </div>
-                    <DialogFooter>
-                        <Button variant=ButtonVariant::Secondary on_click=Callback::new(cancel)>
-                            "Cancel"
-                        </Button>
-                        <Button variant=ButtonVariant::Primary on_click=Callback::new(launch_anyway)>
-                            "Launch anyway"
-                        </Button>
-                    </DialogFooter>
+                    {answers}
                 </DialogBox>
             </DialogOverlay>
-        </Show>
-    }
+        }
+    })
 }
 
 fn plural(n: usize) -> &'static str {
@@ -699,7 +773,7 @@ pub fn ActivityDock(
                                     let dot = match &r.status {
                                         RunStatus::Errored(_) => dot_error,
                                         RunStatus::Running => dot_running,
-                                        RunStatus::Preparing | RunStatus::Held(_) => dot_preparing,
+                                        RunStatus::Preparing | RunStatus::Held { .. } => dot_preparing,
                                         RunStatus::Stopped => dot_stopped,
                                     };
                                     view! {

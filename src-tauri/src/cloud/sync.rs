@@ -133,11 +133,14 @@ fn decide<'a>(
 }
 
 /// Bring an instance and the cloud in step. The caller holds the instance's
-/// activity slot. `keep` answers an earlier [`SyncOutcome::Conflict`].
+/// activity slot. `keep` answers an earlier [`SyncOutcome::Conflict`]. With
+/// `launching`, changes made only here wait for a later sync, as uploading them
+/// would hold up the game, and count as up to date.
 pub async fn sync(
     cloud: &CloudFolder<'_>,
     instance_dir: &Path,
     keep: Option<&SyncChoice>,
+    launching: bool,
     report: &Report<'_>,
 ) -> Result<SyncOutcome, Error> {
     let dir = instance_dir.to_path_buf();
@@ -146,7 +149,7 @@ pub async fn sync(
         remove_dir(&dir.join(LAUNCHER_DIR).join(STAGING_DIR))
     })
     .await?;
-    let outcome = sync_instance(cloud, instance_dir, keep, report).await;
+    let outcome = sync_instance(cloud, instance_dir, keep, launching, report).await;
     let staging = instance_dir.join(LAUNCHER_DIR).join(STAGING_DIR);
     if let Err(e) = blocking(move || remove_dir(&staging)).await {
         warn!("cannot remove what a sync left behind: {e}");
@@ -173,6 +176,11 @@ pub async fn download_new(
     Ok(())
 }
 
+/// Whether the instance in `dir` is synced. `sync_all` is the launcher's setting.
+pub fn is_enabled(dir: &Path, sync_all: bool) -> Result<bool, Error> {
+    Ok(load_state(dir)?.enabled.unwrap_or(sync_all))
+}
+
 /// Whether the instance in `dir` is synced, and then whether the `cloud` has a
 /// newer revision of it. What changed here is not looked for, as that takes long.
 pub fn is_cloud_newer(dir: &Path, sync_all: bool, cloud: &CloudInstance) -> Result<Option<bool>, Error> {
@@ -185,6 +193,7 @@ async fn sync_instance(
     cloud: &CloudFolder<'_>,
     dir: &Path,
     keep: Option<&SyncChoice>,
+    launching: bool,
     report: &Report<'_>,
 ) -> Result<SyncOutcome, Error> {
     let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
@@ -216,6 +225,8 @@ async fn sync_instance(
     match decide(state.synced.as_ref().map(|s| &s.manifest), changed, &newest, keep) {
         Step::Nothing => Ok(SyncOutcome::UpToDate),
         Step::Ask => Ok(conflict(&newest, &state)),
+        // One the user chose is uploaded, or the question would come back.
+        Step::Upload if launching && keep.is_none() => Ok(SyncOutcome::UpToDate),
         Step::Upload => {
             let revision = upload(cloud, dir, &meta, &state, &current, &newest, report).await?;
             if publish(cloud, dir, &mut state, revision).await? {
@@ -742,8 +753,12 @@ mod tests {
         }
 
         async fn try_sync(&self, fake: &FakeDrive, keep: Option<SyncChoice>) -> Result<SyncOutcome, Error> {
+            self.run_sync(fake, keep, false).await
+        }
+
+        async fn run_sync(&self, fake: &FakeDrive, keep: Option<SyncChoice>, launching: bool) -> Result<SyncOutcome, Error> {
             let cloud = CloudFolder::open(&fake.drive).await?;
-            let outcome = sync(&cloud, &self.0, keep.as_ref(), &|_| {}).await;
+            let outcome = sync(&cloud, &self.0, keep.as_ref(), launching, &|_| {}).await;
             for left in [STAGING_DIR, READY_DIR] {
                 assert!(!self.0.join(LAUNCHER_DIR).join(left).exists(), "{left} is left");
             }
@@ -825,6 +840,27 @@ mod tests {
         assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "desktop 2");
         assert_eq!(laptop.backup("saves/World/level.dat").unwrap(), "laptop 2");
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+
+    #[tokio::test]
+    async fn a_launch_downloads_but_leaves_uploads_for_later() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("launch", &fake).await;
+        desktop.write("saves/World/level.dat", "day 2");
+        let before = fake.uploads();
+        assert_eq!(desktop.run_sync(&fake, None, true).await.unwrap(), SyncOutcome::UpToDate);
+        assert_eq!(fake.uploads(), before);
+        // The change is still known after the game.
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.run_sync(&fake, None, true).await.unwrap(), SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 2");
+
+        desktop.write("saves/World/level.dat", "desktop");
+        laptop.write("saves/World/level.dat", "laptop!");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert!(matches!(laptop.run_sync(&fake, None, true).await.unwrap(), SyncOutcome::Conflict(_)));
+        assert_eq!(laptop.run_sync(&fake, Some(SyncChoice::Here), true).await.unwrap(), SyncOutcome::Uploaded);
+        assert_eq!(laptop.run_sync(&fake, None, true).await.unwrap(), SyncOutcome::UpToDate);
     }
 
     #[tokio::test]
