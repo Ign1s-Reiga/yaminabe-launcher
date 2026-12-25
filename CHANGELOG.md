@@ -3,6 +3,14 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.6.5 — 2026-12-25
+
+- Security: an `instance.json` that a modpack left in an instance's folder
+  before 1.6.4 is renamed to `instance.json.unused`, so that it can't become
+  the instance's settings later.
+- An error while reading a drive can no longer replace an instance's settings
+  with such a file.
+
 ## 1.6.4 — 2026-12-25
 
 - Security: modpacks can no longer put their own `instance.json` into an
