@@ -137,6 +137,9 @@ pub fn SettingsPage() -> impl IntoView {
                                         </div>
                                     </SettingsProp>
                                 </SettingsSection>
+                                <SettingsSection id="cloud-sync" heading="Cloud Sync">
+                                    <GoogleDriveSection />
+                                </SettingsSection>
                                 <SettingsSection id="api-keys" heading="API Keys" save_state=save_state>
                                     <SettingsProp
                                         label="CurseForge"
@@ -159,9 +162,6 @@ pub fn SettingsPage() -> impl IntoView {
                 <SettingsSection id="accounts" heading="Accounts">
                     <AccountsSection />
                 </SettingsSection>
-                <SettingsSection id="google-drive" heading="Google Drive">
-                    <GoogleDriveSection />
-                </SettingsSection>
                 <SettingsSection id="updates" heading="Software Update">
                     <SoftwareUpdateSection />
                 </SettingsSection>
@@ -171,9 +171,9 @@ pub fn SettingsPage() -> impl IntoView {
                 <SidebarLabel>"On this page"</SidebarLabel>
                 <SidebarLink attr:href="#general">"General"</SidebarLink>
                 <SidebarLink attr:href="#instance">"Instance Defaults"</SidebarLink>
+                <SidebarLink attr:href="#cloud-sync">"Cloud Sync"</SidebarLink>
                 <SidebarLink attr:href="#api-keys">"API Keys"</SidebarLink>
                 <SidebarLink attr:href="#accounts">"Accounts"</SidebarLink>
-                <SidebarLink attr:href="#google-drive">"Google Drive"</SidebarLink>
                 <SidebarLink attr:href="#updates">"Software Update"</SidebarLink>
             </Sidebar>
         </div>
