@@ -124,7 +124,8 @@ has them.
 - **Before a launch:** check, and download if the cloud is newer. Changes made only
   here wait until the game ends, so that an upload does not hold it up.
 - **After the game ends:** upload what changed.
-- **"Sync now":** the same check at any time.
+- **"Sync now":** the same check by hand, but not while the game runs, also if the
+  launcher was restarted meanwhile.
 - **Offline:** the game launches anyway, after waiting at most 10 seconds for an
   answer, with a notice in its log. If both sides changed meanwhile, the next sync
   asks.

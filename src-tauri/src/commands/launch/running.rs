@@ -121,6 +121,13 @@ pub fn clear_own_markers(root: &Path) {
     }
 }
 
+/// Whether the instance's game may run on this computer without this launcher
+/// having started it, as after the launcher crashed. Asking takes a moment.
+pub fn outlived_launcher(instance_dir: &Path) -> bool {
+    let marker = marker_file(instance_dir, &crate::computer_name());
+    marker.exists() && may_still_run(&marker)
+}
+
 /// Whether the game that `marker` names may still run. So it is taken when that
 /// cannot be told, as a needless warning is better than none.
 fn may_still_run(marker: &Path) -> bool {
@@ -274,6 +281,8 @@ mod tests {
         let unreadable = left("unreadable", None, None);
         std::fs::write(&unreadable, "{").expect("write");
 
+        assert!(outlived_launcher(&root.join("playing")));
+        assert!(!outlived_launcher(&root.join("ended")) && !outlived_launcher(&root.join("none")));
         clear_own_markers(&root);
 
         let kept = [&preparing, &playing, &nameless, &reused, &ended, &unreadable].map(|path| path.exists());

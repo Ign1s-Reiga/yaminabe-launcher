@@ -20,7 +20,7 @@ use crate::cloud::sync;
 use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
 };
-use crate::commands::launch::{emit_log, last_elsewhere, running_elsewhere};
+use crate::commands::launch::{emit_log, last_elsewhere, outlived_launcher, running_elsewhere};
 use crate::json::{read_json, write_json};
 
 /// The user's sign-in, kept only in the system's credential store.
@@ -259,6 +259,14 @@ async fn run_sync(
     launching: bool,
 ) -> Result<SyncOutcome, Error> {
     let name = read_json::<InstanceMeta>(instance_meta_file(dir))?.name;
+    let game_runs = {
+        let dir = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || outlived_launcher(&dir)).await.map_err(std::io::Error::other)?
+    };
+    // It would be writing its world meanwhile.
+    if game_runs {
+        return Err(Error::Busy(format!("the game of '{name}' is still running. Close it, then sync")));
+    }
     // The activity dock only hears of a sync that has something to do.
     let reported = AtomicBool::new(false);
     let report = |step: &str| {
