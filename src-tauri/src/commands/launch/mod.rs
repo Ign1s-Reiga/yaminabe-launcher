@@ -29,7 +29,7 @@ use self::classpath::{build_classpath, extract_natives, find_main_class_jar, jar
 use self::game_log::{drain, Entry};
 use self::manifest::merge_manifest;
 use self::running::RunningHere;
-pub use self::running::{clear_own_markers, last_elsewhere, running_elsewhere};
+pub use self::running::{clear_own_markers, last_elsewhere, outlived_launcher, running_elsewhere};
 use crate::install_task::load_manifest;
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
