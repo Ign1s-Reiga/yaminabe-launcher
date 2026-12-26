@@ -11,7 +11,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 - A synced instance downloads what is newer before each launch, and uploads
   what changed after the game ends. "Sync now" does both at any time.
 - Choose for each instance which of its folders are synced, such as worlds,
-  configs and mods.
+  configs and mods. Folders that only some modpacks have, such as `kubejs`, are
+  included at first. Screenshots and backups are not.
 - The Library lists instances that are only in Google Drive, with a button to
   download them.
 - If an instance changed on two computers, or seems to be running on another
