@@ -29,6 +29,7 @@ Yaminabe Launcher/
 └── instances/<instance id>/
     ├── manifest-7.json
     ├── running-DESKTOP.json
+    ├── uploading-DESKTOP.json
     ├── launcher-7.tar.gz
     ├── saves-7.tar.gz
     ├── config-5.tar.gz
@@ -80,6 +81,11 @@ must not lose data:
 - After saving the registry, a launcher reads it again, and redoes its entry if
   that is gone.
 - An entry that is still missing is made again from the manifests.
+- While a computer uploads an instance, its `uploading-<computer>.json` locks it:
+  another computer that wants to upload gets told to try again later. Of two that
+  lock at once, the later one gives way. The lock is renewed every 2 minutes and
+  stops counting after 15, as when that computer crashed. It is a file of its own
+  and not a field here, where two computers could overwrite each other's.
 - A revision is published only if the cloud has none as new, and the launcher
   looks again right after. If another computer was faster, it asks which one to
   keep. Both are complete.
@@ -139,7 +145,8 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
   back and the download is dropped. The next sync downloads it again.
 - A swap that a crash cut short is finished at the next start, launch or sync.
 - An upload cut short after its manifest arrived is recognized as this computer's
-  own at the next sync, so it is no conflict.
+  own at the next sync, so it is no conflict, also if another computer has uploaded
+  the next one since.
 - An answer to the conflict question counts only for the versions it showed. If
   another computer has uploaded since, the question comes again.
 - After uploads at once, the chosen revision is published again as the only newest

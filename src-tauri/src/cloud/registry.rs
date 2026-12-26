@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::io::Cursor;
+use std::time::Duration;
 
 use log::warn;
 use serde::de::DeserializeOwned;
@@ -19,6 +20,11 @@ const FORMAT: u32 = 1;
 
 /// How often an entry is written again after another computer overwrote it.
 const MAX_SAVES: u32 = 4;
+
+/// How often an upload renews its lock, and how long one counts that is not
+/// renewed any more, as after a crash. The computers' clocks may differ a little.
+const LOCK_RENEWAL: Duration = Duration::from_secs(2 * 60);
+const LOCK_LIFETIME_MS: i64 = 15 * 60 * 1000;
 
 /// The list of the instances in the cloud. It is only an index: what counts are
 /// the manifests, from which [`CloudFolder::repair`] can make it again.
@@ -77,6 +83,16 @@ fn running_file(computer: &str) -> String {
     format!("running-{computer}.json")
 }
 
+/// Says that a computer is uploading the instance. Not a field of the registry, as
+/// two computers saving that at once would drop each other's lock.
+fn lock_file(computer: &str) -> String {
+    format!("uploading-{computer}.json")
+}
+
+fn marker_of(computer: &str) -> RunningMarker {
+    RunningMarker { computer: computer.to_string(), seen: now_ms(), pid: None, program: None }
+}
+
 /// The revision in a name such as `saves-7.tar.gz`.
 fn revision_in(name: &str, extension: &str) -> Option<u64> {
     name.strip_suffix(extension)?.rsplit_once('-')?.1.parse().ok()
@@ -127,7 +143,8 @@ impl<'a> CloudFolder<'a> {
             Some(file) => Target::Replace(&file.id),
             None => Target::New { folder: &self.root, name: REGISTRY_FILE },
         };
-        self.write(target, registry).await
+        self.write(target, registry).await?;
+        Ok(())
     }
 
     /// Bring the registry in line with the manifests and return it. This adds an
@@ -176,6 +193,61 @@ impl<'a> CloudFolder<'a> {
             Some(revision) => self.manifests(&files, revision).await,
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Whether a revision was published, also if a later one is there by now.
+    pub async fn has(&self, manifest: &Manifest) -> Result<bool, Error> {
+        let files = self.drive.list(&self.instance_folder(&manifest.instance.id).await?).await?;
+        Ok(self.manifests(&files, manifest.instance.revision).await?.contains(manifest))
+    }
+
+    /// Do `work`, which uploads an instance, while other computers can't. Fails if
+    /// one of them is uploading it already.
+    pub async fn locked<T>(
+        &self,
+        id: &str,
+        computer: &str,
+        work: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        let folder = self.instance_folder(id).await?;
+        let name = lock_file(computer);
+        // Left by a crash.
+        for old in self.drive.list(&folder).await?.iter().filter(|f| f.name == name) {
+            self.drive.delete(&old.id).await?;
+        }
+        let lock = self.write(Target::New { folder: &folder, name: &name }, &marker_of(computer)).await?.id;
+        let renew = async {
+            loop {
+                tokio::time::sleep(LOCK_RENEWAL).await;
+                if let Err(e) = self.write(Target::Replace(&lock), &marker_of(computer)).await {
+                    warn!("cannot renew the lock of '{id}' in the cloud: {e}");
+                }
+            }
+        };
+        let done = match self.locked_before(&folder, &lock).await {
+            Ok(None) => tokio::select! {
+                done = work => done,
+                () = renew => unreachable!("it does not end"),
+            },
+            Ok(Some(other)) => Err(Error::Busy(format!(
+                "{other} is uploading this instance. Try again when it is done, or in 15 minutes if it was switched off"
+            ))),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = self.drive.delete(&lock).await {
+            warn!("cannot remove the lock of '{id}' in the cloud, which other computers now wait for: {e}");
+        }
+        done
+    }
+
+    /// The computer whose lock on an instance is older than `lock` and still counts.
+    /// Of two that lock at once, only the later one so gives way.
+    async fn locked_before(&self, folder: &str, lock: &str) -> Result<Option<String>, Error> {
+        let files = self.drive.list(folder).await?;
+        let earlier = files.iter().take_while(|f| f.id != lock).filter(|f| f.name.starts_with("uploading-"));
+        let now = now_ms();
+        let holder = self.markers(earlier).await.into_iter().find(|m| (now - m.seen).abs() < LOCK_LIFETIME_MS);
+        Ok(holder.map(|marker| marker.computer))
     }
 
     async fn manifests(&self, files: &[DriveFile], revision: u64) -> Result<Vec<Manifest>, Error> {
@@ -253,16 +325,20 @@ impl<'a> CloudFolder<'a> {
     /// The markers of the computers that run an instance, or did until a crash.
     pub async fn running(&self, id: &str) -> Result<Vec<RunningMarker>, Error> {
         let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        Ok(self.markers(files.iter().filter(|f| f.name.starts_with("running-"))).await)
+    }
+
+    async fn markers(&self, files: impl Iterator<Item = &DriveFile>) -> Vec<RunningMarker> {
         let mut markers = Vec::new();
-        for file in files.iter().filter(|f| f.name.starts_with("running-")) {
-            // It may be deleted meanwhile, and is only for a warning.
+        for file in files {
+            // It may be deleted meanwhile, which says the same as none.
             let marker = self.drive.read(&file.id).await.and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
             match marker {
                 Ok(marker) => markers.push(marker),
                 Err(e) => warn!("cannot read {} in the cloud: {e}", file.name),
             }
         }
-        Ok(markers)
+        markers
     }
 
     /// Say that `computer` runs an instance since now, or no longer does.
@@ -273,8 +349,7 @@ impl<'a> CloudFolder<'a> {
         let name = running_file(computer);
         let old: Vec<DriveFile> = self.drive.list(&folder).await?.into_iter().filter(|f| f.name == name).collect();
         if runs {
-            let marker = RunningMarker { computer: computer.to_string(), seen: now_ms(), pid: None, program: None };
-            self.write(Target::New { folder: &folder, name: &name }, &marker).await?;
+            self.write(Target::New { folder: &folder, name: &name }, &marker_of(computer)).await?;
         }
         for file in old {
             self.drive.delete(&file.id).await?;
@@ -291,11 +366,10 @@ impl<'a> CloudFolder<'a> {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    async fn write<T: Serialize>(&self, target: Target<'_>, value: &T) -> Result<(), Error> {
+    async fn write<T: Serialize>(&self, target: Target<'_>, value: &T) -> Result<DriveFile, Error> {
         let bytes = serde_json::to_vec_pretty(value)?;
         let (size, sha1) = (bytes.len() as u64, sha1_hex(&bytes));
-        self.drive.upload(target, &mut Cursor::new(bytes), size, &sha1, |_| {}).await?;
-        Ok(())
+        self.drive.upload(target, &mut Cursor::new(bytes), size, &sha1, |_| {}).await
     }
 }
 
@@ -427,6 +501,32 @@ mod tests {
         assert_eq!(computers().await, ["LAPTOP"]);
         fake.overwrite("running-LAPTOP.json", b"cut off");
         assert!(computers().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_one_computer_uploads_an_instance_at_a_time() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let upload = async |computer: &str| cloud.locked("1", computer, async { Ok(()) }).await;
+        let locks = || fake.names().iter().filter(|n| n.starts_with("uploading-")).count();
+
+        let meanwhile = cloud.locked("1", "DESKTOP", async { Ok(upload("LAPTOP").await) }).await.unwrap();
+        assert!(matches!(meanwhile, Err(Error::Busy(why)) if why.contains("DESKTOP")));
+        assert_eq!(locks(), 0);
+        // Also a failed upload gives it free.
+        assert!(cloud.locked("1", "DESKTOP", async { Err::<(), _>(Error::Cloud("full".into())) }).await.is_err());
+        upload("LAPTOP").await.unwrap();
+
+        // Left by a crash: the computer itself goes on at once, others after a while.
+        let folder = cloud.instance_folder("1").await.unwrap();
+        let left = |seen| serde_json::to_vec(&RunningMarker { seen, ..marker_of("DESKTOP") }).unwrap();
+        fake.add(&folder, &lock_file("DESKTOP"), &left(now_ms()));
+        assert!(upload("LAPTOP").await.is_err());
+        fake.overwrite(&lock_file("DESKTOP"), &left(now_ms() - LOCK_LIFETIME_MS));
+        upload("LAPTOP").await.unwrap();
+        fake.overwrite(&lock_file("DESKTOP"), &left(now_ms()));
+        upload("DESKTOP").await.unwrap();
+        assert_eq!(locks(), 0);
     }
 
     #[tokio::test]
