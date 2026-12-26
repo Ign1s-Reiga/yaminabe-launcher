@@ -209,7 +209,10 @@ async fn sync_instance(
     let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
     let mut state = load_state(dir)?;
     let newest = cloud.newest(&meta.id).await?;
-    if state.publishing.as_ref().is_some_and(|p| newest.contains(&p.manifest)) {
+    // Another computer may have uploaded a later one since.
+    if let Some(p) = &state.publishing
+        && (newest.contains(&p.manifest) || cloud.has(&p.manifest).await?)
+    {
         state.synced = state.publishing.take();
         save_state(dir, &state)?;
         if let [only] = &newest[..] {
@@ -247,8 +250,11 @@ async fn sync_instance(
         // One the user chose is uploaded, or the question would come back.
         Step::Upload if launching && keep.is_none() => Ok(SyncOutcome::UpToDate),
         Step::Upload => {
-            let revision = upload(cloud, dir, &meta, &state, &current, &newest, report).await?;
-            if publish(cloud, dir, &mut state, revision).await? {
+            let work = async {
+                let revision = upload(cloud, dir, &meta, &state, &current, &newest, report).await?;
+                publish(cloud, dir, &mut state, revision).await
+            };
+            if cloud.locked(&meta.id, &crate::computer_name(), work).await? {
                 return Ok(SyncOutcome::Uploaded);
             }
             Ok(conflict(&cloud.newest(&meta.id).await?, &state))
@@ -265,7 +271,8 @@ async fn sync_instance(
                     synced_by: crate::computer_name(),
                     ..manifest.instance.clone()
                 };
-                if !publish(cloud, dir, &mut state, revision).await? {
+                let work = publish(cloud, dir, &mut state, revision);
+                if !cloud.locked(&meta.id, &crate::computer_name(), work).await? {
                     return Ok(conflict(&cloud.newest(&meta.id).await?, &state));
                 }
             }
@@ -895,8 +902,8 @@ mod tests {
 
         desktop.write("saves/World/level.dat", "day 2");
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
-        // Only the changed folder, the manifest and the registry.
-        assert_eq!(fake.uploads(), before + 3);
+        // Only the lock, the changed folder, the manifest and the registry.
+        assert_eq!(fake.uploads(), before + 4);
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 2");
         assert_eq!(laptop.backup("saves/World/level.dat").unwrap(), "day 1");
@@ -1007,13 +1014,13 @@ mod tests {
         let (desktop, laptop) = in_step("broken", &fake).await;
         desktop.write("saves/World/level.dat", "day 2");
         desktop.write("config/a.toml", "a");
-        for allowed in 0..3 {
+        for allowed in 0..4 {
             fake.refuse_uploads_after(allowed);
             assert!(desktop.try_sync(&fake, None).await.is_err(), "{allowed}");
             assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate, "{allowed}");
         }
         // The manifest arrives, but the registry does not: no conflict with itself.
-        fake.refuse_uploads_after(3);
+        fake.refuse_uploads_after(4);
         assert!(desktop.try_sync(&fake, None).await.is_err());
         fake.refuse_uploads_after(u32::MAX);
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
@@ -1021,6 +1028,17 @@ mod tests {
         assert_eq!(cloud.registry().await.unwrap().instances[0].revision, 2);
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(laptop.read("config/a.toml").unwrap(), "a");
+
+        // Also if the other computer uploads before this one looks again.
+        desktop.write("saves/World/level.dat", "day 3 of the desktop");
+        fake.refuse_uploads_after(3);
+        assert!(desktop.try_sync(&fake, None).await.is_err());
+        fake.refuse_uploads_after(u32::MAX);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        laptop.write("saves/World/level.dat", "day 4");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(desktop.read("saves/World/level.dat").unwrap(), "day 4");
     }
 
     #[tokio::test]
