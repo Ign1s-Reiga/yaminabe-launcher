@@ -1,0 +1,940 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
+
+use log::{info, warn};
+use serde::{Deserialize, Serialize};
+use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, SyncChoice, SyncOutcome};
+use yaminabe_launcher_shared::error::Error;
+use super::drive::Target;
+use super::registry::{ArchiveRef, CloudFolder, Manifest, archive_name};
+use crate::archive::{self, Archive, is_instance_record, is_plain_name};
+use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file, is_launcher_dir};
+use crate::commands::launch::now_ms;
+use crate::http_utils::sha1_hex;
+use crate::json::{read_json, read_json_or_default, replace_file, write_json};
+
+/// What an instance syncs until the user chooses otherwise.
+const DEFAULT_FOLDERS: [&str; 6] = ["saves", "config", "mods", "resourcepacks", "shaderpacks", "options.txt"];
+
+/// All of these are in `.launcher/`, so on the instance's drive, where moving a
+/// folder is one step.
+const STATE_FILE: &str = "sync.json";
+/// Files on their way up or down. Worthless after a sync that failed.
+const STAGING_DIR: &str = "sync-staging";
+/// A download that is complete, and is being swapped with the instance's files.
+const READY_DIR: &str = "sync-ready";
+/// What the last download replaced.
+const BACKUP_DIR: &str = "sync-backup";
+
+const SWAP_FILE: &str = "swap.json";
+
+/// Gets each step of a sync, in words for the user.
+pub type Report<'a> = dyn Fn(&str) + Send + Sync + 'a;
+
+/// What this computer knows about an instance's sync.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncState {
+    /// The files and folders the user wants to sync.
+    folders: Vec<String>,
+    /// The revision this computer last had in common with the cloud.
+    synced: Option<Revision>,
+    /// One being published. It becomes `synced` if the cloud turns out to have
+    /// it, as after a crash in between.
+    publishing: Option<Revision>,
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        SyncState { folders: DEFAULT_FOLDERS.map(String::from).into(), synced: None, publishing: None }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Revision {
+    manifest: Manifest,
+    /// The state of each synced path that exists, by which a change is noticed.
+    fingerprints: Fingerprints,
+}
+
+type Fingerprints = BTreeMap<String, String>;
+
+impl Revision {
+    /// The archive of `path`, if `path` is still as it was in this revision.
+    fn unchanged(&self, path: &str, current: &Fingerprints) -> Option<&ArchiveRef> {
+        let same = current.contains_key(path) && self.fingerprints.get(path) == current.get(path);
+        archive_of(&self.manifest, path).filter(|_| same)
+    }
+}
+
+fn archive_of<'a>(manifest: &'a Manifest, path: &str) -> Option<&'a ArchiveRef> {
+    manifest.archives.iter().find(|a| a.path == path)
+}
+
+/// What a finished download still has to do. Kept beside it, so that a swap cut
+/// short by a crash can be finished.
+#[derive(Serialize, Deserialize)]
+struct Swap {
+    /// Paths that `new/` holds.
+    replaced: Vec<String>,
+    /// Paths that the revision no longer has.
+    removed: Vec<String>,
+    state: SyncState,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step<'a> {
+    Nothing,
+    Upload,
+    Download(&'a Manifest),
+    Ask,
+}
+
+/// Choose what to do, given whether this computer changed something and the
+/// cloud's newest revision, of which there are several after uploads at once.
+fn decide<'a>(
+    synced: Option<&Manifest>,
+    changed: bool,
+    newest: &'a [Manifest],
+    keep: Option<&SyncChoice>,
+) -> Step<'a> {
+    let in_step = matches!(newest, [only] if Some(only) == synced);
+    if in_step && !changed {
+        return Step::Nothing;
+    }
+    match keep {
+        Some(SyncChoice::Here) => return Step::Upload,
+        // Another computer may have uploaded since the question.
+        Some(SyncChoice::Cloud(chosen)) => {
+            return newest.iter().find(|m| m.instance == *chosen).map_or(Step::Ask, Step::Download);
+        }
+        None => {}
+    }
+    match newest {
+        // Never uploaded, or the user deleted it in Google Drive.
+        [] => Step::Upload,
+        _ if in_step => Step::Upload,
+        // An older one than before is Google not showing the newest yet, or the
+        // user having deleted that.
+        [only] if !changed && synced.is_some_and(|s| s.instance.revision < only.instance.revision) => Step::Download(only),
+        _ => Step::Ask,
+    }
+}
+
+/// Bring an instance and the cloud in step. The caller holds the instance's
+/// activity slot. `keep` answers an earlier [`SyncOutcome::Conflict`].
+pub async fn sync(
+    cloud: &CloudFolder<'_>,
+    instance_dir: &Path,
+    keep: Option<&SyncChoice>,
+    report: &Report<'_>,
+) -> Result<SyncOutcome, Error> {
+    let dir = instance_dir.to_path_buf();
+    blocking(move || {
+        finish_swap(&dir)?;
+        remove_dir(&dir.join(LAUNCHER_DIR).join(STAGING_DIR))
+    })
+    .await?;
+    let outcome = sync_instance(cloud, instance_dir, keep, report).await;
+    let staging = instance_dir.join(LAUNCHER_DIR).join(STAGING_DIR);
+    if let Err(e) = blocking(move || remove_dir(&staging)).await {
+        warn!("cannot remove what a sync left behind: {e}");
+    }
+    outcome
+}
+
+async fn sync_instance(
+    cloud: &CloudFolder<'_>,
+    dir: &Path,
+    keep: Option<&SyncChoice>,
+    report: &Report<'_>,
+) -> Result<SyncOutcome, Error> {
+    let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
+    let mut state = load_state(dir)?;
+    let newest = cloud.newest(&meta.id).await?;
+    if state.publishing.as_ref().is_some_and(|p| newest.contains(&p.manifest)) {
+        state.synced = state.publishing.take();
+        save_state(dir, &state)?;
+        if let [only] = &newest[..] {
+            cloud.save_entry(&only.instance).await?;
+        }
+    }
+
+    let mut paths = synced_paths(&state.folders);
+    for manifest in &newest {
+        if manifest.instance.id != meta.id {
+            return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", manifest.instance.name)));
+        }
+        check_folders(&manifest.instance.folders)?;
+        paths.extend(manifest.instance.folders.iter().cloned());
+    }
+    let current = {
+        let (dir, paths) = (dir.to_path_buf(), paths.clone());
+        blocking(move || fingerprints(&dir, &paths)).await?
+    };
+    // A folder new in the cloud also counts as changed if this computer has one.
+    let changed = state.synced.as_ref().is_none_or(|synced| {
+        synced.manifest.instance.folders != state.folders
+            || paths.iter().any(|path| current.get(path) != synced.fingerprints.get(path))
+    });
+
+    match decide(state.synced.as_ref().map(|s| &s.manifest), changed, &newest, keep) {
+        Step::Nothing => Ok(SyncOutcome::UpToDate),
+        Step::Ask => Ok(conflict(&newest, &state)),
+        Step::Upload => {
+            let revision = upload(cloud, dir, &meta, &state, &current, &newest, report).await?;
+            if publish(cloud, dir, &mut state, revision).await? {
+                return Ok(SyncOutcome::Uploaded);
+            }
+            Ok(conflict(&cloud.newest(&meta.id).await?, &state))
+        }
+        Step::Download(manifest) => {
+            let mut state = download(cloud, dir, &state, &current, manifest, report).await?;
+            if newest.len() > 1 {
+                // Published again as the only newest one, so that no other
+                // computer has to choose as well.
+                let mut revision = state.synced.clone().expect("a download sets it");
+                revision.manifest.instance = CloudInstance {
+                    revision: manifest.instance.revision + 1,
+                    synced_at: now_ms(),
+                    synced_by: crate::computer_name(),
+                    ..manifest.instance.clone()
+                };
+                if !publish(cloud, dir, &mut state, revision).await? {
+                    return Ok(conflict(&cloud.newest(&meta.id).await?, &state));
+                }
+            }
+            Ok(SyncOutcome::Downloaded)
+        }
+    }
+}
+
+/// The question for the user, without the revision this computer has itself.
+fn conflict(newest: &[Manifest], state: &SyncState) -> SyncOutcome {
+    let own = [&state.synced, &state.publishing].map(|r| r.as_ref().map(|r| &r.manifest));
+    SyncOutcome::Conflict(newest.iter().filter(|m| !own.contains(&Some(*m))).map(|m| m.instance.clone()).collect())
+}
+
+fn state_file(dir: &Path) -> std::path::PathBuf {
+    dir.join(LAUNCHER_DIR).join(STATE_FILE)
+}
+
+fn load_state(dir: &Path) -> Result<SyncState, Error> {
+    match read_json_or_default(state_file(dir)) {
+        // As if never synced, which asks before it replaces anything.
+        Err(Error::ParseJson(e)) => {
+            warn!("the sync state of {} is damaged: {e}", dir.display());
+            Ok(SyncState::default())
+        }
+        state => state,
+    }
+}
+
+fn save_state(dir: &Path, state: &SyncState) -> Result<(), Error> {
+    write_json(state_file(dir), state)
+}
+
+/// The folders to sync, and always the launcher's record of the instance.
+fn synced_paths(folders: &[String]) -> BTreeSet<String> {
+    folders.iter().cloned().chain([LAUNCHER_DIR.to_string()]).collect()
+}
+
+/// Refuse folders from the cloud that would lead out of the instance, into the
+/// launcher's own folder, or to the same place twice.
+fn check_folders(folders: &[String]) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    match folders.iter().find(|f| !is_plain_name(f) || is_launcher_dir(f) || !seen.insert(f.to_lowercase())) {
+        Some(folder) => Err(Error::Invalid(format!("the cloud's list of folders holds '{folder}'"))),
+        None => Ok(()),
+    }
+}
+
+/// Whether a swap may touch `path`: a file or folder of the instance, or one of
+/// the launcher's records.
+fn is_swap_path(path: &str) -> bool {
+    match path.split_once('/') {
+        Some((dir, record)) => dir == LAUNCHER_DIR && is_plain_name(record) && is_instance_record(record),
+        None => is_plain_name(path) && !is_launcher_dir(path),
+    }
+}
+
+/// Upload what changed. The result does not count until it is published.
+async fn upload(
+    cloud: &CloudFolder<'_>,
+    dir: &Path,
+    meta: &InstanceMeta,
+    state: &SyncState,
+    current: &Fingerprints,
+    newest: &[Manifest],
+    report: &Report<'_>,
+) -> Result<Revision, Error> {
+    let synced = state.synced.as_ref();
+    let last = newest.iter().chain(synced.map(|s| &s.manifest)).map(|m| m.instance.revision).max();
+    let revision = last.unwrap_or(0) + 1;
+    let folder = cloud.instance_folder(&meta.id).await?;
+    let mut archives = Vec::new();
+    let mut fingerprints = Fingerprints::new();
+    for path in synced_paths(&state.folders) {
+        let Some(fingerprint) = current.get(&path) else { continue };
+        // Only the newest revision's archives are sure not to be cleaned away.
+        let known = synced
+            .and_then(|s| s.unchanged(&path, current))
+            .filter(|known| newest.iter().any(|m| m.archives.contains(known)));
+        archives.push(match known {
+            Some(known) => known.clone(),
+            None => upload_path(cloud, dir, &folder, &path, revision, report).await?,
+        });
+        fingerprints.insert(path, fingerprint.clone());
+    }
+    let instance = CloudInstance {
+        id: meta.id.clone(),
+        name: meta.name.clone(),
+        game_version: meta.game_version.clone(),
+        mod_loader: meta.mod_loader.clone(),
+        folders: state.folders.clone(),
+        revision,
+        synced_at: now_ms(),
+        synced_by: crate::computer_name(),
+    };
+    Ok(Revision { manifest: Manifest::new(instance, archives), fingerprints })
+}
+
+async fn upload_path(
+    cloud: &CloudFolder<'_>,
+    dir: &Path,
+    folder: &str,
+    path: &str,
+    revision: u64,
+    report: &Report<'_>,
+) -> Result<ArchiveRef, Error> {
+    report(&format!("Packing {}", label(path)));
+    let staging = dir.join(LAUNCHER_DIR).join(STAGING_DIR);
+    let packed = staging.join("upload.tar.gz");
+    let Archive { size, sha1 } = {
+        let (dir, path, packed) = (dir.to_path_buf(), path.to_string(), packed.clone());
+        blocking(move || {
+            fs::create_dir_all(&staging)?;
+            archive::pack(&dir, &path, &packed)
+        })
+        .await?
+    };
+    // Without the dot, as some systems hide such files.
+    let name = archive_name(path.trim_start_matches('.'), revision);
+    let mut file = tokio::fs::File::open(&packed).await?;
+    let progress = percent(report, format!("Uploading {}", label(path)), size);
+    let uploaded = cloud.drive.upload(Target::New { folder, name: &name }, &mut file, size, &sha1, progress).await?;
+    drop(file);
+    tokio::fs::remove_file(&packed).await?;
+    Ok(ArchiveRef { path: path.to_string(), file_id: uploaded.id, size, sha1 })
+}
+
+/// Make an uploaded revision count. `false` is a conflict.
+async fn publish(cloud: &CloudFolder<'_>, dir: &Path, state: &mut SyncState, revision: Revision) -> Result<bool, Error> {
+    let manifest = revision.manifest.clone();
+    state.publishing = Some(revision);
+    save_state(dir, state)?;
+    if !cloud.publish(&manifest).await? {
+        return Ok(false);
+    }
+    state.synced = state.publishing.take();
+    save_state(dir, state)?;
+    if let Err(e) = cloud.clean(&manifest.instance.id).await {
+        warn!("cannot delete old revisions of '{}': {e}", manifest.instance.name);
+    }
+    Ok(true)
+}
+
+/// Download what `manifest` has different, then swap it in. Until all of it has
+/// arrived, the instance stays as it is.
+async fn download(
+    cloud: &CloudFolder<'_>,
+    dir: &Path,
+    state: &SyncState,
+    current: &Fingerprints,
+    manifest: &Manifest,
+    report: &Report<'_>,
+) -> Result<SyncState, Error> {
+    if archive_of(manifest, LAUNCHER_DIR).is_none() {
+        return Err(Error::Invalid("the cloud's revision has no instance settings".into()));
+    }
+    let staging = dir.join(LAUNCHER_DIR).join(STAGING_DIR);
+    let new = staging.join("new");
+    fs::create_dir_all(&new)?;
+    let mut fingerprints = Fingerprints::new();
+    let (mut replaced, mut removed) = (Vec::new(), Vec::new());
+    for path in synced_paths(&manifest.instance.folders) {
+        let Some(archive) = archive_of(manifest, &path) else {
+            if current.contains_key(&path) {
+                removed.push(path);
+            }
+            continue;
+        };
+        if state.synced.as_ref().and_then(|s| s.unchanged(&path, current)) == Some(archive) {
+            fingerprints.insert(path.clone(), current[&path].clone());
+            continue;
+        }
+        let packed = staging.join("download.tar.gz");
+        let progress = percent(report, format!("Downloading {}", label(&path)), archive.size);
+        cloud.drive.download(&archive.file_id, archive.size, &packed, progress).await?;
+        report(&format!("Unpacking {}", label(&path)));
+        let expected = Archive { size: archive.size, sha1: archive.sha1.clone() };
+        let (name, new, out) = (path.clone(), new.clone(), staging.join("out"));
+        let fingerprint = blocking(move || {
+            archive::unpack(&packed, &name, &expected, &out)?;
+            fs::remove_file(&packed)?;
+            replace_file(&out.join(&name), &new.join(&name))?;
+            fs::remove_dir(&out)?;
+            if name != LAUNCHER_DIR {
+                return fingerprint(&new, &name);
+            }
+            Ok(None)
+        })
+        .await?;
+        if path != LAUNCHER_DIR {
+            fingerprints.extend(fingerprint.map(|f| (path.clone(), f)));
+            replaced.push(path);
+            continue;
+        }
+        // The folder itself stays, as it also holds what is this computer's own.
+        keep_own_settings(dir, &staging.join("new"), &manifest.instance.id)?;
+        fingerprints.extend(self::fingerprint(&staging.join("new"), LAUNCHER_DIR)?.map(|f| (path, f)));
+        let arrived = records(&staging.join("new"))?;
+        let outdated = records(dir)?.into_iter().filter(|name| !arrived.contains(name));
+        removed.extend(outdated.map(|name| format!("{LAUNCHER_DIR}/{name}")));
+        replaced.extend(arrived.iter().map(|name| format!("{LAUNCHER_DIR}/{name}")));
+    }
+    let state = SyncState {
+        folders: manifest.instance.folders.clone(),
+        synced: Some(Revision { manifest: manifest.clone(), fingerprints }),
+        publishing: None,
+    };
+    let swap = Swap { replaced, removed, state: state.clone() };
+    let dir = dir.to_path_buf();
+    blocking(move || {
+        write_json(staging.join(SWAP_FILE), &swap)?;
+        replace_file(&staging, &dir.join(LAUNCHER_DIR).join(READY_DIR))?;
+        finish_swap(&dir)
+    })
+    .await?;
+    Ok(state)
+}
+
+/// The names of the launcher's files that describe the instance.
+fn records(dir: &Path) -> Result<BTreeSet<String>, Error> {
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(dir.join(LAUNCHER_DIR))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_instance_record(&name) && entry.file_type()?.is_file() {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Another computer's Java path and memory may not fit this one.
+fn keep_own_settings(dir: &Path, new: &Path, id: &str) -> Result<(), Error> {
+    let own: InstanceMeta = read_json(instance_meta_file(dir))?;
+    let mut meta: InstanceMeta = read_json(instance_meta_file(new))?;
+    if meta.id != id {
+        return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", meta.name)));
+    }
+    meta.jre_path = own.jre_path;
+    meta.ram_mb = own.ram_mb;
+    write_json(instance_meta_file(new), &meta)
+}
+
+/// Swap a complete download with the instance's files, and keep those as the
+/// backup. Does nothing without one. Each step can be done again, so this also
+/// finishes a swap that was cut short. Nothing may use the instance before.
+pub fn finish_swap(dir: &Path) -> Result<(), Error> {
+    let launcher = dir.join(LAUNCHER_DIR);
+    let ready = launcher.join(READY_DIR);
+    if !ready.try_exists()? {
+        return Ok(());
+    }
+    let swap: Swap = read_json(ready.join(SWAP_FILE))?;
+    // The instance's folder can be shared or copied, so its files are not trusted.
+    if let Some(path) = swap.replaced.iter().chain(&swap.removed).find(|path| !is_swap_path(path)) {
+        return Err(Error::Invalid(format!("an unfinished sync holds the path '{path}'")));
+    }
+    let (new, old) = (ready.join("new"), ready.join("old"));
+    // Made only once needed, as its absence says that it is the backup already.
+    let set_aside = |path: &str| {
+        let to = old.join(path);
+        fs::create_dir_all(to.parent().unwrap_or(&old)).map(|()| to)
+    };
+    for path in &swap.replaced {
+        let (from, to) = (new.join(path), dir.join(path));
+        // Already moved, before the swap was cut short.
+        if !from.try_exists()? {
+            continue;
+        }
+        if to.is_file() && from.is_file() {
+            // Copied, so that instance.json is never missing.
+            fs::copy(&to, set_aside(path)?)?;
+        } else if to.try_exists()? {
+            replace_file(&to, &set_aside(path)?)?;
+        }
+        replace_file(&from, &to)?;
+    }
+    for path in &swap.removed {
+        if dir.join(path).try_exists()? {
+            replace_file(&dir.join(path), &set_aside(path)?)?;
+        }
+    }
+    write_json(launcher.join(STATE_FILE), &swap.state)?;
+    if old.try_exists()? {
+        let backup = launcher.join(BACKUP_DIR);
+        remove_dir(&backup)?;
+        replace_file(&old, &backup)?;
+    }
+    // Renamed first: a half removed one could not be read again.
+    let staging = launcher.join(STAGING_DIR);
+    replace_file(&ready, &staging)?;
+    if let Err(e) = remove_dir(&staging) {
+        warn!("cannot remove {}: {e}", staging.display());
+    }
+    info!("swapped in the synced files of {}", dir.display());
+    Ok(())
+}
+
+/// Finish the swaps that a crash or shutdown cut short in the instances under
+/// `root`. One that fails is tried again before a launch or sync.
+pub fn finish_swaps(root: &Path) {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if let Err(e) = finish_swap(&entry.path()) {
+            warn!("cannot finish the sync of {}: {e}", entry.path().display());
+        }
+    }
+}
+
+fn remove_dir(path: &Path) -> Result<(), Error> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+fn fingerprints(dir: &Path, paths: &BTreeSet<String>) -> Result<Fingerprints, Error> {
+    let mut found = Fingerprints::new();
+    for path in paths {
+        if let Some(fingerprint) = fingerprint(dir, path)? {
+            found.insert(path.clone(), fingerprint);
+        }
+    }
+    Ok(found)
+}
+
+/// A hash that changes with the file or folder `name`, or `None` without one.
+/// Reading whole worlds would take too long, so it goes by sizes and times. The
+/// launcher's records are few, and are often saved without a change, so there
+/// the content counts, without what belongs to this computer.
+fn fingerprint(dir: &Path, name: &str) -> Result<Option<String>, Error> {
+    let mut listing = String::new();
+    if name == LAUNCHER_DIR {
+        for record in records(dir)? {
+            let bytes = if record == "instance.json" {
+                let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
+                serde_json::to_vec(&InstanceMeta { jre_path: String::new(), ram_mb: 0, ..meta })?
+            } else {
+                fs::read(dir.join(LAUNCHER_DIR).join(&record))?
+            };
+            listing.push_str(&format!("{record}\n{}\n", sha1_hex(&bytes)));
+        }
+    } else {
+        match fs::symlink_metadata(dir.join(name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            meta => list(&dir.join(name), name, &meta?, &mut listing)?,
+        }
+    }
+    Ok(Some(sha1_hex(listing.as_bytes())))
+}
+
+fn list(path: &Path, name: &str, meta: &fs::Metadata, listing: &mut String) -> Result<(), Error> {
+    if !meta.is_dir() {
+        let time = meta.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        listing.push_str(&format!("{name}\n{} {time}\n", meta.len()));
+        return Ok(());
+    }
+    listing.push_str(&format!("{name}/\n"));
+    let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = format!("{name}/{}", entry.file_name().to_string_lossy());
+        list(&entry.path(), &name, &entry.metadata()?, listing)?;
+    }
+    Ok(())
+}
+
+fn label(path: &str) -> &str {
+    if path == LAUNCHER_DIR { "settings" } else { path }
+}
+
+/// Report a transfer's progress, but only once for each percent.
+fn percent(report: &Report<'_>, step: String, size: u64) -> impl Fn(u64) + Send + Sync {
+    let last = AtomicU64::new(u64::MAX);
+    move |done| {
+        let percent = done * 100 / size.max(1);
+        if last.swap(percent, Ordering::Relaxed) != percent {
+            report(&format!("{step}: {percent}%"));
+        }
+    }
+}
+
+/// Run file work that takes long off the async threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
+    tokio::task::spawn_blocking(work).await.map_err(std::io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::fake::FakeDrive;
+    use std::path::PathBuf;
+
+    /// A computer's folder of the instance "1", removed when dropped.
+    struct Computer(PathBuf);
+
+    impl Drop for Computer {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    impl Computer {
+        fn new(test: &str, name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("yaminabe-sync-{test}-{name}-{}", std::process::id()));
+            fs::remove_dir_all(&dir).ok();
+            let computer = Computer(dir);
+            computer.set_meta(|_| {});
+            computer
+        }
+
+        fn set_meta(&self, change: impl FnOnce(&mut InstanceMeta)) {
+            let file = instance_meta_file(&self.0);
+            let mut meta = read_json(&file)
+                .unwrap_or_else(|_| InstanceMeta { id: "1".into(), name: "Pack".into(), ..Default::default() });
+            change(&mut meta);
+            write_json(file, &meta).unwrap();
+        }
+
+        fn meta(&self) -> InstanceMeta {
+            read_json(instance_meta_file(&self.0)).unwrap()
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        fn read(&self, path: &str) -> Option<String> {
+            fs::read_to_string(self.0.join(path)).ok()
+        }
+
+        fn backup(&self, path: &str) -> Option<String> {
+            self.read(&format!("{LAUNCHER_DIR}/{BACKUP_DIR}/{path}"))
+        }
+
+        async fn try_sync(&self, fake: &FakeDrive, keep: Option<SyncChoice>) -> Result<SyncOutcome, Error> {
+            let cloud = CloudFolder::open(&fake.drive).await?;
+            let outcome = sync(&cloud, &self.0, keep.as_ref(), &|_| {}).await;
+            for left in [STAGING_DIR, READY_DIR] {
+                assert!(!self.0.join(LAUNCHER_DIR).join(left).exists(), "{left} is left");
+            }
+            outcome
+        }
+
+        async fn sync(&self, fake: &FakeDrive) -> SyncOutcome {
+            self.try_sync(fake, None).await.unwrap()
+        }
+
+        /// Sync with a conflict, and take the cloud's only other revision.
+        async fn take_cloud(&self, fake: &FakeDrive) -> SyncOutcome {
+            let SyncOutcome::Conflict(cloud) = self.sync(fake).await else { panic!("no conflict") };
+            let [theirs] = &cloud[..] else { panic!("{} choices", cloud.len()) };
+            self.try_sync(fake, Some(SyncChoice::Cloud(theirs.clone()))).await.unwrap()
+        }
+    }
+
+    /// Two computers that have the same revision.
+    async fn in_step(test: &str, fake: &FakeDrive) -> (Computer, Computer) {
+        let (desktop, laptop) = (Computer::new(test, "desktop"), Computer::new(test, "laptop"));
+        desktop.write("saves/World/level.dat", "day 1");
+        desktop.write("mods/a.jar", "a");
+        desktop.write("logs/latest.log", "log");
+        assert_eq!(desktop.sync(fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 1");
+        assert_eq!(laptop.read("logs/latest.log"), None);
+        (desktop, laptop)
+    }
+
+    #[tokio::test]
+    async fn a_change_goes_from_one_computer_to_the_other() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("one-way", &fake).await;
+        let before = fake.uploads();
+        for computer in [&desktop, &laptop] {
+            assert_eq!(computer.sync(&fake).await, SyncOutcome::UpToDate);
+        }
+        assert_eq!(fake.uploads(), before);
+
+        desktop.write("saves/World/level.dat", "day 2");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        // Only the changed folder, the manifest and the registry.
+        assert_eq!(fake.uploads(), before + 3);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 2");
+        assert_eq!(laptop.backup("saves/World/level.dat").unwrap(), "day 1");
+
+        // Deleting is a change too, and the other computer keeps a backup.
+        fs::remove_dir_all(laptop.0.join("mods")).unwrap();
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert!(!desktop.0.join("mods").exists());
+        assert_eq!(desktop.backup("mods/a.jar").unwrap(), "a");
+        assert_eq!(desktop.read("logs/latest.log").unwrap(), "log");
+    }
+
+    #[tokio::test]
+    async fn two_changed_sides_wait_for_the_user() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("conflict", &fake).await;
+        desktop.write("saves/World/level.dat", "desktop");
+        laptop.write("saves/World/level.dat", "laptop!");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        let before = fake.uploads();
+        assert!(matches!(laptop.sync(&fake).await, SyncOutcome::Conflict(cloud) if cloud.len() == 1));
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "laptop!");
+        assert_eq!(fake.uploads(), before);
+
+        assert_eq!(laptop.try_sync(&fake, Some(SyncChoice::Here)).await.unwrap(), SyncOutcome::Uploaded);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(desktop.read("saves/World/level.dat").unwrap(), "laptop!");
+
+        desktop.write("saves/World/level.dat", "desktop 2");
+        laptop.write("saves/World/level.dat", "laptop 2");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "desktop 2");
+        assert_eq!(laptop.backup("saves/World/level.dat").unwrap(), "laptop 2");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+
+    #[tokio::test]
+    async fn uploads_at_once_are_settled_by_one_choice() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("at-once", &fake).await;
+        desktop.write("saves/World/level.dat", "desktop");
+        laptop.write("saves/World/level.dat", "laptop!");
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let folder = cloud.instance_folder("1").await.unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        let theirs = cloud.newest("1").await.unwrap().remove(0);
+        // As if the laptop had looked before the desktop's manifest was there.
+        let state = load_state(&laptop.0).unwrap();
+        let paths = synced_paths(&state.folders);
+        let current = fingerprints(&laptop.0, &paths).unwrap();
+        let old = [state.synced.clone().unwrap().manifest];
+        let ours = upload(&cloud, &laptop.0, &laptop.meta(), &state, &current, &old, &|_| {}).await.unwrap();
+        fake.add(&folder, "manifest-2.json", &serde_json::to_vec(&ours.manifest).unwrap());
+        save_state(&laptop.0, &SyncState { publishing: Some(ours), ..state }).unwrap();
+
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Conflict(vec![theirs.instance]));
+        assert!(matches!(desktop.sync(&fake).await, SyncOutcome::Conflict(cloud) if cloud.len() == 1));
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "desktop");
+        assert_eq!(cloud.newest("1").await.unwrap().len(), 1);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_breaks_off_does_not_count() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("broken", &fake).await;
+        desktop.write("saves/World/level.dat", "day 2");
+        desktop.write("config/a.toml", "a");
+        for allowed in 0..3 {
+            fake.refuse_uploads_after(allowed);
+            assert!(desktop.try_sync(&fake, None).await.is_err(), "{allowed}");
+            assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate, "{allowed}");
+        }
+        // The manifest arrives, but the registry does not: no conflict with itself.
+        fake.refuse_uploads_after(3);
+        assert!(desktop.try_sync(&fake, None).await.is_err());
+        fake.refuse_uploads_after(u32::MAX);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        assert_eq!(cloud.registry().await.unwrap().instances[0].revision, 2);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("config/a.toml").unwrap(), "a");
+    }
+
+    #[tokio::test]
+    async fn a_download_that_fails_changes_nothing() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("bad-download", &fake).await;
+        desktop.write("saves/World/level.dat", "day 2");
+        desktop.write("mods/a.jar", "b");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        let size = fake.size("saves-2.tar.gz");
+        fake.overwrite("saves-2.tar.gz", &vec![0; size]);
+        assert!(matches!(laptop.try_sync(&fake, None).await, Err(Error::ChecksumMismatch { .. })));
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 1");
+        assert_eq!(laptop.read("mods/a.jar").unwrap(), "a");
+    }
+
+    #[tokio::test]
+    async fn settings_of_one_computer_stay_there() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("own-settings", &fake).await;
+        laptop.set_meta(|m| (m.ram_mb, m.jre_path) = (2048, "C:/laptop/java.exe".into()));
+        laptop.write(".launcher/running-LAPTOP.json", "{}");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+        desktop.set_meta(|m| m.description = "new".into());
+        desktop.write(".launcher/modlist.json", "[]");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        let meta = laptop.meta();
+        assert_eq!((meta.description.as_str(), meta.ram_mb, meta.jre_path.as_str()), ("new", 2048, "C:/laptop/java.exe"));
+        assert_eq!(laptop.read(".launcher/modlist.json").unwrap(), "[]");
+        assert!(laptop.0.join(".launcher/running-LAPTOP.json").exists());
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+
+        fs::remove_file(desktop.0.join(".launcher/modlist.json")).unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read(".launcher/modlist.json"), None);
+    }
+
+    #[tokio::test]
+    async fn a_folder_new_to_the_sync_does_not_replace_one_unasked() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("choice", &fake).await;
+        let choose = |computer: &Computer, folders: &[&str]| {
+            let folders = folders.iter().map(|f| f.to_string()).collect();
+            save_state(&computer.0, &SyncState { folders, ..load_state(&computer.0).unwrap() }).unwrap();
+        };
+        laptop.write("screenshots/1.png", "laptop");
+        desktop.write("screenshots/1.png", "desktop");
+        choose(&desktop, &["saves", "screenshots"]);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.backup("screenshots/1.png").unwrap(), "laptop");
+        // Mods are no longer synced, which leaves those of each computer alone.
+        assert_eq!(laptop.read("mods/a.jar").unwrap(), "a");
+        assert_eq!(load_state(&laptop.0).unwrap().folders, ["saves", "screenshots"]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_cloud_copy_is_uploaded_again() {
+        let fake = FakeDrive::start().await;
+        let (desktop, _laptop) = in_step("deleted", &fake).await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        fake.drive.delete(&cloud.instance_folder("1").await.unwrap()).await.unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        let [manifest] = &cloud.newest("1").await.unwrap()[..] else { panic!("no single revision") };
+        assert_eq!(manifest.archives.len(), 3);
+        for archive in &manifest.archives {
+            assert!(fake.drive.read(&archive.file_id).await.is_ok(), "{}", archive.path);
+        }
+    }
+
+    /// Stop the swap after each of its steps, as a crash would, and finish it.
+    #[test]
+    fn a_swap_cut_short_is_finished() {
+        for done in 0..=5 {
+            let computer = Computer::new("swap", &done.to_string());
+            computer.write("saves/level.dat", "old");
+            computer.write("mods/a.jar", "old");
+            computer.write(".launcher/sync-backup/saves/level.dat", "older");
+            let ready = format!("{LAUNCHER_DIR}/{READY_DIR}");
+            computer.write(&format!("{ready}/new/saves/level.dat"), "new");
+            let swap = Swap { replaced: vec!["saves".into()], removed: vec!["mods".into()], state: SyncState::default() };
+            write_json(computer.0.join(&ready).join(SWAP_FILE), &swap).unwrap();
+            let steps = [
+                ("saves", format!("{ready}/old/saves")),
+                (&format!("{ready}/new/saves"), "saves".into()),
+                ("mods", format!("{ready}/old/mods")),
+                (".launcher/sync-backup", "gone".into()),
+                (&format!("{ready}/old"), ".launcher/sync-backup".into()),
+            ];
+            for (from, to) in &steps[..done] {
+                fs::create_dir_all(computer.0.join(to).parent().unwrap()).unwrap();
+                fs::rename(computer.0.join(from), computer.0.join(to)).unwrap();
+            }
+            for _ in 0..2 {
+                finish_swap(&computer.0).unwrap();
+                assert_eq!(computer.read("saves/level.dat").unwrap(), "new", "{done}");
+                assert!(!computer.0.join("mods").exists(), "{done}");
+                assert_eq!(computer.backup("saves/level.dat").unwrap(), "old", "{done}");
+                assert_eq!(computer.backup("mods/a.jar").unwrap(), "old", "{done}");
+                assert!(!computer.0.join(&ready).exists(), "{done}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_swap_out_of_the_instance_is_refused() {
+        for bad in ["../evil", "C:/evil", "/evil", "", ".launcher", ".launcher/sync.json", ".launcher/icon.a/../../evil", "saves/x"] {
+            let computer = Computer::new("bad-swap", "desktop");
+            computer.write("saves/level.dat", "old");
+            let ready = format!("{LAUNCHER_DIR}/{READY_DIR}");
+            let swap = Swap { replaced: vec![], removed: vec!["saves".into(), bad.into()], state: SyncState::default() };
+            write_json(computer.0.join(&ready).join(SWAP_FILE), &swap).unwrap();
+            assert!(matches!(finish_swap(&computer.0), Err(Error::Invalid(_))), "{bad}");
+            assert_eq!(computer.read("saves/level.dat").unwrap(), "old", "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_another_instance_is_refused() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("other-id", &fake).await;
+        let mut manifest = load_state(&desktop.0).unwrap().synced.unwrap().manifest;
+        (manifest.instance.id, manifest.instance.revision) = ("2".into(), 2);
+        let folder = CloudFolder::open(&fake.drive).await.unwrap().instance_folder("1").await.unwrap();
+        fake.add(&folder, "manifest-2.json", &serde_json::to_vec(&manifest).unwrap());
+        assert!(matches!(laptop.try_sync(&fake, None).await, Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn an_older_revision_in_the_cloud_is_not_taken_unasked() {
+        let manifest = |revision| {
+            Manifest::new(
+                CloudInstance {
+                    id: "1".into(),
+                    name: "Pack".into(),
+                    game_version: "1.20.1".into(),
+                    mod_loader: InstanceMeta::default().mod_loader,
+                    folders: Vec::new(),
+                    revision,
+                    synced_at: 1,
+                    synced_by: "DESKTOP".into(),
+                },
+                Vec::new(),
+            )
+        };
+        let (six, seven) = ([manifest(6)], manifest(7));
+        assert_eq!(decide(Some(&seven), false, &six, None), Step::Ask);
+        assert_eq!(decide(Some(&six[0]), false, std::slice::from_ref(&seven), None), Step::Download(&seven));
+        // The chosen one is not the newest any more.
+        let chosen = SyncChoice::Cloud(six[0].instance.clone());
+        assert_eq!(decide(None, true, std::slice::from_ref(&seven), Some(&chosen)), Step::Ask);
+    }
+
+    #[test]
+    fn bad_folders_from_the_cloud_are_refused() {
+        for bad in [&["../saves"][..], &["C:"], &[".Launcher"], &[""], &["saves", "Saves"], &["a/b"]] {
+            let folders: Vec<String> = bad.iter().map(|f| f.to_string()).collect();
+            assert!(check_folders(&folders).is_err(), "{bad:?}");
+        }
+        assert!(check_folders(&SyncState::default().folders).is_ok());
+    }
+}

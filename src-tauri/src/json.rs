@@ -54,8 +54,9 @@ pub fn write_file(path: impl AsRef<Path>, bytes: &[u8]) -> Result<(), Error> {
     Ok(written?)
 }
 
-/// Rename `from` over `to`, also while another program has `to` open.
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Rename `from` to `to`, also while another program has one of them open. A file
+/// at `to` is replaced.
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     retry_while_open(|| std::fs::rename(from, to))
 }
 

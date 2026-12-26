@@ -47,11 +47,13 @@ src-tauri/src/
 │   ├── fake.rs              # Tests only: a Google Drive in memory
 │   ├── google.rs            # Google Drive sign-in with the user's own OAuth client:
 │   │                        # credentials file, browser + loopback listener
-│   └── registry.rs          # Cloud folder: registry.json, revisions' manifests, cleaning
+│   ├── registry.rs          # Cloud folder: registry.json, revisions' manifests, cleaning
+│   └── sync.rs              # Sync of one instance: what changed, upload, download + swap
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
-│   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check
+│   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check;
+│   │                        # sync_instance
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
 │   │                        # modpack icons (.launcher/icon.*), the locked install
 │   │                        # marker (.launcher/installing) + interrupted-install cleanup

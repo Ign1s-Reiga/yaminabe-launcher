@@ -36,3 +36,23 @@ pub struct CloudInstance {
     /// The computer that made this revision.
     pub synced_by: String,
 }
+
+/// Which side to keep after both have changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SyncChoice {
+    /// What this computer has.
+    Here,
+    /// This one of the cloud's revisions.
+    Cloud(CloudInstance),
+}
+
+/// How a sync ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SyncOutcome {
+    UpToDate,
+    Uploaded,
+    Downloaded,
+    /// Both sides have changed, so the user has to choose. Holds the cloud's
+    /// revisions: more than one after other computers uploaded at once.
+    Conflict(Vec<CloudInstance>),
+}

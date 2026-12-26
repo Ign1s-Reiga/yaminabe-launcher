@@ -78,6 +78,8 @@ pub async fn launch_instance(
             .to_string_lossy()
             .into_owned()
     };
+    // A sync that broke off may have left it without its worlds.
+    crate::cloud::sync::finish_swap(Path::new(&instance_location))?;
     // Before the preparation, which can take minutes, so that other computers
     // see this launch from its start.
     let running_here = RunningHere::mark(Path::new(&instance_location));
@@ -649,7 +651,7 @@ async fn spawn_and_drain(
     Ok(())
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as i64).unwrap_or_default()
 }
 

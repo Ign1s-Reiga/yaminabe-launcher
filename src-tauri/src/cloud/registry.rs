@@ -85,7 +85,7 @@ fn newest_revision(files: &[DriveFile]) -> Option<u64> {
 
 /// The launcher's folder in the user's Google Drive.
 pub struct CloudFolder<'a> {
-    drive: &'a Drive,
+    pub(super) drive: &'a Drive,
     root: String,
     instances: String,
 }
@@ -126,6 +126,8 @@ impl<'a> CloudFolder<'a> {
     /// Bring the registry in line with the manifests and return it. This adds an
     /// entry that another computer's save dropped, and removes one whose folder
     /// the user deleted.
+    // The Library will call it to list the cloud's instances.
+    #[allow(dead_code)]
     pub async fn repair(&self) -> Result<Registry, Error> {
         let old = match self.registry().await {
             Ok(registry) => registry,
@@ -201,7 +203,7 @@ impl<'a> CloudFolder<'a> {
 
     /// Put an instance into the registry. Google can't refuse a save based on an
     /// old registry, so this looks again after each one whether the entry stayed.
-    async fn save_entry(&self, instance: &CloudInstance) -> Result<(), Error> {
+    pub(super) async fn save_entry(&self, instance: &CloudInstance) -> Result<(), Error> {
         for _ in 0..MAX_SAVES {
             let mut registry = self.registry().await?;
             match registry.instances.iter_mut().find(|i| i.id == instance.id) {

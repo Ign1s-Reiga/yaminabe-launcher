@@ -3,7 +3,8 @@
 Sign in to Google Drive in the launcher, and keep chosen instances in sync between
 computers through a folder that belongs to the launcher. Part of issue #252.
 
-Status: a plan. Only the sign-in to Google Drive is built. Google Drive comes first. OneDrive has been
+Status: steps 1 to 4 are built, but no page starts a sync yet, and none has run with
+the real Google Drive. Google Drive comes first. OneDrive has been
 tried and works, see the end, and can follow later.
 
 ## What the user sees
@@ -98,7 +99,9 @@ The choice is stored in the registry, so it is the same on every computer.
 ## When it syncs
 
 `.launcher/sync.json` remembers the revision this computer last had, and a
-fingerprint (paths, sizes and times) of each folder.
+fingerprint (paths, sizes and times) of each folder. For the launcher's own few
+files the content counts instead. The Java path and memory stay as each computer
+has them.
 
 | Changed here | Newer in the cloud | What happens |
 |---|---|---|
@@ -123,7 +126,15 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 
 - A download is checked against its size and SHA-1, and unpacked to a temporary
   folder on the same drive. Only then is it swapped with the old folder.
-- The replaced folder is kept as one backup per instance.
+- A swap that a crash cut short is finished at the next start, launch or sync.
+- An upload cut short after its manifest arrived is recognized as this computer's
+  own at the next sync, so it is no conflict.
+- After uploads at once, the chosen revision is published again as the only newest
+  one, so that nobody else has to choose.
+- A folder the other computer added to the sync never replaces one that exists
+  here without asking.
+- The replaced folders are kept as one backup per instance, in
+  `.launcher/sync-backup/`, until the next download.
 - Archives with absolute paths, `..` or links are refused.
 - Nothing is deleted in the cloud without asking. Deleting an instance here
   leaves its cloud copy, and it can be downloaded again.

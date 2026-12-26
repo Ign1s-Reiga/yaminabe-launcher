@@ -14,6 +14,7 @@ use yaminabe_launcher_shared::error::Error;
 use crate::{emit_progress, libraries_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
 use crate::http_utils::download_resource;
 use crate::json::{read_json, read_json_or_default, write_json};
+use crate::cloud::sync::finish_swaps;
 use crate::commands::launch::clear_own_markers;
 use crate::install_task::ensure_game_and_loader;
 
@@ -372,9 +373,12 @@ pub async fn get_instances(state: State<'_, AppState>) -> Result<InstanceList, E
     }
     let list = scan_instances(Path::new(&location))?;
     // Not at the start, as a synced drive may only appear later. Nothing can be
-    // launched before the library has loaded once.
-    static MARKERS_CLEARED: Once = Once::new();
-    MARKERS_CLEARED.call_once(|| clear_own_markers(Path::new(&location)));
+    // launched or synced before the library has loaded once.
+    static LEFTOVERS_CLEARED: Once = Once::new();
+    LEFTOVERS_CLEARED.call_once(|| {
+        clear_own_markers(Path::new(&location));
+        finish_swaps(Path::new(&location));
+    });
     for skipped in &list.skipped {
         warn!("skipped instance folder '{}': {}", skipped.folder, skipped.reason);
     }
@@ -554,6 +558,12 @@ pub fn save_instance_settings(
     window_height: u32,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
+    // Allowed while the game runs, but a sync may be replacing the settings. The
+    // lock is held until they are saved, so that none starts meanwhile.
+    let activity = state.instance_activity.lock().unwrap();
+    if matches!(activity.get(&id), Some(InstanceActivity::Syncing)) {
+        return Err(Error::Busy(format!("instance '{id}' is being synced")));
+    }
     let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
     let dir = find_instance_dir(Path::new(&install_dir), &id)?;
     let mut meta: InstanceMeta = read_json(instance_meta_file(&dir))?;
