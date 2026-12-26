@@ -1,88 +1,71 @@
-# Connect your Google Drive
+# Set up Google Drive for Cloud Sync
 
-Yaminabe Launcher has no server and no shared Google account. You make a small,
-free Google Cloud project of your own, and the launcher uses that. It takes a few
-minutes, once.
+For the maintainer, or anyone building the launcher themselves. Users do none of
+this: they open **Settings → Cloud Sync** and click **Sign in with Google**.
 
-Switch the sync on in an instance's Settings tab, or for all instances in the
-launcher's settings. The launcher then downloads a newer version before each
-launch, and uploads what changed after the game ends. **Sync now** does both at
-any time.
+One Google Cloud project serves all users. Its OAuth client is built into the
+launcher. Everyone's files stay in their own Google Drive.
 
-## Set it up
+## Make the Google project
 
-Use the Google account whose Drive you want to use for every step.
+1. Open the [Google Cloud console](https://console.cloud.google.com/projectcreate)
+   and create a project. Do not use Personal mode: only the account that made such
+   a project can sign in, and its mode cannot be changed later.
+2. Open the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com),
+   check that the new project is selected at the top, and click **Enable**.
+3. Open the [Google Auth Platform](https://console.cloud.google.com/auth/overview)
+   and click **Get started**. Enter the app's name and a contact address, and
+   choose **External** as the audience. Users can see that address.
+4. Under **Data Access**, add the scope `.../auth/drive.file` and no other.
+5. Under **Clients**, create a client of the type **Desktop app**. Keep its client
+   ID and client secret. Google shows the secret only once.
+6. Under **Audience**, click **Publish app**. While the project is in "Testing",
+   only up to 100 listed test users can sign in, and each sign-in ends after 7 days.
 
-1. Open [Google's Personal mode setup](https://console.cloud.google.com/auth/overview/personal).
-2. Create a new Personal mode project, or take the one Google suggests.
-3. As the application type, choose **Desktop app**. Leave the option about an
-   AI-powered agent off.
-4. Read Google's terms, accept them if you agree, and click **Continue**.
-5. In the dialog **OAuth client created**, click **Download JSON** before you close
-   it. Google shows the secret only this once.
-6. Open the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com),
-   check that your new project is selected at the top, and click **Enable**.
-7. In the launcher, open **Settings → Cloud Sync**, click **Import credentials
-   file** and pick the downloaded file.
-8. Click **Sign in with Google** and allow the access in your browser.
-
-The launcher then shows your account and how full your Drive is.
+`drive.file` is a non-sensitive scope, so Google does not require a review. Google
+shows the app's name and logo at the sign-in only after its optional brand
+verification, which needs a homepage and a privacy policy on a domain you own.
 
 Google changes these pages now and then, so a name may differ a little.
 
-### On a second computer
+## Give the client to the build
 
-Import the same file there and sign in with the same account. Keep the file
-somewhere safe, such as a password manager, and delete it from your Downloads.
+On your computer, add two lines to `src-tauri/.env`, which git ignores:
 
-## Why Personal mode
+```
+YAMINABE_GOOGLE_CLIENT_ID=...
+YAMINABE_GOOGLE_CLIENT_SECRET=...
+```
 
-- Only the Google account that made the project can use it.
-- Google asks for no review and shows no "unverified app" warning.
-- The sign-in does not end after 7 days, as it does for a project in "Testing".
+For releases, add two repository secrets with the same names on GitHub, under
+**Settings → Secrets and variables → Actions**. A release stops if one is missing.
 
-You cannot change a Personal mode project to another mode later, and the other
-way round. For something else, make another project.
-
-## Without Personal mode
-
-If Google does not offer Personal mode for your account:
-
-1. Open the [Google Auth Platform](https://console.cloud.google.com/auth/overview),
-   click **Get started**, and choose **External** as the audience.
-2. Under **Data Access**, add the scope `.../auth/drive.file`.
-3. Under **Clients**, create a client of the type **Desktop app** and download its
-   JSON file.
-4. Under **Audience**, click **Publish app**. While the project is in "Testing",
-   only the test users you add can sign in, and each sign-in ends after 7 days.
-5. Go on with step 6 above.
+A build without them works, but its Cloud Sync section says that it is not
+available.
 
 ## What it costs
 
-Google lists normal use of the Drive API as free. The quota belongs to your own
-project, so nobody else's use counts against it. Files count towards your own
-Drive storage. See [Google's limits](https://developers.google.com/workspace/drive/api/guides/limits).
+Google's standard tier for the Drive API is free. Above its limits, requests are
+refused for a moment instead of charged, and the launcher repeats them. All users
+share the project's limit of one million units a minute. See
+[Google's limits](https://developers.google.com/workspace/drive/api/guides/limits).
 
 ## What is stored, and where
 
-- Your client ID, client secret and sign-in are kept in the credential store of
-  your computer. On Windows that is the Credential Manager. They are not written
-  to the launcher's settings or its log.
-- They are sent only to Google. There is no server of the launcher.
-- The launcher asks for `drive.file`, which covers only files it made itself.
-
-**Sign out** and **Remove credentials** delete them from this computer only. To end
-the access everywhere, remove the project's app in
-[your Google account](https://myaccount.google.com/connections), or delete the
-project.
+- Each user's sign-in is kept in the credential store of their computer, and sent
+  only to Google. There is no server of the launcher.
+- The launcher sees only files it made itself, never the rest of a Drive. The
+  maintainer cannot see anyone's files.
+- **Sign out** deletes the sign-in from that computer only. To end the access
+  everywhere, a user removes the launcher in
+  [their Google account](https://myaccount.google.com/connections).
 
 ## Problems
 
 | What you see | What to do |
 |---|---|
-| `client_user_mismatch` in the browser | Sign in with the account that made the project. |
-| `access_denied` in the browser | Add your account as a test user, or publish the app (only without Personal mode). |
-| "The Google Drive API is not turned on" | Do step 6 for the right project, and wait a few minutes. |
-| "This file is not for a desktop app" | Make a client of the type **Desktop app** and import its file. |
-| "Google does not accept your credentials" | The client was deleted or its secret changed. Remove the credentials and import a new file. Google deletes clients that are not used for six months. |
-| "The Google sign-in has ended" | Sign in again. If it happens every 7 days, the project is in "Testing". |
+| "Cloud Sync is not available" | Build again with both values set. |
+| `access_denied` in the browser | The project is in "Testing". Publish it, or add the account as a test user. |
+| "The Google sign-in has ended" every 7 days | The project is in "Testing". Publish it. |
+| "The launcher's access to Google Drive is turned off" | Enable the Google Drive API for the project, and wait a few minutes. |
+| "Google does not accept this version of the launcher" | The client was deleted or its secret changed. Release a version with the new one. |

@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use log::warn;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
     AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, LaunchQuestion, SyncChoice,
@@ -24,9 +23,7 @@ use crate::commands::instance::{
 use crate::commands::launch::{emit_log, last_elsewhere, running_elsewhere};
 use crate::json::{read_json, write_json};
 
-/// The user's own OAuth client and their sign-in with it. Both are kept only in
-/// the system's credential store.
-const CLIENT_ENTRY: &str = "google_drive:client";
+/// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
 
 /// How long the browser's sign-in page may stay unanswered.
@@ -35,9 +32,6 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How long a launch waits to hear what Google Drive has. A download it then
 /// starts may take longer.
 const LAUNCH_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Google's file is well under 1 KB, so anything far larger is another file.
-const MAX_CREDENTIALS_FILE: u64 = 64 * 1024;
 
 /// A stored entry, or `None` where there is none.
 fn read_optional(entry: &str) -> Result<Option<String>, Error> {
@@ -48,21 +42,13 @@ fn read_optional(entry: &str) -> Result<Option<String>, Error> {
     }
 }
 
-fn load_client() -> Result<GoogleClient, Error> {
-    let text = read_optional(CLIENT_ENTRY)?
-        .ok_or_else(|| Error::Auth("import your Google credentials first.".into()))?;
-    Ok(serde_json::from_str(&text)?)
-}
-
-fn store_client(client: &GoogleClient) -> Result<(), Error> {
-    // A sign-in belongs to the client it was made with.
-    delete_one(REFRESH_ENTRY)?;
-    write_one(CLIENT_ENTRY, &serde_json::to_string(client)?)
+fn client() -> Result<GoogleClient, Error> {
+    GoogleClient::built_in().ok_or_else(|| Error::Auth("this build of the launcher has no Google sign-in.".into()))
 }
 
 fn status() -> Result<GoogleDriveStatus, Error> {
-    Ok(if read_optional(CLIENT_ENTRY)?.is_none() {
-        GoogleDriveStatus::NotSetUp
+    Ok(if GoogleClient::built_in().is_none() {
+        GoogleDriveStatus::Unavailable
     } else if read_optional(REFRESH_ENTRY)?.is_none() {
         GoogleDriveStatus::SignedOut
     } else {
@@ -75,28 +61,6 @@ pub fn get_google_drive_status() -> Result<GoogleDriveStatus, Error> {
     status()
 }
 
-/// Let the user pick the credentials file from the Google Cloud console and
-/// store what it holds. Picking none changes nothing.
-#[tauri::command]
-pub async fn import_google_credentials(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<GoogleDriveStatus, Error> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<Option<FilePath>>();
-    app.dialog().file().add_filter("Google credentials", &["json"]).pick_file(move |path| {
-        tx.send(path).ok();
-    });
-    if let Some(FilePath::Path(path)) = rx.await.ok().flatten() {
-        if tokio::fs::metadata(&path).await?.len() > MAX_CREDENTIALS_FILE {
-            return Err(Error::Invalid("this file is too large to be Google's credentials file.".into()));
-        }
-        let client = GoogleClient::from_file(&tokio::fs::read(&path).await?)?;
-        state.google_sign_in_cancel.notify_waiters();
-        store_client(&client)?;
-    }
-    status()
-}
-
 /// Sign in to Google Drive in the user's browser. Cancelling it is not an error:
 /// the returned status then says that nobody is signed in.
 #[tauri::command]
@@ -104,7 +68,7 @@ pub async fn connect_google_drive(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<GoogleDriveStatus, Error> {
-    let client = load_client()?;
+    let client = client()?;
     // One started earlier, as before the Settings page was left, is given up.
     state.google_sign_in_cancel.notify_waiters();
     let open_browser = |url: &str| {
@@ -113,7 +77,7 @@ pub async fn connect_google_drive(
             .map_err(|e| Error::ChildProcess(e.to_string()))
     };
     tokio::select! {
-        token = google::sign_in(&state.http_client, &client, open_browser) => write_one(REFRESH_ENTRY, &token?)?,
+        token = google::sign_in(&state.http_client, client, open_browser) => write_one(REFRESH_ENTRY, &token?)?,
         () = state.google_sign_in_cancel.notified() => {}
         () = tokio::time::sleep(SIGN_IN_TIMEOUT) => {
             return Err(Error::Auth("the sign-in took too long. Try again.".into()));
@@ -129,7 +93,7 @@ pub fn cancel_google_drive_sign_in(state: State<'_, AppState>) {
 
 /// The signed-in user's Google Drive.
 fn drive(state: &AppState) -> Result<Drive, Error> {
-    let client = load_client()?;
+    let client = client()?;
     let refresh_token = read_optional(REFRESH_ENTRY)?
         .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
     Ok(Drive::new(state.http_client.clone(), client, refresh_token))
@@ -416,23 +380,18 @@ fn free_name(root: &Path, name: &str) -> String {
         .expect("the numbers do not end")
 }
 
-/// Forget the sign-in on this computer, and with `credentials` the OAuth client
-/// too. Google is not asked to revoke it: that would sign out every computer
-/// that uses the same Google project.
+/// Forget the sign-in on this computer. Google is not asked to revoke it: that
+/// would sign the user out on all their computers.
 #[tauri::command(async)]
-pub fn disconnect_google_drive(credentials: bool, state: State<'_, AppState>) -> Result<GoogleDriveStatus, Error> {
+pub fn disconnect_google_drive(state: State<'_, AppState>) -> Result<GoogleDriveStatus, Error> {
     state.google_sign_in_cancel.notify_waiters();
     delete_one(REFRESH_ENTRY)?;
-    if credentials {
-        delete_one(CLIENT_ENTRY)?;
-    }
     status()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::store::init_test_keyring;
 
     #[test]
     fn the_library_tells_local_from_cloud_instances() {
@@ -461,24 +420,5 @@ mod tests {
         assert_eq!(free_name(&root, "Other"), "Other");
         assert_eq!(free_name(&root, "../"), "../");
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn new_credentials_end_the_old_sign_in() {
-        init_test_keyring();
-        let client = GoogleClient::from_file(
-            br#"{"installed":{"client_id":"1.apps.googleusercontent.com","client_secret":"s"}}"#,
-        )
-        .unwrap();
-        assert_eq!(status().unwrap(), GoogleDriveStatus::NotSetUp);
-        assert!(load_client().is_err());
-        store_client(&client).unwrap();
-        assert_eq!(status().unwrap(), GoogleDriveStatus::SignedOut);
-        write_one(REFRESH_ENTRY, "token").unwrap();
-        assert_eq!(status().unwrap(), GoogleDriveStatus::SignedIn);
-        store_client(&client).unwrap();
-        assert_eq!(status().unwrap(), GoogleDriveStatus::SignedOut);
-        assert!(load_client().is_ok());
-        delete_one(CLIENT_ENTRY).unwrap();
     }
 }

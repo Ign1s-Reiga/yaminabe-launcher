@@ -148,9 +148,7 @@ async fn failure(resp: Response) -> Failure {
         || matches!(reason, "rateLimitExceeded" | "userRateLimitExceeded");
     let error = match (reason, &body) {
         ("accessNotConfigured", _) => Error::Cloud(
-            "the Google Drive API is not turned on in your Google project. Turn it on, wait a few minutes, \
-             then check again."
-                .into(),
+            "the launcher's access to Google Drive is turned off at Google. Try again later.".into(),
         ),
         ("storageQuotaExceeded", _) => Error::Cloud("your Google Drive is full. Free some space, then try again.".into()),
         (_, Some(body)) if !retry && !body.message.is_empty() => Error::Cloud(body.message.clone()),
@@ -186,15 +184,11 @@ impl Drive {
     /// A signed-in Drive at a test's own server, which repeats without waiting.
     #[cfg(test)]
     pub(crate) fn for_test(api_url: &str) -> Self {
-        let client = GoogleClient::from_file(
-            br#"{"installed":{"client_id":"1.apps.googleusercontent.com","client_secret":"s"}}"#,
-        )
-        .unwrap();
         Drive {
             access: Mutex::new(Some(("token".into(), Instant::now() + Duration::from_secs(3600)))),
             api_url: api_url.to_string(),
             pause: Duration::from_millis(1),
-            ..Drive::new(Client::new(), client, "refresh".into())
+            ..Drive::new(Client::new(), GoogleClient::for_test(), "refresh".into())
         }
     }
 
@@ -483,7 +477,7 @@ impl Drive {
         {
             return Ok(token.clone());
         }
-        let (token, lifetime) = google::renew(&self.http, &self.client, &self.refresh_token).await?;
+        let (token, lifetime) = google::renew(&self.http, self.client, &self.refresh_token).await?;
         // Replaced a little early, so that it does not end on the way.
         *access = Some((token.clone(), Instant::now() + lifetime.saturating_sub(Duration::from_secs(60))));
         Ok(token)
@@ -654,7 +648,7 @@ mod tests {
         let refused = |reason: &str| {
             reply("403 Forbidden", "", &format!(r#"{{"error":{{"message":"Google says","errors":[{{"reason":"{reason}"}}]}}}}"#))
         };
-        for (reason, text) in [("accessNotConfigured", "not turned on"), ("storageQuotaExceeded", "is full"), ("other", "Google says")] {
+        for (reason, text) in [("accessNotConfigured", "turned off at Google"), ("storageQuotaExceeded", "is full"), ("other", "Google says")] {
             let (drive, server) = fake(vec![refused(reason)]).await;
             let error = drive.read("id").await.unwrap_err().to_string();
             assert!(error.contains(text), "{reason}: {error}");

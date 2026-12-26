@@ -2,11 +2,11 @@ use super::app::RunningMarker;
 use super::minecraft::ModLoader;
 use serde::{Deserialize, Serialize};
 
-/// How far the user's own Google Drive connection is set up.
+/// Whether the user is signed in to Google Drive.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GoogleDriveStatus {
-    /// No OAuth client is imported yet.
-    NotSetUp,
+    /// This build has no OAuth client, so nobody can sign in.
+    Unavailable,
     SignedOut,
     SignedIn,
 }

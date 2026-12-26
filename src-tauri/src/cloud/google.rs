@@ -1,7 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::{Client, StatusCode, Url};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,8 +13,6 @@ use crate::http_utils::rejected_status;
 /// Covers only the files this app made itself, not the rest of the user's Drive.
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 
-// The credentials file names endpoints too. They are not used, so an altered
-// file cannot send the user's sign-in elsewhere.
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
@@ -27,34 +25,28 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most of a browser's request that is read, far above what Google sends.
 const MAX_REQUEST: usize = 16 * 1024;
 
-/// The OAuth client the user made in their own Google Cloud project.
-#[derive(Serialize, Deserialize)]
+/// The launcher's own OAuth client, shared by all users and built in. Google does
+/// not count the secret of a desktop app as confidential; PKCE protects the sign-in.
+#[derive(Clone, Copy)]
 pub(crate) struct GoogleClient {
-    client_id: String,
-    client_secret: String,
-}
-
-/// The file Google offers when an OAuth client is made. Its one key says which
-/// type the client has; "installed" is a desktop app.
-#[derive(Deserialize)]
-struct CredentialsFile {
-    installed: Option<GoogleClient>,
+    id: &'static str,
+    secret: &'static str,
 }
 
 impl GoogleClient {
-    /// Read the credentials file downloaded from the Google Cloud console.
-    pub(crate) fn from_file(bytes: &[u8]) -> Result<Self, Error> {
-        // Not passing the parser's message on, as it can quote the file.
-        let file: CredentialsFile = serde_json::from_slice(bytes).map_err(|_| {
-            Error::Invalid("this is not the credentials file (JSON) from the Google Cloud console.".into())
-        })?;
-        let client = file.installed.ok_or_else(|| {
-            Error::Invalid("this file is not for a desktop app. Create an OAuth client of the type \"Desktop app\" and import its file.".into())
-        })?;
-        if !client.client_id.ends_with(".apps.googleusercontent.com") || client.client_secret.is_empty() {
-            return Err(Error::Invalid("the credentials file has no usable client ID and secret.".into()));
-        }
-        Ok(client)
+    /// `None` in a build made without the client.
+    pub(crate) fn built_in() -> Option<Self> {
+        Self::new(option_env!("YAMINABE_GOOGLE_CLIENT_ID"), option_env!("YAMINABE_GOOGLE_CLIENT_SECRET"))
+    }
+
+    // A secret that is not set reaches a build on GitHub as an empty value.
+    fn new(id: Option<&'static str>, secret: Option<&'static str>) -> Option<Self> {
+        Some(GoogleClient { id: id.filter(|v| !v.is_empty())?, secret: secret.filter(|v| !v.is_empty())? })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        GoogleClient { id: "id", secret: "secret" }
     }
 }
 
@@ -105,20 +97,20 @@ fn sign_in_url(client_id: &str, redirect_uri: &str, state: &str, verifier: &str)
 /// call, so dropping it cancels the sign-in.
 pub(crate) async fn sign_in(
     http: &Client,
-    client: &GoogleClient,
+    client: GoogleClient,
     open_browser: impl FnOnce(&str) -> Result<(), Error>,
 ) -> Result<String, Error> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let state = random_token()?;
     let verifier = random_token()?;
-    open_browser(sign_in_url(&client.client_id, &redirect_uri, &state, &verifier)?.as_str())?;
+    open_browser(sign_in_url(client.id, &redirect_uri, &state, &verifier)?.as_str())?;
 
     let code = wait_for_code(&listener, &state).await?;
     let token = request_token(http, &[
         ("grant_type", "authorization_code"),
-        ("client_id", &client.client_id),
-        ("client_secret", &client.client_secret),
+        ("client_id", client.id),
+        ("client_secret", client.secret),
         ("code", &code),
         ("code_verifier", &verifier),
         ("redirect_uri", &redirect_uri),
@@ -204,26 +196,21 @@ fn could_not_answer(status: StatusCode) -> bool {
 
 fn token_refusal(e: TokenErrorResponse) -> Error {
     Error::Auth(match e.error.as_str() {
-        "invalid_client" | "unauthorized_client" | "deleted_client" => {
-            "Google does not accept your credentials. The OAuth client may be deleted or its secret changed. \
-             Remove the credentials and import a new file."
-                .into()
+        "invalid_client" | "deleted_client" => {
+            "Google does not accept this version of the launcher. Update it, then sign in again.".into()
         }
-        "invalid_grant" => {
-            "the Google sign-in has ended. Sign in again. If this happens every 7 days, \
-             your Google project is in \"Testing\"; the setup guide says how to change that."
-                .into()
-        }
+        // Google answers with the second when the launcher's client was replaced.
+        "invalid_grant" | "unauthorized_client" => "the Google sign-in has ended. Sign in again.".into(),
         other => format!("Google answered with {other}: {}", e.error_description),
     })
 }
 
 /// A new access token for a saved sign-in, and how long it lasts.
-pub(crate) async fn renew(http: &Client, client: &GoogleClient, refresh_token: &str) -> Result<(String, Duration), Error> {
+pub(crate) async fn renew(http: &Client, client: GoogleClient, refresh_token: &str) -> Result<(String, Duration), Error> {
     let token = request_token(http, &[
         ("grant_type", "refresh_token"),
-        ("client_id", &client.client_id),
-        ("client_secret", &client.client_secret),
+        ("client_id", client.id),
+        ("client_secret", client.secret),
         ("refresh_token", refresh_token),
     ])
     .await?;
@@ -234,23 +221,12 @@ pub(crate) async fn renew(http: &Client, client: &GoogleClient, refresh_token: &
 mod tests {
     use super::*;
 
-    const DESKTOP: &str = r#"{"installed":{"client_id":"1-a.apps.googleusercontent.com","project_id":"p",
-        "auth_uri":"https://evil.example","token_uri":"https://evil.example","client_secret":"s","redirect_uris":["http://localhost"]}}"#;
-
     #[test]
-    fn a_desktop_credentials_file_is_read() {
-        let client = GoogleClient::from_file(DESKTOP.as_bytes()).unwrap();
-        assert_eq!(client.client_id, "1-a.apps.googleusercontent.com");
-        assert_eq!(client.client_secret, "s");
-    }
-
-    #[test]
-    fn other_files_are_refused_without_quoting_them() {
-        let refusal = |text: &str| GoogleClient::from_file(text.as_bytes()).err().expect("refused").to_string();
-        assert!(refusal(&DESKTOP.replace("installed", "web")).contains("Desktop app"));
-        assert!(refusal(&DESKTOP.replace(".apps.googleusercontent.com", "")).contains("no usable"));
-        let broken = refusal(r#"{"installed":{"client_id":7,"client_secret":"hush"}}"#);
-        assert!(broken.contains("not the credentials file") && !broken.contains("hush"), "{broken}");
+    fn a_client_needs_both_its_values() {
+        assert!(GoogleClient::new(Some("id"), Some("secret")).is_some());
+        assert!(GoogleClient::new(Some("id"), Some("")).is_none());
+        assert!(GoogleClient::new(Some(""), Some("secret")).is_none());
+        assert!(GoogleClient::new(None, None).is_none());
     }
 
     #[test]

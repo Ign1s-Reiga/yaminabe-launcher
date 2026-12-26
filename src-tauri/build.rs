@@ -1,6 +1,6 @@
 /// Build-time env keys forwarded from `.env` (or the shell) into `rustc`'s
 /// environment so `option_env!` in the main crate picks them up.
-const BUILD_ENV_KEYS: &[&str] = &["YAMINABE_AZURE_CLIENT_ID"];
+const BUILD_ENV_KEYS: &[&str] = &["YAMINABE_AZURE_CLIENT_ID", "YAMINABE_GOOGLE_CLIENT_ID", "YAMINABE_GOOGLE_CLIENT_SECRET"];
 
 fn main() {
     // Watch both common .env locations unconditionally so cargo re-runs

@@ -1,30 +1,18 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
-use phosphor_leptos::INFO;
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{AppSettings, DriveAccount, GoogleDriveStatus};
 
 use crate::components::ui::*;
 use crate::ipc;
 
-const PERSONAL_SETUP_URL: &str = "https://console.cloud.google.com/auth/overview/personal";
-const DRIVE_API_URL: &str = "https://console.cloud.google.com/apis/library/drive.googleapis.com";
-const GUIDE_URL: &str = "https://github.com/Ign1s-Reiga/yaminabe-launcher/blob/main/docs/google-drive-setup.md";
-
-#[derive(Serialize)]
-struct DisconnectArgs {
-    credentials: bool,
-}
-
 #[derive(Serialize)]
 struct SyncAllArgs {
     on: bool,
 }
 
-/// Connects the user's Google Drive through an OAuth client they made in their
-/// own Google Cloud project: the import of its file, the sign-in, and whose Drive
-/// it is once that works. An information button opens the steps to make the file.
+/// Connects the user's Google Drive: the sign-in, and whose Drive it is after that.
 #[component]
 pub fn GoogleDriveSection() -> impl IntoView {
     // `None` until the backend has answered.
@@ -60,12 +48,6 @@ pub fn GoogleDriveSection() -> impl IntoView {
         error.set(None);
         leptos::task::spawn_local(async move { show(ipc::call_noargs(command).await) });
     };
-    let disconnect = move |credentials: bool| {
-        error.set(None);
-        leptos::task::spawn_local(async move {
-            show(ipc::call("disconnect_google_drive", DisconnectArgs { credentials }).await);
-        });
-    };
     let cancel = move || {
         leptos::task::spawn_local(async move {
             if let Err(e) = ipc::call_noargs::<()>("cancel_google_drive_sign_in").await {
@@ -90,40 +72,19 @@ pub fn GoogleDriveSection() -> impl IntoView {
         }
     });
 
-    let show_steps: RwSignal<bool> = RwSignal::new(false);
-
-    let intro_row = css! {
-        display: flex;
-        align-items: flex-start;
-        gap: 16px;
-        margin-bottom: 16px;
-    };
     let intro = css! {
-        flex: 1;
         font-size: 0.8rem;
         opacity: 0.55;
-        margin: 0;
+        margin: 0 0 16px 0;
     };
     let hint = css! {
         font-size: 0.8rem;
         opacity: 0.55;
         margin: 8px 0 0 0;
     };
-    let steps = css! {
-        font-size: 0.88rem;
-        line-height: 1.6;
-        margin: 0;
-        padding-left: 20px;
-        & li { margin-bottom: 8px; }
-        & a { color: #3a9e5f; }
-    };
     let text = css! {
         font-size: 0.88rem;
         margin: 0 0 14px 0;
-    };
-    let guide_link = css! {
-        font-size: 0.88rem;
-        color: #3a9e5f;
     };
     let problem = css! {
         font-size: 0.85rem;
@@ -134,12 +95,6 @@ pub fn GoogleDriveSection() -> impl IntoView {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-    };
-
-    let remove_button = move || view! {
-        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| disconnect(true))>
-            "Remove credentials"
-        </Button>
     };
 
     // `None` until it is loaded.
@@ -167,69 +122,24 @@ pub fn GoogleDriveSection() -> impl IntoView {
     };
 
     view! {
-        <div class=intro_row>
-            <p class=intro>
-                "Connect your Google Drive through your own free Google Cloud project. The launcher sees only the files it makes itself, and your credentials stay in this computer's credential store."
-            </p>
-            <IconButton
-                variant=ButtonVariant::Secondary
-                icon=INFO
-                label="How to import credentials"
-                on_click=Callback::new(move |_| show_steps.set(true))
-            />
-        </div>
-        <Show when=move || show_steps.get() fallback=|| ()>
-            <ModalOverlay>
-                <ModalBox>
-                    <ModalBody>
-                        <h2 style="margin: 0 0 16px 0;">"How to import credentials"</h2>
-                        <ol class=steps>
-                            <li>
-                                "Open "
-                                <a href=PERSONAL_SETUP_URL target="_blank">"Google's Personal mode setup"</a>
-                                " with the Google account whose Drive you want to use. Choose \"Desktop app\", accept Google's terms if you agree, and click Continue."
-                            </li>
-                            <li>"Click \"Download JSON\" before you close Google's dialog. Google shows the secret only once."</li>
-                            <li>
-                                "Turn on the "
-                                <a href=DRIVE_API_URL target="_blank">"Google Drive API"</a>
-                                " for that project."
-                            </li>
-                            <li>"Close this, click \"Import credentials file\", pick the downloaded file, then sign in with the same account."</li>
-                        </ol>
-                    </ModalBody>
-                    <ModalFooter>
-                        <a class=guide_link href=GUIDE_URL target="_blank">"Full guide and help with problems"</a>
-                        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| show_steps.set(false))>
-                            "Close"
-                        </Button>
-                    </ModalFooter>
-                </ModalBox>
-            </ModalOverlay>
-        </Show>
+        <p class=intro>
+            "Keep instances in sync between your computers through your own Google Drive. The launcher sees only the files it makes itself, and your sign-in stays in this computer's credential store."
+        </p>
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
         {move || match status.get() {
             None if error.with(Option::is_some) => ().into_any(),
             None => view! { <p class=text>"Loading…"</p> }.into_any(),
-            Some(GoogleDriveStatus::NotSetUp) => view! {
-                <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| run("import_google_credentials"))>
-                    "Import credentials file"
-                </Button>
+            Some(GoogleDriveStatus::Unavailable) => view! {
+                <p class=text>"This build of the launcher has no Google sign-in, so Cloud Sync is not available."</p>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) if signing_in.get() => view! {
-                <p class=text>"Finish the sign-in in your browser. If Google shows an error there, cancel and open the full guide from the information button above."</p>
+                <p class=text>"Finish the sign-in in your browser."</p>
                 <div class=buttons>
                     <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| cancel())>"Cancel"</Button>
                 </div>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) => view! {
-                <p class=text>
-                    "Your credentials are imported. Sign in with the Google account that made the project."
-                </p>
-                <div class=buttons>
-                    <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
-                    {remove_button()}
-                </div>
+                <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
             }.into_any(),
             Some(GoogleDriveStatus::SignedIn) => view! {
                 {move || match account.get() {
@@ -239,8 +149,7 @@ pub fn GoogleDriveSection() -> impl IntoView {
                 }}
                 <div class=buttons>
                     <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| check())>"Check again"</Button>
-                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| disconnect(false))>"Sign out"</Button>
-                    {remove_button()}
+                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| run("disconnect_google_drive"))>"Sign out"</Button>
                 </div>
                 <div class=switch_row>
                     <Switch
@@ -252,7 +161,7 @@ pub fn GoogleDriveSection() -> impl IntoView {
                     <span>"Sync all instances, also new ones, except those switched off in their own settings"</span>
                 </div>
                 <p class=hint>
-                    "For now an instance syncs when you press \"Sync now\" in its Settings tab, where you also choose its folders."
+                    "An instance syncs before each launch and after the game ends. Choose its folders in its own Settings tab."
                 </p>
             }.into_any(),
         }}

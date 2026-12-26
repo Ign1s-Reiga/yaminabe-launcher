@@ -147,15 +147,20 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 
 ## Sign-in
 
-- Each user brings their own Google Cloud project and OAuth client, so the
-  launcher has no shared quota, no costs and no server. The setup is described in
-  [google-drive-setup.md](google-drive-setup.md), with Google's Personal mode.
+- The launcher has one Google OAuth client for all users, built in from
+  `YAMINABE_GOOGLE_CLIENT_ID` and `YAMINABE_GOOGLE_CLIENT_SECRET`. Users only sign
+  in. [google-drive-setup.md](google-drive-setup.md) says how the maintainer sets
+  it up. There is still no server.
+- The client's secret can be read out of the installer. Google does not count it as
+  confidential for desktop apps, and it opens nobody's Drive without their sign-in.
+- All users share the project's quota, one million units a minute. A request that
+  is refused for it is repeated after a pause.
 - The launcher opens the normal browser at Google's sign-in page, and Google sends
   the answer back to the launcher on this computer (`http://127.0.0.1:<port>`,
   with PKCE). Google does not allow a sign-in page inside the app.
-- The client and the refresh token are kept in the system's credential store.
-- Signing out deletes them on this computer only. Revoking the token at Google
-  would end the sign-in of every computer that uses the same project.
+- The refresh token is kept in the system's credential store.
+- Signing out deletes it on this computer only. Revoking the token at Google would
+  sign the user out on all their computers.
 
 ## Steps
 
@@ -212,7 +217,8 @@ Tried on 2026-12-24 with a real personal account, asking only for
 
 Google Drive:
 
-- [Personal mode](https://support.google.com/cloud/answer/15544987)
+- [Publishing status](https://support.google.com/cloud/answer/15549945)
+- [Limits](https://developers.google.com/workspace/drive/api/guides/limits)
 - [Permissions](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
 - [Sign-in for desktop apps](https://developers.google.com/identity/protocols/oauth2/native-app)
 - [When a sign-in ends](https://developers.google.com/identity/protocols/oauth2)
