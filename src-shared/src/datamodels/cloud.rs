@@ -1,3 +1,4 @@
+use super::minecraft::ModLoader;
 use serde::{Deserialize, Serialize};
 
 /// How far the user's own Google Drive connection is set up.
@@ -16,4 +17,22 @@ pub struct DriveAccount {
     pub used: u64,
     /// Absent for an account without a limit.
     pub limit: Option<u64>,
+}
+
+/// An instance in the launcher's cloud folder, as the registry lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudInstance {
+    pub id: String,
+    pub name: String,
+    pub game_version: String,
+    pub mod_loader: ModLoader,
+    /// The files and folders of the instance that are synced.
+    pub folders: Vec<String>,
+    /// Raised by one with each upload.
+    pub revision: u64,
+    /// Epoch milliseconds.
+    pub synced_at: i64,
+    /// The computer that made this revision.
+    pub synced_by: String,
 }

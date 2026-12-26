@@ -40,7 +40,9 @@ Yaminabe Launcher/
   It leaves out what belongs to one computer: the "running here" and install
   markers, the sync state, and caches.
 - `manifest-7.json` is uploaded last. It says which archives make up revision 7,
-  with their sizes and SHA-1. Without it, the revision does not count.
+  with their sizes, SHA-1 and Google file IDs. Without it, the revision does not
+  count. Two computers uploading at once make two archives of one name, which only
+  the ID tells apart.
 
 Google also has a hidden folder for app data. It is not used, as the user could
 neither see nor save their worlds there, and removing the app deletes it.
@@ -57,12 +59,11 @@ Every launcher reads this first, to know which instances can be synced:
       "id": "1798091788713",
       "name": "My Pack",
       "gameVersion": "1.20.1",
-      "modLoader": "Forge",
+      "modLoader": "forge",
       "folders": ["saves", "config", "mods"],
       "revision": 7,
       "syncedAt": 1798091788713,
-      "syncedBy": "DESKTOP",
-      "runningOn": null
+      "syncedBy": "DESKTOP"
     }
   ]
 }
@@ -77,8 +78,9 @@ must not lose data:
 - After saving the registry, a launcher reads it again, and redoes its entry if
   that is gone.
 - An entry that is still missing is made again from the manifests.
-- Two manifests with the same revision mean that two computers uploaded at once.
-  The launcher then asks which one to keep. Both are complete.
+- A revision is published only if the cloud has none as new, and the launcher
+  looks again right after. If another computer was faster, it asks which one to
+  keep. Both are complete.
 
 The earlier revision's archives are kept as a backup, and older ones deleted. A
 launcher that does not know the `format` stops, and asks for an update.
@@ -110,7 +112,8 @@ fingerprint (paths, sizes and times) of each folder.
 - **"Sync now":** the same check at any time.
 - **Offline:** the game launches anyway, with a notice. If both sides changed
   meanwhile, the next sync asks.
-- **Running on another computer:** `runningOn` in the registry gives the same
+- **Running on another computer:** a `runningOn` entry in the registry, added with
+  step 7, gives the same
   warning as the marker file does today.
 
 A sync takes the instance's activity slot, like an upgrade. It cannot be
