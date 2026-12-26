@@ -1,0 +1,191 @@
+use bamboo_css_macro::css;
+use leptos::prelude::*;
+use leptos::{component, view, IntoView};
+use serde::Serialize;
+use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus};
+
+use crate::components::ui::*;
+use crate::ipc;
+
+const PERSONAL_SETUP_URL: &str = "https://console.cloud.google.com/auth/overview/personal";
+const DRIVE_API_URL: &str = "https://console.cloud.google.com/apis/library/drive.googleapis.com";
+const GUIDE_URL: &str = "https://github.com/Ign1s-Reiga/yaminabe-launcher/blob/main/docs/google-drive-setup.md";
+
+#[derive(Serialize)]
+struct DisconnectArgs {
+    credentials: bool,
+}
+
+/// Connects the user's Google Drive through an OAuth client they made in their
+/// own Google Cloud project: the steps to make it, the import of its file, the
+/// sign-in, and whose Drive it is once that works.
+#[component]
+pub fn GoogleDriveSection() -> impl IntoView {
+    // `None` until the backend has answered.
+    let status: RwSignal<Option<GoogleDriveStatus>> = RwSignal::new(None);
+    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let signing_in: RwSignal<bool> = RwSignal::new(false);
+    // The answer of the last check, `None` while one runs.
+    let account: RwSignal<Option<Result<DriveAccount, String>>> = RwSignal::new(None);
+
+    // An answer can arrive after the page was left, hence the `try_set`s.
+    let check = move || {
+        account.set(None);
+        leptos::task::spawn_local(async move {
+            let answer = ipc::call_noargs::<DriveAccount>("check_google_drive").await;
+            account.try_set(Some(answer));
+        });
+    };
+    let show = move |answer: Result<GoogleDriveStatus, String>| {
+        if status.is_disposed() {
+            return;
+        }
+        match answer {
+            Ok(new) => {
+                status.set(Some(new));
+                if new == GoogleDriveStatus::SignedIn {
+                    check();
+                }
+            }
+            Err(e) => error.set(Some(e)),
+        }
+    };
+    let run = move |command: &'static str| {
+        error.set(None);
+        leptos::task::spawn_local(async move { show(ipc::call_noargs(command).await) });
+    };
+    let disconnect = move |credentials: bool| {
+        error.set(None);
+        leptos::task::spawn_local(async move {
+            show(ipc::call("disconnect_google_drive", DisconnectArgs { credentials }).await);
+        });
+    };
+    let cancel = move || {
+        leptos::task::spawn_local(async move {
+            if let Err(e) = ipc::call_noargs::<()>("cancel_google_drive_sign_in").await {
+                log::warn!("cancel_google_drive_sign_in failed: {e}");
+            }
+        });
+    };
+    let sign_in = Callback::new(move |_| {
+        error.set(None);
+        signing_in.set(true);
+        leptos::task::spawn_local(async move {
+            let answer = ipc::call_noargs("connect_google_drive").await;
+            signing_in.try_set(false);
+            show(answer);
+        });
+    });
+
+    run("get_google_drive_status");
+    on_cleanup(move || {
+        if signing_in.get_untracked() {
+            cancel();
+        }
+    });
+
+    let intro = css! {
+        font-size: 0.8rem;
+        opacity: 0.55;
+        margin: 0 0 16px 0;
+    };
+    let steps = css! {
+        font-size: 0.88rem;
+        line-height: 1.6;
+        margin: 0 0 16px 0;
+        padding-left: 20px;
+        & li { margin-bottom: 8px; }
+        & a { color: #3a9e5f; }
+    };
+    let text = css! {
+        font-size: 0.88rem;
+        margin: 0 0 14px 0;
+        & a { color: #3a9e5f; }
+    };
+    let problem = css! {
+        font-size: 0.85rem;
+        color: #c0392b;
+        margin: 0 0 14px 0;
+    };
+    let buttons = css! {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    };
+
+    let remove_button = move || view! {
+        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| disconnect(true))>
+            "Remove credentials"
+        </Button>
+    };
+
+    view! {
+        <p class=intro>
+            "Connect your Google Drive through your own free Google Cloud project. The launcher sees only the files it makes itself, and your credentials stay in this computer's credential store. This prepares Cloud Sync; instances are not synced yet."
+        </p>
+        {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
+        {move || match status.get() {
+            None if error.with(Option::is_some) => ().into_any(),
+            None => view! { <p class=text>"Loading…"</p> }.into_any(),
+            Some(GoogleDriveStatus::NotSetUp) => view! {
+                <ol class=steps>
+                    <li>
+                        "Open "
+                        <a href=PERSONAL_SETUP_URL target="_blank">"Google's Personal mode setup"</a>
+                        " with the Google account whose Drive you want to use. Choose \"Desktop app\", accept Google's terms if you agree, and click Continue."
+                    </li>
+                    <li>"Click \"Download JSON\" before you close the dialog. Google shows the secret only once."</li>
+                    <li>
+                        "Turn on the "
+                        <a href=DRIVE_API_URL target="_blank">"Google Drive API"</a>
+                        " for that project."
+                    </li>
+                    <li>"Import the downloaded file here."</li>
+                </ol>
+                <p class=text>
+                    <a href=GUIDE_URL target="_blank">"Full guide and help with problems"</a>
+                </p>
+                <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| run("import_google_credentials"))>
+                    "Import credentials file"
+                </Button>
+            }.into_any(),
+            Some(GoogleDriveStatus::SignedOut) if signing_in.get() => view! {
+                <p class=text>"Finish the sign-in in your browser. If Google shows an error there, cancel and see the guide."</p>
+                <div class=buttons>
+                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| cancel())>"Cancel"</Button>
+                </div>
+            }.into_any(),
+            Some(GoogleDriveStatus::SignedOut) => view! {
+                <p class=text>
+                    "Your credentials are imported. Sign in with the Google account that made the project. "
+                    <a href=GUIDE_URL target="_blank">"Guide"</a>
+                </p>
+                <div class=buttons>
+                    <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
+                    {remove_button()}
+                </div>
+            }.into_any(),
+            Some(GoogleDriveStatus::SignedIn) => view! {
+                {move || match account.get() {
+                    None => view! { <p class=text>"Checking the connection…"</p> }.into_any(),
+                    Some(Ok(a)) => view! { <p class=text>{describe(&a)}</p> }.into_any(),
+                    Some(Err(e)) => view! { <p class=problem role="alert">{e}</p> }.into_any(),
+                }}
+                <div class=buttons>
+                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| check())>"Check again"</Button>
+                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| disconnect(false))>"Sign out"</Button>
+                    {remove_button()}
+                </div>
+            }.into_any(),
+        }}
+    }
+}
+
+/// Whose Drive is connected and how full it is.
+fn describe(account: &DriveAccount) -> String {
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1_073_741_824.0);
+    match account.limit {
+        Some(limit) => format!("Connected as {}. {} of {} used.", account.email, gb(account.used), gb(limit)),
+        None => format!("Connected as {}. {} used.", account.email, gb(account.used)),
+    }
+}

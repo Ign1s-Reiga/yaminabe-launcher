@@ -1,0 +1,210 @@
+# Cloud Sync: plan for 1.7.0
+
+Sign in to Google Drive in the launcher, and keep chosen instances in sync between
+computers through a folder that belongs to the launcher. Part of issue #252.
+
+Status: a plan. Only the sign-in to Google Drive is built. Google Drive comes first. OneDrive has been
+tried and works, see the end, and can follow later.
+
+## What the user sees
+
+- **Settings → Cloud Sync:** sign in to or out of Google Drive, and a switch to sync
+  all instances, also new ones.
+- **Instance → Settings:** a sync switch, a checkbox with its size for each
+  folder, a "Sync now" button, and when it was last synced.
+- **Library:** instances that are only in the cloud, with a "Download" button,
+  and a small sync state on each card.
+- **Activity dock:** upload and download progress, like an install.
+
+## The cloud folder
+
+The launcher makes a normal folder that the user can see in Google Drive. It asks
+for the permission `drive.file`, which covers only files the launcher made itself.
+Google rates it "non-sensitive".
+
+```
+Yaminabe Launcher/
+├── registry.json
+└── instances/<instance id>/
+    ├── manifest-7.json
+    ├── launcher-7.tar.gz
+    ├── saves-7.tar.gz
+    ├── config-5.tar.gz
+    └── mods-3.tar.gz
+```
+
+- One archive per chosen folder, so only changed folders are uploaded.
+- The number is the revision that uploaded it. An upload never overwrites an
+  archive, so one that stops halfway damages nothing.
+- `launcher` holds the instance's settings and mod list, and is always included.
+  It leaves out what belongs to one computer: the "running here" and install
+  markers, the sync state, and caches.
+- `manifest-7.json` is uploaded last. It says which archives make up revision 7,
+  with their sizes and SHA-1. Without it, the revision does not count.
+
+Google also has a hidden folder for app data. It is not used, as the user could
+neither see nor save their worlds there, and removing the app deletes it.
+
+### registry.json
+
+Every launcher reads this first, to know which instances can be synced:
+
+```json
+{
+  "format": 1,
+  "instances": [
+    {
+      "id": "1798091788713",
+      "name": "My Pack",
+      "gameVersion": "1.20.1",
+      "modLoader": "Forge",
+      "folders": ["saves", "config", "mods"],
+      "revision": 7,
+      "syncedAt": 1798091788713,
+      "syncedBy": "DESKTOP",
+      "runningOn": null
+    }
+  ]
+}
+```
+
+Google documents no way to save a file only if nobody changed it meanwhile. Two
+computers saving the registry at once could so drop each other's entry. That
+must not lose data:
+
+- The manifests are what counts, and they are never overwritten. The registry is
+  only the list of them.
+- After saving the registry, a launcher reads it again, and redoes its entry if
+  that is gone.
+- An entry that is still missing is made again from the manifests.
+- Two manifests with the same revision mean that two computers uploaded at once.
+  The launcher then asks which one to keep. Both are complete.
+
+The earlier revision's archives are kept as a backup, and older ones deleted. A
+launcher that does not know the `format` stops, and asks for an update.
+
+## Which folders
+
+| At first | Folders |
+|---|---|
+| On | `saves`, `config`, `mods`, `resourcepacks`, `shaderpacks`, `options.txt` |
+| Off | `screenshots` and every other folder |
+| Never | `logs`, `crash-reports`, caches |
+
+The choice is stored in the registry, so it is the same on every computer.
+
+## When it syncs
+
+`.launcher/sync.json` remembers the revision this computer last had, and a
+fingerprint (paths, sizes and times) of each folder.
+
+| Changed here | Newer in the cloud | What happens |
+|---|---|---|
+| No | No | Nothing |
+| Yes | No | Upload |
+| No | Yes | Download |
+| Yes | Yes | Ask which one to keep, and back up the other |
+
+- **Before a launch:** check, and download if the cloud is newer.
+- **After the game ends:** upload what changed.
+- **"Sync now":** the same check at any time.
+- **Offline:** the game launches anyway, with a notice. If both sides changed
+  meanwhile, the next sync asks.
+- **Running on another computer:** `runningOn` in the registry gives the same
+  warning as the marker file does today.
+
+A sync takes the instance's activity slot, like an upgrade. It cannot be
+launched, changed or deleted meanwhile, and closing the window minimizes it.
+
+## Keeping worlds safe
+
+- A download is checked against its size and SHA-1, and unpacked to a temporary
+  folder on the same drive. Only then is it swapped with the old folder.
+- The replaced folder is kept as one backup per instance.
+- Archives with absolute paths, `..` or links are refused.
+- Nothing is deleted in the cloud without asking. Deleting an instance here
+  leaves its cloud copy, and it can be downloaded again.
+- A full Google Drive stops the upload with a clear message, and the earlier
+  revision stays.
+
+## Sign-in
+
+- Each user brings their own Google Cloud project and OAuth client, so the
+  launcher has no shared quota, no costs and no server. The setup is described in
+  [google-drive-setup.md](google-drive-setup.md), with Google's Personal mode.
+- The launcher opens the normal browser at Google's sign-in page, and Google sends
+  the answer back to the launcher on this computer (`http://127.0.0.1:<port>`,
+  with PKCE). Google does not allow a sign-in page inside the app.
+- The client and the refresh token are kept in the system's credential store.
+- Signing out deletes them on this computer only. Revoking the token at Google
+  would end the sign-in of every computer that uses the same project.
+
+## Steps
+
+One branch and pull request each.
+
+0. **Try Google Drive's rules** with a small test program and a real account.
+1. **Archives:** pack and unpack a folder as `.tar.gz`, with the safety checks.
+2. **Google Drive client:** read, upload in parts, delete. The sign-in is built.
+3. **Registry and manifests:** read, save, check, and repair the registry.
+4. **Sync:** the table above, `sync.json`, swap and backup.
+5. **Settings pages:** switches, folder choice, "Sync now".
+6. **Library:** cloud-only instances, download, sync state, the conflict question.
+7. **Automatic sync** before a launch and after the game.
+
+Tests: steps 1, 3 and 4 against temporary folders and a fake cloud, including an
+upload that stops halfway, two computers saving at once, and every row of the
+table. Before the release, by hand: two computers and one real world.
+
+## To find out in step 0
+
+1. Does a second sign-in, as from another computer, see the files of the first?
+   And one with another OAuth client of the same project?
+2. Does an upload in parts continue after a break, with the same bytes at the end?
+3. How soon does another sign-in see a new manifest and registry?
+4. Is any other file of the user visible? None should be.
+
+## Not in 1.7.0
+
+- OneDrive and Dropbox.
+- Merging two changed worlds. One of them is kept, the other is a backup.
+- Uploading only the changed parts of a world. A changed world uploads its whole
+  `saves` archive again.
+- Leaving out mods that can be downloaded again from their site.
+
+## Good to know
+
+An Instance Root inside a folder that a sync app syncs keeps working. Using both
+for the same instance would sync it twice, so the launcher warns about it.
+
+## What the OneDrive test showed, for later
+
+Tried on 2026-12-24 with a real personal account, asking only for
+`Files.ReadWrite.AppFolder`.
+
+- Sign-in, uploads in parts and downloads work, and Azure needed no change.
+- The folder is `Apps/Yaminabe Launcher`.
+- An outdated save is refused with 412, also by the simple upload. Of two uploads
+  in parts at once, the second fails with 404.
+- OneDrive gives only a `quickXorHash`.
+- Not known yet: whether the user's other files are visible. Listing the top level
+  answered 200 instead of a refusal.
+
+## Sources
+
+Google Drive:
+
+- [Personal mode](https://support.google.com/cloud/answer/15544987)
+- [Permissions](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+- [Sign-in for desktop apps](https://developers.google.com/identity/protocols/oauth2/native-app)
+- [When a sign-in ends](https://developers.google.com/identity/protocols/oauth2)
+- [Uploads](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
+- [File fields](https://developers.google.com/workspace/drive/api/reference/rest/v3/files)
+- [Verification](https://support.google.com/cloud/answer/13463073)
+
+OneDrive:
+
+- [App folder](https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder)
+- [Upload in parts](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0)
+- [Simple upload, up to 250 MB](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content?view=graph-rest-1.0)
+- [Device code sign-in](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code)

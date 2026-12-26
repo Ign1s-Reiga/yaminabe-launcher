@@ -42,9 +42,13 @@ src-tauri/src/
 ├── archive.rs               # Pack / unpack one folder of an instance as .tar.gz
 ├── http_utils.rs            # Shared HTTP+sha1: download_resource,
 │                            # fetch_and_verify, verify_sha1, download_from_maven
+├── cloud/
+│   └── google.rs            # Google Drive sign-in with the user's own OAuth client:
+│                            # credentials file, browser + loopback listener, check
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
+│   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
 │   │                        # modpack icons (.launcher/icon.*), the locked install
 │   │                        # marker (.launcher/installing) + interrupted-install cleanup
@@ -121,6 +125,7 @@ src-ui/src/
 │   │   │                             # opens it via `ModpackInstaller`
 │   │   ├── login_modal.rs   # Microsoft device-code login dialog
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
+│   ├── google_drive.rs      # Settings' Google Drive section: setup steps, import, sign-in
 │   ├── log_viewer.rs        # Dark sticky-tail log box used by `play.rs`. Tail mode
 │   │                        # only disengages on *upward* scrolls (downward events
 │   │                        # during log bursts are racey); text selection pauses

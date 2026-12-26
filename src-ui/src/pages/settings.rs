@@ -7,6 +7,7 @@ use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary, AppSe
 
 use crate::accounts::{avatar_url, session_problem, Accounts};
 use crate::components::activity_dock::{InstallJob, RunningRegistry};
+use crate::components::google_drive::GoogleDriveSection;
 use crate::components::modal::login_modal::LoginModal;
 use crate::components::settings::{SaveState, SettingsSection, SettingsProp};
 use crate::components::ui::*;
@@ -157,6 +158,9 @@ pub fn SettingsPage() -> impl IntoView {
                 <SettingsSection id="accounts" heading="Accounts">
                     <AccountsSection />
                 </SettingsSection>
+                <SettingsSection id="google-drive" heading="Google Drive">
+                    <GoogleDriveSection />
+                </SettingsSection>
                 <SettingsSection id="updates" heading="Software Update">
                     <SoftwareUpdateSection />
                 </SettingsSection>
@@ -168,6 +172,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <SidebarLink attr:href="#instance">"Instance Defaults"</SidebarLink>
                 <SidebarLink attr:href="#api-keys">"API Keys"</SidebarLink>
                 <SidebarLink attr:href="#accounts">"Accounts"</SidebarLink>
+                <SidebarLink attr:href="#google-drive">"Google Drive"</SidebarLink>
                 <SidebarLink attr:href="#updates">"Software Update"</SidebarLink>
             </Sidebar>
         </div>
