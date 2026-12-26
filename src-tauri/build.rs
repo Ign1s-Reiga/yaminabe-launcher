@@ -2,15 +2,16 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 
 /// Build-time env keys forwarded from `.env` (or the shell) into `rustc`'s
 /// environment so `option_env!` in the main crate picks them up.
-const BUILD_ENV_KEYS: &[&str] = &["YAMINABE_AZURE_CLIENT_ID"];
+const BUILD_ENV_KEYS: &[&str] = &["YAMINABE_AZURE_CLIENT_ID", "YAMINABE_GOOGLE_CLIENT_ID"];
 
-/// Google's OAuth client. Kept out of `BUILD_ENV_KEYS`, as `option_env!` would
-/// put it into the app as plain text.
+/// Google's OAuth client. The secret is kept out of `BUILD_ENV_KEYS`, as
+/// `option_env!` would put it into the app as plain text.
 const GOOGLE_KEYS: [&str; 2] = ["YAMINABE_GOOGLE_CLIENT_ID", "YAMINABE_GOOGLE_CLIENT_SECRET"];
 
-/// Write the Google client for `cloud/google.rs` to include, or `None` if neither
-/// value is set. Anything else that cannot work stops the build.
-fn write_google_client() {
+/// Write the Google client's masked secret for `cloud/google.rs` to include, or
+/// `None` if neither the ID nor the secret is set. Anything else that cannot work
+/// stops the build.
+fn write_google_secret() {
     // A secret that is not set reaches a build on GitHub as an empty value.
     let [id, secret] = GOOGLE_KEYS.map(|key| {
         println!("cargo:rerun-if-env-changed={key}");
@@ -25,12 +26,12 @@ fn write_google_client() {
                 "YAMINABE_GOOGLE_CLIENT_ID is not a Google client ID (it ends with .apps.googleusercontent.com)"
             );
             assert!(plain(&secret), "YAMINABE_GOOGLE_CLIENT_SECRET has characters that a Google client secret never has");
-            format!("Some([&{:?}, &{:?}])", masked(&id), masked(&secret))
+            format!("Some(&{:?})", masked(&secret))
         }
         _ => panic!("set both {} and {}, or neither", GOOGLE_KEYS[0], GOOGLE_KEYS[1]),
     };
-    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("google_client.rs");
-    std::fs::write(out, code).expect("write the Google client");
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("google_secret.rs");
+    std::fs::write(out, code).expect("write the Google secret");
 }
 
 /// Each byte XORed with a random one, next to that one.
@@ -56,6 +57,6 @@ fn main() {
             println!("cargo:rustc-env={key}={value}");
         }
     }
-    write_google_client();
+    write_google_secret();
     tauri_build::build()
 }

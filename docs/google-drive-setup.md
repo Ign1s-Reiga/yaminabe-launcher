@@ -44,8 +44,9 @@ or if Google does not accept them.
 A build stops if only one is set or a value cannot be right. A build without both
 works, but its Cloud Sync section says that it is not available.
 
-The build masks both values, so they are not plain text in the app. That hides them
-from a simple search, not from someone determined to read them out.
+The ID is not secret: the app holds it as plain text, and on GitHub it can also be a
+repository variable instead of a secret. The build masks the client secret, which hides
+it from a simple search, not from someone determined to read it out.
 
 ## What it costs
 
