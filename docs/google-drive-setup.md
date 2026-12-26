@@ -4,7 +4,8 @@ Yaminabe Launcher has no server and no shared Google account. You make a small,
 free Google Cloud project of your own, and the launcher uses that. It takes a few
 minutes, once.
 
-The launcher only prepares Cloud Sync so far. Instances are not synced yet.
+An instance syncs only when you press **Sync now** in its Settings tab. Nothing
+syncs by itself yet.
 
 ## Set it up
 
@@ -19,7 +20,7 @@ Use the Google account whose Drive you want to use for every step.
    it. Google shows the secret only this once.
 6. Open the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com),
    check that your new project is selected at the top, and click **Enable**.
-7. In the launcher, open **Settings → Google Drive**, click **Import credentials
+7. In the launcher, open **Settings → Cloud Sync**, click **Import credentials
    file** and pick the downloaded file.
 8. Click **Sign in with Google** and allow the access in your browser.
 

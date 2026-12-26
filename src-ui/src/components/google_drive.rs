@@ -1,6 +1,7 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
+use phosphor_leptos::INFO;
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{AppSettings, DriveAccount, GoogleDriveStatus};
 
@@ -22,8 +23,8 @@ struct SyncAllArgs {
 }
 
 /// Connects the user's Google Drive through an OAuth client they made in their
-/// own Google Cloud project: the steps to make it, the import of its file, the
-/// sign-in, and whose Drive it is once that works.
+/// own Google Cloud project: the import of its file, the sign-in, and whose Drive
+/// it is once that works. An information button opens the steps to make the file.
 #[component]
 pub fn GoogleDriveSection() -> impl IntoView {
     // `None` until the backend has answered.
@@ -89,10 +90,19 @@ pub fn GoogleDriveSection() -> impl IntoView {
         }
     });
 
+    let show_steps: RwSignal<bool> = RwSignal::new(false);
+
+    let intro_row = css! {
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        margin-bottom: 16px;
+    };
     let intro = css! {
+        flex: 1;
         font-size: 0.8rem;
         opacity: 0.55;
-        margin: 0 0 16px 0;
+        margin: 0;
     };
     let hint = css! {
         font-size: 0.8rem;
@@ -102,7 +112,7 @@ pub fn GoogleDriveSection() -> impl IntoView {
     let steps = css! {
         font-size: 0.88rem;
         line-height: 1.6;
-        margin: 0 0 16px 0;
+        margin: 0;
         padding-left: 20px;
         & li { margin-bottom: 8px; }
         & a { color: #3a9e5f; }
@@ -110,7 +120,10 @@ pub fn GoogleDriveSection() -> impl IntoView {
     let text = css! {
         font-size: 0.88rem;
         margin: 0 0 14px 0;
-        & a { color: #3a9e5f; }
+    };
+    let guide_link = css! {
+        font-size: 0.88rem;
+        color: #3a9e5f;
     };
     let problem = css! {
         font-size: 0.85rem;
@@ -154,45 +167,64 @@ pub fn GoogleDriveSection() -> impl IntoView {
     };
 
     view! {
-        <p class=intro>
-            "Connect your Google Drive through your own free Google Cloud project. The launcher sees only the files it makes itself, and your credentials stay in this computer's credential store."
-        </p>
+        <div class=intro_row>
+            <p class=intro>
+                "Connect your Google Drive through your own free Google Cloud project. The launcher sees only the files it makes itself, and your credentials stay in this computer's credential store."
+            </p>
+            <IconButton
+                variant=ButtonVariant::Secondary
+                icon=INFO
+                label="How to import credentials"
+                on_click=Callback::new(move |_| show_steps.set(true))
+            />
+        </div>
+        <Show when=move || show_steps.get() fallback=|| ()>
+            <ModalOverlay>
+                <ModalBox>
+                    <ModalBody>
+                        <h2 style="margin: 0 0 16px 0;">"How to import credentials"</h2>
+                        <ol class=steps>
+                            <li>
+                                "Open "
+                                <a href=PERSONAL_SETUP_URL target="_blank">"Google's Personal mode setup"</a>
+                                " with the Google account whose Drive you want to use. Choose \"Desktop app\", accept Google's terms if you agree, and click Continue."
+                            </li>
+                            <li>"Click \"Download JSON\" before you close Google's dialog. Google shows the secret only once."</li>
+                            <li>
+                                "Turn on the "
+                                <a href=DRIVE_API_URL target="_blank">"Google Drive API"</a>
+                                " for that project."
+                            </li>
+                            <li>"Close this, click \"Import credentials file\", pick the downloaded file, then sign in with the same account."</li>
+                        </ol>
+                    </ModalBody>
+                    <ModalFooter>
+                        <a class=guide_link href=GUIDE_URL target="_blank">"Full guide and help with problems"</a>
+                        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| show_steps.set(false))>
+                            "Close"
+                        </Button>
+                    </ModalFooter>
+                </ModalBox>
+            </ModalOverlay>
+        </Show>
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
         {move || match status.get() {
             None if error.with(Option::is_some) => ().into_any(),
             None => view! { <p class=text>"Loading…"</p> }.into_any(),
             Some(GoogleDriveStatus::NotSetUp) => view! {
-                <ol class=steps>
-                    <li>
-                        "Open "
-                        <a href=PERSONAL_SETUP_URL target="_blank">"Google's Personal mode setup"</a>
-                        " with the Google account whose Drive you want to use. Choose \"Desktop app\", accept Google's terms if you agree, and click Continue."
-                    </li>
-                    <li>"Click \"Download JSON\" before you close the dialog. Google shows the secret only once."</li>
-                    <li>
-                        "Turn on the "
-                        <a href=DRIVE_API_URL target="_blank">"Google Drive API"</a>
-                        " for that project."
-                    </li>
-                    <li>"Import the downloaded file here."</li>
-                </ol>
-                <p class=text>
-                    <a href=GUIDE_URL target="_blank">"Full guide and help with problems"</a>
-                </p>
                 <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| run("import_google_credentials"))>
                     "Import credentials file"
                 </Button>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) if signing_in.get() => view! {
-                <p class=text>"Finish the sign-in in your browser. If Google shows an error there, cancel and see the guide."</p>
+                <p class=text>"Finish the sign-in in your browser. If Google shows an error there, cancel and open the full guide from the information button above."</p>
                 <div class=buttons>
                     <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| cancel())>"Cancel"</Button>
                 </div>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) => view! {
                 <p class=text>
-                    "Your credentials are imported. Sign in with the Google account that made the project. "
-                    <a href=GUIDE_URL target="_blank">"Guide"</a>
+                    "Your credentials are imported. Sign in with the Google account that made the project."
                 </p>
                 <div class=buttons>
                     <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
