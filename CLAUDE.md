@@ -45,14 +45,14 @@ src-tauri/src/
 ├── cloud/
 │   ├── drive.rs             # Google Drive files: list, folders, upload in parts, download
 │   ├── fake.rs              # Tests only: a Google Drive in memory
-│   ├── google.rs            # Google Drive sign-in with the user's own OAuth client:
-│   │                        # credentials file, browser + loopback listener
+│   ├── google.rs            # Google Drive sign-in with the built-in OAuth client:
+│   │                        # browser + loopback listener
 │   ├── registry.rs          # Cloud folder: registry.json, revisions' manifests, cleaning
 │   └── sync.rs              # Sync of one instance: what changed, upload, download + swap
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
-│   ├── cloud.rs             # Google Drive: import credentials, sign in / out, check;
+│   ├── cloud.rs             # Google Drive: sign in / out, check;
 │   │                        # sync_instance, the syncs around a launch, the sync settings,
 │   │                        # the cloud's instances and their download
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
@@ -133,7 +133,7 @@ src-ui/src/
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
 │   ├── cloud_library.rs     # Library: instances only in Google Drive, with their download,
 │   │                        # and which local ones are there too
-│   ├── google_drive.rs      # Settings' Google Drive section: setup steps, import, sign-in,
+│   ├── google_drive.rs      # Settings' Google Drive section: sign-in,
 │   │                        # switch to sync all instances
 │   ├── instance_sync.rs     # An instance's Cloud Sync settings: switch, folders, "Sync now",
 │   │                        # which side to keep

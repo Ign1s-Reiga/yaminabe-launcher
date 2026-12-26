@@ -25,6 +25,8 @@ jobs:
     runs-on: windows-latest
     env:
       YAMINABE_AZURE_CLIENT_ID: ${{ secrets.YAMINABE_AZURE_CLIENT_ID }}
+      YAMINABE_GOOGLE_CLIENT_ID: ${{ secrets.YAMINABE_GOOGLE_CLIENT_ID }}
+      YAMINABE_GOOGLE_CLIENT_SECRET: ${{ secrets.YAMINABE_GOOGLE_CLIENT_SECRET }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
@@ -75,21 +77,35 @@ jobs:
             exit 1
           fi
 
-      # Without the client id the build succeeds and Microsoft sign-in fails at
-      # runtime; without the signing key no installed launcher could verify the
-      # update, so it would never be offered.
+      # Without the client ids the build succeeds and the Microsoft or Google
+      # sign-in is missing at runtime; without the signing key no installed
+      # launcher could verify the update, so it would never be offered.
       - name: Check the release secrets are set
         if: github.ref_type == 'tag'
         shell: bash
         run: |
           missing=0
-          for name in YAMINABE_AZURE_CLIENT_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+          for name in YAMINABE_AZURE_CLIENT_ID YAMINABE_GOOGLE_CLIENT_ID YAMINABE_GOOGLE_CLIENT_SECRET TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!name}" ]; then
               echo "::error::the $name secret is not set"
               missing=1
             fi
           done
           exit "$missing"
+
+      # Asks for a token with a made-up sign-in: Google answers `invalid_grant` if
+      # it knows the client, and `invalid_client` if the ID or secret is wrong.
+      - name: Check Google accepts the client
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          answer=$(printf 'grant_type=refresh_token&refresh_token=none&client_id=%s&client_secret=%s' \
+            "$YAMINABE_GOOGLE_CLIENT_ID" "$YAMINABE_GOOGLE_CLIENT_SECRET" |
+            curl -sS --retry 3 --max-time 30 --data @- https://oauth2.googleapis.com/token)
+          if [[ "$answer" != *'"invalid_grant"'* ]]; then
+            echo "::error::Google does not accept the client:" $answer
+            exit 1
+          fi
 
       # `tauri build` runs `beforeBuildCommand` (`trunk build`) itself. Only a
       # tag signs for the updater, writing a `.sig` beside the installer: the
