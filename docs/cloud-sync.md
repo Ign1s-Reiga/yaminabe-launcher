@@ -129,7 +129,10 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 ## Keeping worlds safe
 
 - A download is checked against its size and SHA-1, and unpacked to a temporary
-  folder on the same drive. Only then is it swapped with the old folder.
+  folder on the same drive. Only once every folder has arrived are they swapped with
+  the old ones.
+- If the swap fails, as while a program has a file open, the old folders are put
+  back and the download is dropped. The next sync downloads it again.
 - A swap that a crash cut short is finished at the next start, launch or sync.
 - An upload cut short after its manifest arrived is recognized as this computer's
   own at the next sync, so it is no conflict.
