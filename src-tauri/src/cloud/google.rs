@@ -25,29 +25,33 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most of a browser's request that is read, far above what Google sends.
 const MAX_REQUEST: usize = 16 * 1024;
 
-/// The launcher's own OAuth client, shared by all users and built in. Google does
-/// not count the secret of a desktop app as confidential; PKCE protects the sign-in.
-#[derive(Clone, Copy)]
+/// The ID and secret of the launcher's OAuth client, masked by `build.rs`. `None`
+/// in a build made without them.
+const BUILT_IN: Option<[&[(u8, u8)]; 2]> = include!(concat!(env!("OUT_DIR"), "/google_client.rs"));
+
+/// The launcher's own OAuth client, shared by all users and built in. Masking only
+/// keeps it from a search for text in the app. Google does not count the secret of
+/// a desktop app as confidential; PKCE protects the sign-in.
 pub(crate) struct GoogleClient {
-    id: &'static str,
-    secret: &'static str,
+    id: String,
+    secret: String,
 }
 
 impl GoogleClient {
     /// `None` in a build made without the client.
     pub(crate) fn built_in() -> Option<Self> {
-        Self::new(option_env!("YAMINABE_GOOGLE_CLIENT_ID"), option_env!("YAMINABE_GOOGLE_CLIENT_SECRET"))
-    }
-
-    // A secret that is not set reaches a build on GitHub as an empty value.
-    fn new(id: Option<&'static str>, secret: Option<&'static str>) -> Option<Self> {
-        Some(GoogleClient { id: id.filter(|v| !v.is_empty())?, secret: secret.filter(|v| !v.is_empty())? })
+        BUILT_IN.map(|[id, secret]| GoogleClient { id: unmask(id), secret: unmask(secret) })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        GoogleClient { id: "id", secret: "secret" }
+        GoogleClient { id: "id".into(), secret: "secret".into() }
     }
+}
+
+fn unmask(masked: &[(u8, u8)]) -> String {
+    // The black box keeps the compiler from working the text out in advance.
+    masked.iter().map(|&(byte, key)| char::from(std::hint::black_box(byte) ^ key)).collect()
 }
 
 #[derive(Deserialize)]
@@ -104,13 +108,13 @@ pub(crate) async fn sign_in(
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let state = random_token()?;
     let verifier = random_token()?;
-    open_browser(sign_in_url(client.id, &redirect_uri, &state, &verifier)?.as_str())?;
+    open_browser(sign_in_url(&client.id, &redirect_uri, &state, &verifier)?.as_str())?;
 
     let code = wait_for_code(&listener, &state).await?;
     let token = request_token(http, &[
         ("grant_type", "authorization_code"),
-        ("client_id", client.id),
-        ("client_secret", client.secret),
+        ("client_id", &client.id),
+        ("client_secret", &client.secret),
         ("code", &code),
         ("code_verifier", &verifier),
         ("redirect_uri", &redirect_uri),
@@ -206,11 +210,11 @@ fn token_refusal(e: TokenErrorResponse) -> Error {
 }
 
 /// A new access token for a saved sign-in, and how long it lasts.
-pub(crate) async fn renew(http: &Client, client: GoogleClient, refresh_token: &str) -> Result<(String, Duration), Error> {
+pub(crate) async fn renew(http: &Client, client: &GoogleClient, refresh_token: &str) -> Result<(String, Duration), Error> {
     let token = request_token(http, &[
         ("grant_type", "refresh_token"),
-        ("client_id", client.id),
-        ("client_secret", client.secret),
+        ("client_id", &client.id),
+        ("client_secret", &client.secret),
         ("refresh_token", refresh_token),
     ])
     .await?;
@@ -222,11 +226,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_client_needs_both_its_values() {
-        assert!(GoogleClient::new(Some("id"), Some("secret")).is_some());
-        assert!(GoogleClient::new(Some("id"), Some("")).is_none());
-        assert!(GoogleClient::new(Some(""), Some("secret")).is_none());
-        assert!(GoogleClient::new(None, None).is_none());
+    fn a_masked_text_is_read() {
+        assert_eq!(unmask(&[(b'G' ^ 7, 7), (b'-' ^ 200, 200), (b'1', 0)]), "G-1");
+        // A build that has the real values checks those too, without showing them.
+        if let Some(client) = GoogleClient::built_in() {
+            assert!(client.id.ends_with(".apps.googleusercontent.com"));
+            assert!(client.secret.bytes().all(|b| b.is_ascii_graphic()));
+        }
     }
 
     #[test]

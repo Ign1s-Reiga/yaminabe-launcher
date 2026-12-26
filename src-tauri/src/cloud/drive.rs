@@ -477,7 +477,7 @@ impl Drive {
         {
             return Ok(token.clone());
         }
-        let (token, lifetime) = google::renew(&self.http, self.client, &self.refresh_token).await?;
+        let (token, lifetime) = google::renew(&self.http, &self.client, &self.refresh_token).await?;
         // Replaced a little early, so that it does not end on the way.
         *access = Some((token.clone(), Instant::now() + lifetime.saturating_sub(Duration::from_secs(60))));
         Ok(token)

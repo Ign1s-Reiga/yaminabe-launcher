@@ -38,10 +38,14 @@ YAMINABE_GOOGLE_CLIENT_SECRET=...
 ```
 
 For releases, add two repository secrets with the same names on GitHub, under
-**Settings → Secrets and variables → Actions**. A release stops if one is missing.
+**Settings → Secrets and variables → Actions**. A release stops if one is missing,
+or if Google does not accept them.
 
-A build without them works, but its Cloud Sync section says that it is not
-available.
+A build stops if only one is set or a value cannot be right. A build without both
+works, but its Cloud Sync section says that it is not available.
+
+The build masks both values, so they are not plain text in the app. That hides them
+from a simple search, not from someone determined to read them out.
 
 ## What it costs
 

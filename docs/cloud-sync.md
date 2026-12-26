@@ -151,8 +151,9 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
   `YAMINABE_GOOGLE_CLIENT_ID` and `YAMINABE_GOOGLE_CLIENT_SECRET`. Users only sign
   in. [google-drive-setup.md](google-drive-setup.md) says how the maintainer sets
   it up. There is still no server.
-- The client's secret can be read out of the installer. Google does not count it as
-  confidential for desktop apps, and it opens nobody's Drive without their sign-in.
+- Both values are masked in the app, so a search for text does not find them. Someone
+  determined can still read them out. Google does not count the secret as confidential
+  for desktop apps, and it opens nobody's Drive without their sign-in.
 - All users share the project's quota, one million units a minute. A request that
   is refused for it is repeated after a pause.
 - The launcher opens the normal browser at Google's sign-in page, and Google sends
