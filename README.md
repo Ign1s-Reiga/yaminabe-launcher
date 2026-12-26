@@ -58,6 +58,10 @@ random-modpack feature is built on. It is a desktop app powered by
   system file manager, or delete it with a confirmation step. Launching and
   deletion are mutually exclusive, so an instance can't be removed mid-launch.
 
+### Cloud Sync
+- Keep instances in sync between computers through your own Google Drive, before
+  each launch and after the game. You choose the instances and their folders.
+
 ### CurseForge
 - Search for modpacks on CurseForge and install them directly into your library.
 

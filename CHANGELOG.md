@@ -3,6 +3,24 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.7.0 — 2026-12-27
+
+- New: Cloud Sync keeps instances in sync between your computers through your
+  own Google Drive. Sign in under Settings → Cloud Sync, then switch it on for
+  single instances or for all of them.
+- A synced instance downloads what is newer before each launch, and uploads
+  what changed after the game ends. "Sync now" does both at any time.
+- Choose for each instance which of its folders are synced, such as worlds,
+  configs and mods.
+- The Library lists instances that are only in Google Drive, with a button to
+  download them.
+- If an instance changed on two computers, or seems to be running on another
+  one, the launcher asks what to do first. A replaced version is kept as a
+  backup.
+- Security: close two rare gaps in how 1.6.5 sets aside an `instance.json` left
+  by a modpack, one of them with an Instance Root shared between computers. The
+  file is now moved to `.launcher/unused-instance.json`.
+
 ## 1.6.5 — 2026-12-25
 
 - Security: an `instance.json` that a modpack left in an instance's folder
