@@ -91,9 +91,13 @@ launcher that does not know the `format` stops, and asks for an update.
 
 | At first | Folders |
 |---|---|
-| On | `saves`, `config`, `mods`, `resourcepacks`, `shaderpacks`, `options.txt` |
-| Off | `screenshots` and every other folder |
-| Never | `logs`, `crash-reports`, caches |
+| On | `saves`, `config`, `mods`, `resourcepacks`, `shaderpacks`, `options.txt`, and all others as one choice, "Other files and folders" |
+| Off | `screenshots`, `backups` |
+| Never | `logs`, `crash-reports`, caches, links in the instance's top folder |
+
+The others are what a modpack brings beside the usual folders, such as `kubejs` and
+`defaultconfigs`. Without them a world can lose its items. In the list of folders
+they stand as `*`, and also by name, as each still has its own archive.
 
 The choice is stored in the registry, so it is the same on every computer.
 
