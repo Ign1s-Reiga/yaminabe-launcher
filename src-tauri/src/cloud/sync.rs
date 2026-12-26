@@ -113,9 +113,12 @@ fn decide<'a>(
     if in_step && !changed {
         return Step::Nothing;
     }
+    // Another computer may have uploaded since the question, which is then asked again.
     match keep {
-        Some(SyncChoice::Here) => return Step::Upload,
-        // Another computer may have uploaded since the question.
+        Some(SyncChoice::Here(shown)) => {
+            let known = newest.iter().all(|m| Some(m) == synced || shown.contains(&m.instance));
+            return if known { Step::Upload } else { Step::Ask };
+        }
         Some(SyncChoice::Cloud(chosen)) => {
             return newest.iter().find(|m| m.instance == *chosen).map_or(Step::Ask, Step::Download);
         }
@@ -769,6 +772,12 @@ mod tests {
             self.try_sync(fake, None).await.unwrap()
         }
 
+        /// Sync with a conflict, and keep what this computer has.
+        async fn keep_here(&self, fake: &FakeDrive, launching: bool) -> SyncOutcome {
+            let SyncOutcome::Conflict(cloud) = self.run_sync(fake, None, launching).await.unwrap() else { panic!("no conflict") };
+            self.run_sync(fake, Some(SyncChoice::Here(cloud)), launching).await.unwrap()
+        }
+
         /// Sync with a conflict, and take the cloud's only other revision.
         async fn take_cloud(&self, fake: &FakeDrive) -> SyncOutcome {
             let SyncOutcome::Conflict(cloud) = self.sync(fake).await else { panic!("no conflict") };
@@ -829,7 +838,7 @@ mod tests {
         assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "laptop!");
         assert_eq!(fake.uploads(), before);
 
-        assert_eq!(laptop.try_sync(&fake, Some(SyncChoice::Here)).await.unwrap(), SyncOutcome::Uploaded);
+        assert_eq!(laptop.keep_here(&fake, false).await, SyncOutcome::Uploaded);
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(desktop.read("saves/World/level.dat").unwrap(), "laptop!");
 
@@ -840,6 +849,24 @@ mod tests {
         assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "desktop 2");
         assert_eq!(laptop.backup("saves/World/level.dat").unwrap(), "laptop 2");
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+
+    #[tokio::test]
+    async fn an_upload_after_the_question_is_asked_about_again() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("asked-again", &fake).await;
+        desktop.write("saves/World/level.dat", "day 2");
+        laptop.write("saves/World/level.dat", "laptop!");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        let SyncOutcome::Conflict(shown) = laptop.sync(&fake).await else { panic!("no conflict") };
+        desktop.write("saves/World/level.dat", "day 3 of the desktop");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+
+        let before = fake.uploads();
+        let again = laptop.try_sync(&fake, Some(SyncChoice::Here(shown.clone()))).await.unwrap();
+        assert!(matches!(&again, SyncOutcome::Conflict(newer) if newer.len() == 1 && *newer != shown), "{again:?}");
+        assert_eq!(fake.uploads(), before);
+        assert_eq!(laptop.keep_here(&fake, false).await, SyncOutcome::Uploaded);
     }
 
     #[tokio::test]
@@ -858,8 +885,7 @@ mod tests {
         desktop.write("saves/World/level.dat", "desktop");
         laptop.write("saves/World/level.dat", "laptop!");
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
-        assert!(matches!(laptop.run_sync(&fake, None, true).await.unwrap(), SyncOutcome::Conflict(_)));
-        assert_eq!(laptop.run_sync(&fake, Some(SyncChoice::Here), true).await.unwrap(), SyncOutcome::Uploaded);
+        assert_eq!(laptop.keep_here(&fake, true).await, SyncOutcome::Uploaded);
         assert_eq!(laptop.run_sync(&fake, None, true).await.unwrap(), SyncOutcome::UpToDate);
     }
 
