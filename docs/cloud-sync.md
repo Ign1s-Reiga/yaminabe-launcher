@@ -133,6 +133,8 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 - A swap that a crash cut short is finished at the next start, launch or sync.
 - An upload cut short after its manifest arrived is recognized as this computer's
   own at the next sync, so it is no conflict.
+- An answer to the conflict question counts only for the versions it showed. If
+  another computer has uploaded since, the question comes again.
 - After uploads at once, the chosen revision is published again as the only newest
   one, so that nobody else has to choose.
 - A folder the other computer added to the sync never replaces one that exists

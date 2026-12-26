@@ -75,8 +75,8 @@ pub struct SyncedInstance {
 /// Which side to keep after both have changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SyncChoice {
-    /// What this computer has.
-    Here,
+    /// What this computer has, over these cloud revisions that the user was shown.
+    Here(Vec<CloudInstance>),
     /// This one of the cloud's revisions.
     Cloud(CloudInstance),
 }
