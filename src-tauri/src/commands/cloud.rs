@@ -5,7 +5,10 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
-use yaminabe_launcher_shared::datamodels::{AppSettings, DriveAccount, GoogleDriveStatus, InstanceMeta, SyncChoice, SyncOutcome, SyncSettings};
+use yaminabe_launcher_shared::datamodels::{
+    AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, SyncChoice, SyncOutcome,
+    SyncSettings, SyncedInstance,
+};
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::{EVT_INSTALL_PROGRESS, InstallProgress};
 use crate::{ActivityGuard, AppState, InstanceActivity, emit_progress, settings_path};
@@ -14,7 +17,9 @@ use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
 use crate::cloud::registry::CloudFolder;
 use crate::cloud::sync;
-use crate::commands::instance::{find_instance_dir, hold_off_sync, instance_meta_file};
+use crate::commands::instance::{
+    create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
+};
 use crate::json::{read_json, write_json};
 
 /// The user's own OAuth client and their sign-in with it. Both are kept only in
@@ -203,6 +208,89 @@ pub async fn sync_instance(
     outcome
 }
 
+/// The instances in the user's Google Drive, for the Library. Empty while nobody
+/// is signed in.
+#[tauri::command]
+pub async fn get_cloud_library(state: State<'_, AppState>) -> Result<CloudLibrary, Error> {
+    if status()? != GoogleDriveStatus::SignedIn {
+        return Ok(CloudLibrary::default());
+    }
+    let drive = drive(&state)?;
+    let in_cloud = CloudFolder::open(&drive).await?.repair().await?.instances;
+    let (install_dir, sync_all) = {
+        let settings = state.settings.read().unwrap();
+        (settings.instance_install_dir.clone(), settings.sync_all)
+    };
+    cloud_library(Path::new(&install_dir), sync_all, in_cloud)
+}
+
+/// Compare the instances under `root` with those in the cloud.
+fn cloud_library(root: &Path, sync_all: bool, mut in_cloud: Vec<CloudInstance>) -> Result<CloudLibrary, Error> {
+    let mut synced = Vec::new();
+    for entry in std::fs::read_dir(root)?.flatten() {
+        let dir = entry.path();
+        // Not an instance, or one the library reports as unreadable.
+        let Ok(meta) = read_json::<InstanceMeta>(instance_meta_file(&dir)) else { continue };
+        let Some(index) = in_cloud.iter().position(|cloud| cloud.id == meta.id) else { continue };
+        let cloud = in_cloud.remove(index);
+        if let Some(newer) = sync::is_cloud_newer(&dir, sync_all, &cloud)? {
+            synced.push(SyncedInstance { id: meta.id, newer });
+        }
+    }
+    Ok(CloudLibrary { available: in_cloud, synced })
+}
+
+/// Download an instance that this computer does not have.
+#[tauri::command]
+pub async fn download_cloud_instance(
+    app: AppHandle,
+    instance: CloudInstance,
+    state: State<'_, AppState>,
+) -> Result<(), Error> {
+    let CloudInstance { id, name, .. } = instance;
+    let Some(_activity) = ActivityGuard::claim(&state.instance_activity, &id, InstanceActivity::Syncing) else {
+        return Err(Error::Busy(format!("instance '{id}' is already busy")));
+    };
+    let downloaded = async {
+        let (install_dir, ram_mb) = {
+            let settings = state.settings.read().unwrap();
+            (settings.instance_install_dir.clone(), settings.memory_mb)
+        };
+        match find_instance_dir(Path::new(&install_dir), &id) {
+            Ok(_) => return Err(Error::Invalid(format!("'{name}' is already on this computer"))),
+            Err(Error::NotExists(_)) => {}
+            // It may be this one, and must not be there twice.
+            Err(e) => return Err(e),
+        }
+        let drive = drive(&state)?;
+        let cloud = CloudFolder::open(&drive).await?;
+        let dir = create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name))?;
+        let report = |step: &str| emit_progress(&app, &id, &name, step, false, None);
+        sync::download_new(&cloud, &id, dir.path(), ram_mb, &report).await?;
+        dir.finish();
+        Ok(())
+    }
+    .await;
+    match &downloaded {
+        Ok(()) => emit_progress(&app, &id, &name, "Done", true, None),
+        Err(e) => emit_progress(&app, &id, &name, "Failed", false, Some(e.to_string())),
+    }
+    downloaded
+}
+
+/// `name`, or with a number if another instance's folder has it already. One that
+/// is not a plain name is not looked up, and `create_instance_dir` refuses it.
+fn free_name(root: &Path, name: &str) -> String {
+    let is_free = |name: &String| {
+        let folder = name.trim().to_lowercase();
+        !is_bare_file_name(&folder) || !root.join(folder).exists()
+    };
+    std::iter::once(name.to_string())
+        .chain((2..).map(|n| format!("{} ({n})", name.trim())))
+        .find(is_free)
+        .expect("the numbers do not end")
+}
+
 /// Forget the sign-in on this computer, and with `credentials` the OAuth client
 /// too. Google is not asked to revoke it: that would sign out every computer
 /// that uses the same Google project.
@@ -220,6 +308,35 @@ pub fn disconnect_google_drive(credentials: bool, state: State<'_, AppState>) ->
 mod tests {
     use super::*;
     use crate::auth::store::init_test_keyring;
+
+    #[test]
+    fn the_library_tells_local_from_cloud_instances() {
+        let root = std::env::temp_dir().join(format!("yaminabe-cloud-library-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let cloud = |id: &str| CloudInstance {
+            id: id.into(),
+            name: "Pack".into(),
+            game_version: "1.20.1".into(),
+            mod_loader: InstanceMeta::default().mod_loader,
+            folders: Vec::new(),
+            revision: 1,
+            synced_at: 1,
+            synced_by: "DESKTOP".into(),
+        };
+        for id in ["1", "2"] {
+            write_json(instance_meta_file(&root.join(id)), &InstanceMeta { id: id.into(), ..Default::default() }).unwrap();
+        }
+        std::fs::create_dir(root.join("pack")).unwrap();
+        sync::save_settings(&root.join("1"), Some(true), None).unwrap();
+        let library = cloud_library(&root, false, vec![cloud("1"), cloud("2"), cloud("3")]).unwrap();
+        assert_eq!(library.available, [cloud("3")]);
+        assert_eq!(library.synced, [SyncedInstance { id: "1".into(), newer: true }]);
+
+        assert_eq!(free_name(&root, "Pack"), "Pack (2)");
+        assert_eq!(free_name(&root, "Other"), "Other");
+        assert_eq!(free_name(&root, "../"), "../");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn new_credentials_end_the_old_sign_in() {

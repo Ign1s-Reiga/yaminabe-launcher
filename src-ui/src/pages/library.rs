@@ -2,6 +2,7 @@ use crate::app::LibraryError;
 use crate::bookmarks::Bookmarks;
 use crate::components::card::pack_tile::PackTile;
 use crate::components::card::result_card::ResultCard;
+use crate::components::cloud_library::{CloudInstances, CloudShelf};
 use crate::components::modal::create_modal::CreateInstanceModal;
 use crate::components::modal::install_modpack_modal::{ModpackInstallDialog, ModpackInstaller};
 use crate::components::ui::*;
@@ -93,6 +94,7 @@ pub fn LibraryPage() -> impl IntoView {
     let new_category_name: RwSignal<String> = RwSignal::new(String::new());
 
     let view_mode = RwSignal::new(LibraryView::Instances);
+    let cloud = CloudShelf::load(refresh);
     let bookmarks = Bookmarks::load();
     // Kept here rather than in the list, so a trip to the instances and back
     // keeps the layout.
@@ -169,7 +171,7 @@ pub fn LibraryPage() -> impl IntoView {
             key=|v| v.id.clone()
             let(inst)
         >
-            <InstanceCard instance=inst layout=layout />
+            <InstanceCard cloud=cloud.newer(inst.id.clone()) instance=inst layout=layout />
         </For>
         <For
             each=move || {
@@ -242,6 +244,7 @@ pub fn LibraryPage() -> impl IntoView {
                     </div>
 
                     {instance_list}
+                    <CloudInstances shelf=cloud />
                 </Show>
             </div>
             <div class=switch_rail>

@@ -1,0 +1,176 @@
+use bamboo_css_macro::css;
+use leptos::prelude::*;
+use leptos::{component, view, IntoView};
+use serde::Serialize;
+use yaminabe_launcher_shared::datamodels::{CloudInstance, CloudLibrary};
+
+use crate::components::activity_dock::{ago, InstallJob};
+use crate::components::ui::*;
+use crate::ipc;
+
+#[derive(Serialize)]
+struct DownloadArgs {
+    instance: CloudInstance,
+}
+
+/// What the user's Google Drive holds, as the Library last heard.
+#[derive(Clone, Copy)]
+pub struct CloudShelf {
+    library: RwSignal<CloudLibrary>,
+    error: RwSignal<Option<String>>,
+    /// Raised to ask Google again.
+    attempt: RwSignal<u32>,
+}
+
+impl CloudShelf {
+    /// Ask now, and again whenever the local instances are reloaded.
+    pub fn load(refresh: RwSignal<u32>) -> Self {
+        let shelf = CloudShelf {
+            library: RwSignal::new(CloudLibrary::default()),
+            error: RwSignal::new(None),
+            attempt: RwSignal::new(0),
+        };
+        Effect::new(move |_| {
+            let asked = (refresh.get(), shelf.attempt.get());
+            leptos::task::spawn_local(async move {
+                let answer = ipc::call_noargs::<CloudLibrary>("get_cloud_library").await;
+                // The page was left, or a later request has begun and only its
+                // answer counts.
+                let now = shelf.attempt.try_get_untracked().map(|attempt| (refresh.get_untracked(), attempt));
+                if now != Some(asked) {
+                    return;
+                }
+                match answer {
+                    Ok(library) => {
+                        shelf.library.set(library);
+                        shelf.error.set(None);
+                    }
+                    // What was known stays.
+                    Err(e) => shelf.error.set(Some(e)),
+                }
+            });
+        });
+        shelf
+    }
+
+    /// Whether Google Drive has a newer version of a local instance, or `None`
+    /// if it is not synced.
+    pub fn newer(self, id: String) -> Signal<Option<bool>> {
+        Signal::derive(move || self.library.with(|l| l.synced.iter().find(|s| s.id == id).map(|s| s.newer)))
+    }
+}
+
+/// The instances that are only in Google Drive, each with its download. Shows
+/// nothing without any.
+#[component]
+pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
+    let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs context");
+
+    let section = css! {
+        margin-top: 40px;
+    };
+    let heading = css! {
+        font-size: 1.05rem;
+        font-weight: 700;
+        margin: 0 0 14px 0;
+    };
+    let rows = css! {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    };
+    let row = css! {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background-color: var(--secondary-color);
+    };
+    let text = css! {
+        flex: 1;
+        min-width: 0;
+    };
+    let name_style = css! {
+        font-weight: 700;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    };
+    let details = css! {
+        font-size: 0.8rem;
+        opacity: 0.7;
+        margin-top: 4px;
+    };
+    let problem = css! {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 24px;
+        font-size: 0.85rem;
+        overflow-wrap: anywhere;
+    };
+
+    let instance_row = move |instance: CloudInstance| {
+        let id = instance.id.clone();
+        // Set at once, as the first progress takes a moment.
+        let started = RwSignal::new(false);
+        let downloading = Signal::derive(move || {
+            started.get() || jobs.with(|jobs| jobs.iter().any(|j| j.id == id && !j.done && j.error.is_none()))
+        });
+        let label = format!("Download {}", instance.name);
+        let name = instance.name.clone();
+        let about = format!(
+            "MC {} · {} · from {}, {}",
+            instance.game_version, instance.mod_loader, instance.synced_by, ago(instance.synced_at)
+        );
+        let download = Callback::new(move |_| {
+            started.set(true);
+            let args = DownloadArgs { instance: instance.clone() };
+            leptos::task::spawn_local(async move {
+                // The activity dock shows a failure, and a success reloads the library.
+                if let Err(e) = ipc::call::<_, ()>("download_cloud_instance", args).await {
+                    log::warn!("download_cloud_instance failed: {e}");
+                }
+                started.try_set(false);
+            });
+        });
+        view! {
+            <div class=row>
+                <div class=text>
+                    <div class=name_style>{name}</div>
+                    <div class=details>{about}</div>
+                </div>
+                <Button variant=ButtonVariant::Primary disabled=downloading on_click=download attr:aria-label=label>
+                    {move || if downloading.get() { "Downloading…" } else { "Download" }}
+                </Button>
+            </div>
+        }
+    };
+
+    view! {
+        {move || shelf.error.get().map(|e| view! {
+            <div class=problem role="status">
+                <span>{format!("Google Drive could not be checked. {e}")}</span>
+                <Button
+                    variant=ButtonVariant::Secondary
+                    on_click=Callback::new(move |_| shelf.attempt.update(|n| *n += 1))
+                >
+                    "Try again"
+                </Button>
+            </div>
+        })}
+        <Show when=move || shelf.library.with(|l| !l.available.is_empty())>
+            <section class=section>
+                <h2 class=heading>"Only in Google Drive"</h2>
+                <div class=rows>
+                    <For
+                        each=move || shelf.library.with(|l| l.available.clone())
+                        key=|i| (i.id.clone(), i.revision)
+                        children=instance_row
+                    />
+                </div>
+            </section>
+        </Show>
+    }
+}

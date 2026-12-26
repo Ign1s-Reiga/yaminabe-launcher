@@ -3,7 +3,7 @@
 Sign in to Google Drive in the launcher, and keep chosen instances in sync between
 computers through a folder that belongs to the launcher. Part of issue #252.
 
-Status: steps 1 to 5 are built. A sync starts only by hand, and none has run with
+Status: steps 1 to 6 are built. A sync starts only by hand, and none has run with
 the real Google Drive. Google Drive comes first. OneDrive has been
 tried and works, see the end, and can follow later.
 
