@@ -4,9 +4,10 @@ use std::io::Cursor;
 use log::warn;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use yaminabe_launcher_shared::datamodels::CloudInstance;
+use yaminabe_launcher_shared::datamodels::{CloudInstance, RunningMarker};
 use yaminabe_launcher_shared::error::Error;
 use super::drive::{Drive, DriveFile, Target};
+use crate::commands::launch::now_ms;
 use crate::http_utils::sha1_hex;
 
 const ROOT_FOLDER: &str = "Yaminabe Launcher";
@@ -68,6 +69,12 @@ impl Manifest {
 /// The name an archive of `path` gets in the cloud.
 pub fn archive_name(path: &str, revision: u64) -> String {
     format!("{path}-{revision}.tar.gz")
+}
+
+/// Each computer has a marker of its own, as in the instance's folder, so that no
+/// two write the same file.
+fn running_file(computer: &str) -> String {
+    format!("running-{computer}.json")
 }
 
 /// The revision in a name such as `saves-7.tar.gz`.
@@ -243,6 +250,38 @@ impl<'a> CloudFolder<'a> {
         Ok(())
     }
 
+    /// The markers of the computers that run an instance, or did until a crash.
+    pub async fn running(&self, id: &str) -> Result<Vec<RunningMarker>, Error> {
+        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        let mut markers = Vec::new();
+        for file in files.iter().filter(|f| f.name.starts_with("running-")) {
+            // It may be deleted meanwhile, and is only for a warning.
+            let marker = self.drive.read(&file.id).await.and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
+            match marker {
+                Ok(marker) => markers.push(marker),
+                Err(e) => warn!("cannot read {} in the cloud: {e}", file.name),
+            }
+        }
+        Ok(markers)
+    }
+
+    /// Say that `computer` runs an instance since now, or no longer does.
+    // shortcut: not renewed while the game runs, so it stops counting after a
+    // day; renew it like the local marker if longer games matter.
+    pub async fn set_running(&self, id: &str, computer: &str, runs: bool) -> Result<(), Error> {
+        let folder = self.instance_folder(id).await?;
+        let name = running_file(computer);
+        let old: Vec<DriveFile> = self.drive.list(&folder).await?.into_iter().filter(|f| f.name == name).collect();
+        if runs {
+            let marker = RunningMarker { computer: computer.to_string(), seen: now_ms(), pid: None, program: None };
+            self.write(Target::New { folder: &folder, name: &name }, &marker).await?;
+        }
+        for file in old {
+            self.drive.delete(&file.id).await?;
+        }
+        Ok(())
+    }
+
     async fn read<T: DeserializeOwned>(&self, id: &str) -> Result<T, Error> {
         let bytes = self.drive.read(id).await?;
         // First, as the rest of a newer format may not be readable.
@@ -365,6 +404,29 @@ mod tests {
         let before = fake.uploads();
         cloud.repair().await.unwrap();
         assert_eq!(fake.uploads(), before, "a registry that is right is not written again");
+    }
+
+    #[tokio::test]
+    async fn each_computer_marks_only_its_own_game() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let computers = async || -> Vec<String> {
+            cloud.running("1").await.unwrap().into_iter().map(|m| m.computer).collect()
+        };
+        for computer in ["DESKTOP", "LAPTOP", "DESKTOP"] {
+            cloud.set_running("1", computer, true).await.unwrap();
+        }
+        assert_eq!(computers().await, ["LAPTOP", "DESKTOP"]);
+        // Neither a revision nor something to clean away.
+        assert!(cloud.newest("1").await.unwrap().is_empty());
+        for revision in 1..=3 {
+            assert!(cloud.publish(&Manifest::new(instance("1", revision), vec![])).await.unwrap());
+        }
+        cloud.clean("1").await.unwrap();
+        cloud.set_running("1", "DESKTOP", false).await.unwrap();
+        assert_eq!(computers().await, ["LAPTOP"]);
+        fake.overwrite("running-LAPTOP.json", b"cut off");
+        assert!(computers().await.is_empty());
     }
 
     #[tokio::test]

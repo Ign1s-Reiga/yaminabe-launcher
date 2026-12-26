@@ -4,8 +4,10 @@ Yaminabe Launcher has no server and no shared Google account. You make a small,
 free Google Cloud project of your own, and the launcher uses that. It takes a few
 minutes, once.
 
-An instance syncs only when you press **Sync now** in its Settings tab. Nothing
-syncs by itself yet.
+Switch the sync on in an instance's Settings tab, or for all instances in the
+launcher's settings. The launcher then downloads a newer version before each
+launch, and uploads what changed after the game ends. **Sync now** does both at
+any time.
 
 ## Set it up
 

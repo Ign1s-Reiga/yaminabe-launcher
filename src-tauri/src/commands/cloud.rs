@@ -1,13 +1,14 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, State};
+use log::warn;
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
-    AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, SyncChoice, SyncOutcome,
-    SyncSettings, SyncedInstance,
+    AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, LaunchQuestion, SyncChoice,
+    SyncOutcome, SyncSettings, SyncedInstance,
 };
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::{EVT_INSTALL_PROGRESS, InstallProgress};
@@ -20,6 +21,7 @@ use crate::cloud::sync;
 use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
 };
+use crate::commands::launch::{emit_log, last_elsewhere, running_elsewhere};
 use crate::json::{read_json, write_json};
 
 /// The user's own OAuth client and their sign-in with it. Both are kept only in
@@ -29,6 +31,10 @@ const REFRESH_ENTRY: &str = "google_drive:refresh";
 
 /// How long the browser's sign-in page may stay unanswered.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a launch waits to hear what Google Drive has. A download it then
+/// starts may take longer.
+const LAUNCH_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Google's file is well under 1 KB, so anything far larger is another file.
 const MAX_CREDENTIALS_FILE: u64 = 64 * 1024;
@@ -179,33 +185,152 @@ pub async fn sync_instance(
         return Err(Error::Busy(format!("instance '{id}' is already busy")));
     };
     let drive = drive(&state)?;
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let dir = find_instance_dir(Path::new(&install_dir), &id)?;
-    let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
+    let dir = instance_dir(&state, &id)?;
+    let cloud = CloudFolder::open(&drive).await?;
+    run_sync(&app, &cloud, &dir, &id, keep.as_ref(), false).await
+}
 
+/// Get an instance ready to launch: if it is synced, download what is newer in
+/// Google Drive. Returns what the user has to decide first, if anything, to be
+/// called again with the choice in `keep`, or with `launch_anyway` although
+/// another computer seems to run it.
+#[tauri::command]
+pub async fn prepare_launch(
+    app: AppHandle,
+    id: String,
+    keep: Option<SyncChoice>,
+    launch_anyway: bool,
+    state: State<'_, AppState>,
+) -> Result<Option<LaunchQuestion>, Error> {
+    let dir = instance_dir(&state, &id)?;
+    if !launch_anyway && let Some(marker) = running_elsewhere(&dir) {
+        return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
+    }
+    if !is_synced(&state, &dir)? {
+        return Ok(None);
+    }
+    let _activity = claim_after_sync(&app, &state, &id).await?;
+    emit_log(&app, &id, "Checking Google Drive for a newer version...");
+    let drive = drive(&state)?;
+    let check = async {
+        let cloud = CloudFolder::open(&drive).await?;
+        let markers = if launch_anyway { Vec::new() } else { cloud.running(&id).await? };
+        Ok::<_, Error>((cloud, markers))
+    };
+    // Without a connection the game must not wait for all the repeats.
+    let (cloud, markers) = tokio::time::timeout(LAUNCH_CHECK_TIMEOUT, check)
+        .await
+        .map_err(|_| Error::Cloud("it did not answer in time.".into()))??;
+    if let Some(marker) = last_elsewhere(markers) {
+        return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
+    }
+    Ok(match run_sync(&app, &cloud, &dir, &id, keep.as_ref(), true).await? {
+        SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
+        _ => None,
+    })
+}
+
+/// Claim an instance for a sync, once one that is under way is over, such as the
+/// upload after the last game.
+async fn claim_after_sync(app: &AppHandle, state: &AppState, id: &str) -> Result<ActivityGuard, Error> {
+    let mut waiting = false;
+    loop {
+        if let Some(activity) = ActivityGuard::claim(&state.instance_activity, id, InstanceActivity::Syncing) {
+            return Ok(activity);
+        }
+        let ends_soon = matches!(state.instance_activity.lock().unwrap().get(id), None | Some(InstanceActivity::Syncing));
+        if !ends_soon {
+            return Err(Error::Busy(format!("instance '{id}' is already busy")));
+        }
+        if !waiting {
+            waiting = true;
+            emit_log(app, id, "Waiting for the current sync to finish...");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Upload what a game has changed, if the instance is synced. Takes over the
+/// launch's claim on the instance. The activity dock shows how it ends, as no
+/// page waits for it.
+pub async fn sync_after_launch(app: AppHandle, id: String, _activity: ActivityGuard) {
+    let state = app.state::<AppState>();
+    let dir = match instance_dir(&state, &id).and_then(|dir| Ok(is_synced(&state, &dir)?.then_some(dir))) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return,
+        Err(e) => return warn!("cannot tell whether '{id}' is synced: {e}"),
+    };
+    // The game's process is gone, so nothing may try to stop it.
+    state.instance_activity.lock().unwrap().insert(id.clone(), InstanceActivity::Syncing);
+    let name = read_json::<InstanceMeta>(instance_meta_file(&dir)).map_or_else(|_| id.clone(), |meta| meta.name);
+    emit_progress(&app, &id, &name, "Checking for changes", false, None);
+    let outcome = async {
+        let drive = drive(&state)?;
+        let cloud = CloudFolder::open(&drive).await?;
+        run_sync(&app, &cloud, &dir, &id, None, false).await
+    }
+    .await;
+    emit_outcome(&app, &id, &name, &outcome);
+}
+
+fn instance_dir(state: &AppState, id: &str) -> Result<PathBuf, Error> {
+    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    find_instance_dir(Path::new(&install_dir), id)
+}
+
+/// Whether the instance in `dir` is to be synced, and somebody is signed in.
+fn is_synced(state: &AppState, dir: &Path) -> Result<bool, Error> {
+    let sync_all = state.settings.read().unwrap().sync_all;
+    Ok(sync::is_enabled(dir, sync_all)? && status()? == GoogleDriveStatus::SignedIn)
+}
+
+/// Sync an instance whose activity slot the caller holds, and tell the other
+/// computers whether it is about to run here.
+async fn run_sync(
+    app: &AppHandle,
+    cloud: &CloudFolder<'_>,
+    dir: &Path,
+    id: &str,
+    keep: Option<&SyncChoice>,
+    launching: bool,
+) -> Result<SyncOutcome, Error> {
+    let name = read_json::<InstanceMeta>(instance_meta_file(dir))?.name;
     // The activity dock only hears of a sync that has something to do.
     let reported = AtomicBool::new(false);
     let report = |step: &str| {
         reported.store(true, Ordering::Relaxed);
-        emit_progress(&app, &id, &name, step, false, None);
+        emit_progress(app, id, &name, step, false, None);
     };
-    let outcome = async {
-        let cloud = CloudFolder::open(&drive).await?;
-        sync::sync(&cloud, &dir, keep.as_ref(), &report).await
+    let outcome = sync::sync(cloud, dir, keep, launching, &report).await;
+    // After a sync that failed the mark stays: this computer may have something
+    // that the others do not.
+    if matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)))
+        && let Err(e) = cloud.set_running(id, &crate::computer_name(), launching).await
+    {
+        warn!("cannot tell other computers whether '{name}' runs here: {e}");
     }
-    .await;
     if reported.load(Ordering::Relaxed) {
-        match &outcome {
-            Ok(outcome) => {
-                let unchanged = *outcome != SyncOutcome::Downloaded;
-                app.emit(EVT_INSTALL_PROGRESS, InstallProgress {
-                    id, name, step: "Done".to_string(), done: true, error: None, unchanged,
-                }).ok();
-            }
-            Err(e) => emit_progress(&app, &id, &name, "Failed", false, Some(e.to_string())),
-        }
+        emit_outcome(app, id, &name, &outcome);
     }
     outcome
+}
+
+/// Show in the activity dock how a sync ended.
+fn emit_outcome(app: &AppHandle, id: &str, name: &str, outcome: &Result<SyncOutcome, Error>) {
+    let failed = match outcome {
+        Ok(SyncOutcome::Conflict(_)) => {
+            "It has changed here and on another computer. Its next launch or sync asks which version to keep.".to_string()
+        }
+        Err(e) => e.to_string(),
+        Ok(outcome) => {
+            let unchanged = *outcome != SyncOutcome::Downloaded;
+            app.emit(EVT_INSTALL_PROGRESS, InstallProgress {
+                id: id.to_string(), name: name.to_string(), step: "Done".to_string(), done: true, error: None, unchanged,
+            }).ok();
+            return;
+        }
+    };
+    emit_progress(app, id, name, "Failed", false, Some(failed));
 }
 
 /// The instances in the user's Google Drive, for the Library. Empty while nobody

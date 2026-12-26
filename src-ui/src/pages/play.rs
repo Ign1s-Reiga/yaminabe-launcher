@@ -190,7 +190,7 @@ fn PlayContent(
                     let (dot, text_style) = match &s {
                         RunStatus::Errored(_) => (dot_error, "color: #e74c3c;"),
                         RunStatus::Running => (dot_running, ""),
-                        RunStatus::Preparing | RunStatus::Held(_) => (dot_preparing, ""),
+                        RunStatus::Preparing | RunStatus::Held { .. } => (dot_preparing, ""),
                         RunStatus::Stopped => (dot_stopped, "opacity: 0.5;"),
                     };
                     view! {
