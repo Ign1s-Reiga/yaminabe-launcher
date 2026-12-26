@@ -7,6 +7,7 @@ use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus};
 use yaminabe_launcher_shared::error::Error;
 use crate::AppState;
 use crate::auth::store::{delete_one, read_one, write_one};
+use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
 
 /// The user's own OAuth client and their sign-in with it. Both are kept only in
@@ -113,7 +114,7 @@ pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccou
     let client = load_client()?;
     let refresh_token = read_optional(REFRESH_ENTRY)?
         .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
-    google::check(&state.http_client, &client, &refresh_token).await
+    Drive::new(state.http_client.clone(), client, refresh_token).account().await
 }
 
 /// Forget the sign-in on this computer, and with `credentials` the OAuth client

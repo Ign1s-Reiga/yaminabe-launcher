@@ -1,13 +1,12 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
-use yaminabe_launcher_shared::datamodels::DriveAccount;
 use yaminabe_launcher_shared::error::Error;
 use crate::http_utils::rejected_status;
 
@@ -18,7 +17,6 @@ const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 // file cannot send the user's sign-in elsewhere.
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const ABOUT_URL: &str = "https://www.googleapis.com/drive/v3/about";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -63,6 +61,8 @@ impl GoogleClient {
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
+    /// In seconds.
+    expires_in: u64,
     /// Absent when an existing sign-in is renewed.
     refresh_token: Option<String>,
     #[serde(default)]
@@ -218,9 +218,8 @@ fn token_refusal(e: TokenErrorResponse) -> Error {
     })
 }
 
-/// Renew the sign-in and ask Google Drive whose it is and how full it is, which
-/// shows that the whole setup works.
-pub(crate) async fn check(http: &Client, client: &GoogleClient, refresh_token: &str) -> Result<DriveAccount, Error> {
+/// A new access token for a saved sign-in, and how long it lasts.
+pub(crate) async fn renew(http: &Client, client: &GoogleClient, refresh_token: &str) -> Result<(String, Duration), Error> {
     let token = request_token(http, &[
         ("grant_type", "refresh_token"),
         ("client_id", &client.client_id),
@@ -228,83 +227,7 @@ pub(crate) async fn check(http: &Client, client: &GoogleClient, refresh_token: &
         ("refresh_token", refresh_token),
     ])
     .await?;
-    let resp = http
-        .get(ABOUT_URL)
-        .query(&[("fields", "user(emailAddress),storageQuota(limit,usage)")])
-        .bearer_auth(&token.access_token)
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Err(drive_refusal(resp).await);
-    }
-    let about: About = resp.json().await.map_err(Error::InvalidResponse)?;
-    about.into_account()
-}
-
-/// Google sends 64-bit numbers as strings. `limit` is absent without a limit.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct About {
-    user: AboutUser,
-    storage_quota: StorageQuota,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AboutUser {
-    #[serde(default)]
-    email_address: String,
-}
-
-#[derive(Deserialize)]
-struct StorageQuota {
-    usage: String,
-    limit: Option<String>,
-}
-
-impl About {
-    fn into_account(self) -> Result<DriveAccount, Error> {
-        let number = |s: String| s.parse::<u64>().map_err(|_| Error::Invalid(format!("Google Drive's size '{s}'")));
-        Ok(DriveAccount {
-            email: self.user.email_address,
-            used: number(self.storage_quota.usage)?,
-            limit: self.storage_quota.limit.map(number).transpose()?,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct DriveErrorResponse {
-    error: DriveError,
-}
-
-#[derive(Deserialize)]
-struct DriveError {
-    #[serde(default)]
-    errors: Vec<DriveErrorItem>,
-}
-
-#[derive(Deserialize)]
-struct DriveErrorItem {
-    #[serde(default)]
-    reason: String,
-}
-
-async fn drive_refusal(resp: Response) -> Error {
-    let status = resp.status();
-    match resp.json::<DriveErrorResponse>().await {
-        Ok(body) if api_is_off(&body) => Error::Auth(
-            "the Google Drive API is not turned on in your Google project. Turn it on, wait a few minutes, \
-             then check again."
-                .into(),
-        ),
-        _ => rejected_status(status, ABOUT_URL),
-    }
-}
-
-fn api_is_off(body: &DriveErrorResponse) -> bool {
-    body.error.errors.iter().any(|e| e.reason == "accessNotConfigured")
+    Ok((token.access_token, Duration::from_secs(token.expires_in)))
 }
 
 #[cfg(test)]
@@ -366,22 +289,5 @@ mod tests {
         };
         let (code, ()) = tokio::join!(wait_for_code(&listener, "st"), browser);
         assert_eq!(code.unwrap(), "yes");
-    }
-
-    #[test]
-    fn a_drive_answer_is_read() {
-        let about = |text: &str| serde_json::from_str::<About>(text).unwrap().into_account().unwrap();
-        let limited = about(r#"{"user":{"emailAddress":"a@b.c"},"storageQuota":{"limit":"16106127360","usage":"5"}}"#);
-        assert_eq!((limited.email.as_str(), limited.used, limited.limit), ("a@b.c", 5, Some(16_106_127_360)));
-        assert_eq!(about(r#"{"user":{},"storageQuota":{"usage":"5"}}"#).limit, None);
-    }
-
-    #[test]
-    fn an_api_that_is_off_is_recognised() {
-        let off = |reason: &str| {
-            api_is_off(&serde_json::from_str(&format!(r#"{{"error":{{"code":403,"errors":[{{"reason":"{reason}"}}]}}}}"#)).unwrap())
-        };
-        assert!(off("accessNotConfigured"));
-        assert!(!off("rateLimitExceeded"));
     }
 }
