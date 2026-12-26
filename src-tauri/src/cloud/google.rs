@@ -25,27 +25,28 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most of a browser's request that is read, far above what Google sends.
 const MAX_REQUEST: usize = 16 * 1024;
 
-/// The ID and secret of the launcher's OAuth client, masked by `build.rs`. `None`
-/// in a build made without them.
-const BUILT_IN: Option<[&[(u8, u8)]; 2]> = include!(concat!(env!("OUT_DIR"), "/google_client.rs"));
+/// The launcher's OAuth client, its secret masked by `build.rs`. Both are `None` or
+/// empty in a build made without them.
+const CLIENT_ID: Option<&str> = option_env!("YAMINABE_GOOGLE_CLIENT_ID");
+const MASKED_SECRET: Option<&[(u8, u8)]> = include!(concat!(env!("OUT_DIR"), "/google_secret.rs"));
 
 /// The launcher's own OAuth client, shared by all users and built in. Masking only
-/// keeps it from a search for text in the app. Google does not count the secret of
-/// a desktop app as confidential; PKCE protects the sign-in.
+/// keeps the secret from a search for text in the app. Google does not count that
+/// of a desktop app as confidential; PKCE protects the sign-in.
 pub(crate) struct GoogleClient {
-    id: String,
+    id: &'static str,
     secret: String,
 }
 
 impl GoogleClient {
     /// `None` in a build made without the client.
     pub(crate) fn built_in() -> Option<Self> {
-        BUILT_IN.map(|[id, secret]| GoogleClient { id: unmask(id), secret: unmask(secret) })
+        Some(GoogleClient { id: CLIENT_ID?, secret: unmask(MASKED_SECRET?) })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        GoogleClient { id: "id".into(), secret: "secret".into() }
+        GoogleClient { id: "id", secret: "secret".into() }
     }
 }
 
@@ -108,12 +109,12 @@ pub(crate) async fn sign_in(
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let state = random_token()?;
     let verifier = random_token()?;
-    open_browser(sign_in_url(&client.id, &redirect_uri, &state, &verifier)?.as_str())?;
+    open_browser(sign_in_url(client.id, &redirect_uri, &state, &verifier)?.as_str())?;
 
     let code = wait_for_code(&listener, &state).await?;
     let token = request_token(http, &[
         ("grant_type", "authorization_code"),
-        ("client_id", &client.id),
+        ("client_id", client.id),
         ("client_secret", &client.secret),
         ("code", &code),
         ("code_verifier", &verifier),
@@ -213,7 +214,7 @@ fn token_refusal(e: TokenErrorResponse) -> Error {
 pub(crate) async fn renew(http: &Client, client: &GoogleClient, refresh_token: &str) -> Result<(String, Duration), Error> {
     let token = request_token(http, &[
         ("grant_type", "refresh_token"),
-        ("client_id", &client.id),
+        ("client_id", client.id),
         ("client_secret", &client.secret),
         ("refresh_token", refresh_token),
     ])
