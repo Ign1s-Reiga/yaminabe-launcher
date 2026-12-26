@@ -99,9 +99,14 @@ pub fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     // Held while writing, so a launch saving its last played instance can't
-    // write the old settings over these. Only a launch sets that field.
+    // write the old settings over these. Only a launch sets that field, and only
+    // `set_sync_all` the other.
     let mut current = state.settings.write().unwrap();
-    let settings = AppSettings { last_played_instance_id: current.last_played_instance_id.clone(), ..settings };
+    let settings = AppSettings {
+        last_played_instance_id: current.last_played_instance_id.clone(),
+        sync_all: current.sync_all,
+        ..settings
+    };
     write_json(settings_path(), &settings)?;
     *current = settings;
     Ok(())

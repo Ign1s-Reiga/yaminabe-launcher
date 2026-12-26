@@ -213,12 +213,13 @@ pub fn stop_instance(registry: RunningRegistry, id: String) {
 }
 
 /// How long ago `seen` was, in words.
-fn ago(seen: i64) -> String {
+pub fn ago(seen: i64) -> String {
     match ((js_sys::Date::now() as i64 - seen) / 60_000).max(0) {
         0 => "less than a minute ago".to_string(),
         1 => "a minute ago".to_string(),
         minutes @ 2..120 => format!("{minutes} minutes ago"),
-        minutes => format!("{} hours ago", minutes / 60),
+        minutes @ 120..2880 => format!("{} hours ago", minutes / 60),
+        minutes => format!("{} days ago", minutes / 1440),
     }
 }
 

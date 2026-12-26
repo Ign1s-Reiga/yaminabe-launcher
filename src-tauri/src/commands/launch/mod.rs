@@ -178,7 +178,7 @@ pub async fn launch_instance(
             fail!(e);
         }
         app_handle.emit(EVT_INSTALL_PROGRESS, InstallProgress {
-            id: instance_id.clone(), name: meta.name.clone(), step: "Done".to_string(), done: true, error: None, for_launch: true,
+            id: instance_id.clone(), name: meta.name.clone(), step: "Done".to_string(), done: true, error: None, unchanged: true,
         }).ok();
     }
     let child_manifest = match load_manifest(&version_id) {

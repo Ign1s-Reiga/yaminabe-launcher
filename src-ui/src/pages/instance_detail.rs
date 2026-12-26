@@ -1,3 +1,4 @@
+use crate::components::instance_sync::InstanceSyncSection;
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::activity_dock::RunningRegistry;
@@ -328,6 +329,10 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                     </SettingsProp>
                 </SettingsSection>
             </form>
+            // Outside the form, as each change is saved at once.
+            <SettingsSection id="cloud-sync" heading="Cloud Sync">
+                <InstanceSyncSection instance_id=instance_id.get_value() />
+            </SettingsSection>
         </Show>
 
         // ── Modpack upgrade modal (instances installed from a pack) ───────────

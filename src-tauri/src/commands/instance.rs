@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{MutexGuard, Once};
 use std::time::Duration;
 use base64::Engine;
 use log::{info, warn};
@@ -547,6 +547,16 @@ fn skip_reason(error: &Error) -> String {
     }
 }
 
+/// Refuse a change while a sync may be replacing the instance's records. No sync
+/// starts until the returned lock is dropped. A running game is no hindrance.
+pub fn hold_off_sync<'a>(state: &'a AppState, id: &str) -> Result<MutexGuard<'a, HashMap<String, InstanceActivity>>, Error> {
+    let activity = state.instance_activity.lock().unwrap();
+    if matches!(activity.get(id), Some(InstanceActivity::Syncing)) {
+        return Err(Error::Busy(format!("instance '{id}' is being synced")));
+    }
+    Ok(activity)
+}
+
 #[tauri::command(async)]
 pub fn save_instance_settings(
     id: String,
@@ -558,12 +568,7 @@ pub fn save_instance_settings(
     window_height: u32,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
-    // Allowed while the game runs, but a sync may be replacing the settings. The
-    // lock is held until they are saved, so that none starts meanwhile.
-    let activity = state.instance_activity.lock().unwrap();
-    if matches!(activity.get(&id), Some(InstanceActivity::Syncing)) {
-        return Err(Error::Busy(format!("instance '{id}' is being synced")));
-    }
+    let _no_sync = hold_off_sync(&state, &id)?;
     let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
     let dir = find_instance_dir(Path::new(&install_dir), &id)?;
     let mut meta: InstanceMeta = read_json(instance_meta_file(&dir))?;

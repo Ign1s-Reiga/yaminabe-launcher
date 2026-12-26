@@ -2,7 +2,7 @@ use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus};
+use yaminabe_launcher_shared::datamodels::{AppSettings, DriveAccount, GoogleDriveStatus};
 
 use crate::components::ui::*;
 use crate::ipc;
@@ -14,6 +14,11 @@ const GUIDE_URL: &str = "https://github.com/Ign1s-Reiga/yaminabe-launcher/blob/m
 #[derive(Serialize)]
 struct DisconnectArgs {
     credentials: bool,
+}
+
+#[derive(Serialize)]
+struct SyncAllArgs {
+    on: bool,
 }
 
 /// Connects the user's Google Drive through an OAuth client they made in their
@@ -89,6 +94,11 @@ pub fn GoogleDriveSection() -> impl IntoView {
         opacity: 0.55;
         margin: 0 0 16px 0;
     };
+    let hint = css! {
+        font-size: 0.8rem;
+        opacity: 0.55;
+        margin: 8px 0 0 0;
+    };
     let steps = css! {
         font-size: 0.88rem;
         line-height: 1.6;
@@ -119,9 +129,33 @@ pub fn GoogleDriveSection() -> impl IntoView {
         </Button>
     };
 
+    // `None` until it is loaded.
+    let sync_all: RwSignal<Option<bool>> = RwSignal::new(None);
+    leptos::task::spawn_local(async move {
+        if let Ok(settings) = ipc::call_noargs::<AppSettings>("get_settings").await {
+            sync_all.try_set(Some(settings.sync_all));
+        }
+    });
+    let set_sync_all = Callback::new(move |on: bool| {
+        error.set(None);
+        leptos::task::spawn_local(async move {
+            match ipc::call::<_, ()>("set_sync_all", SyncAllArgs { on }).await {
+                Ok(()) => { sync_all.try_set(Some(on)); }
+                Err(e) => { error.try_set(Some(e)); }
+            }
+        });
+    });
+    let switch_row = css! {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 0.88rem;
+        margin-top: 20px;
+    };
+
     view! {
         <p class=intro>
-            "Connect your Google Drive through your own free Google Cloud project. The launcher sees only the files it makes itself, and your credentials stay in this computer's credential store. This prepares Cloud Sync; instances are not synced yet."
+            "Connect your Google Drive through your own free Google Cloud project. The launcher sees only the files it makes itself, and your credentials stay in this computer's credential store."
         </p>
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
         {move || match status.get() {
@@ -176,6 +210,18 @@ pub fn GoogleDriveSection() -> impl IntoView {
                     <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| disconnect(false))>"Sign out"</Button>
                     {remove_button()}
                 </div>
+                <div class=switch_row>
+                    <Switch
+                        checked=Signal::derive(move || sync_all.get().unwrap_or(false))
+                        disabled=Signal::derive(move || sync_all.get().is_none())
+                        on_change=set_sync_all
+                        label="Sync all instances"
+                    />
+                    <span>"Sync all instances, also new ones, except those switched off in their own settings"</span>
+                </div>
+                <p class=hint>
+                    "For now an instance syncs when you press \"Sync now\" in its Settings tab, where you also choose its folders."
+                </p>
             }.into_any(),
         }}
     }
