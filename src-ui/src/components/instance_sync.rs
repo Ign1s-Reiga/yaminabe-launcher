@@ -235,7 +235,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
                         <div class=buttons>
                             <Button
                                 variant=ButtonVariant::Secondary
-                                on_click=Callback::new(move |_| sync(Some(SyncChoice::Here)))
+                                on_click=Callback::new(move |_| sync(Some(SyncChoice::Here(conflict.get_untracked()))))
                             >
                                 "Keep this computer's"
                             </Button>

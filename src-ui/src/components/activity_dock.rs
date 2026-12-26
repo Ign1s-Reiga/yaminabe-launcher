@@ -313,7 +313,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                 </Button>
             }
         };
-        let here = version("Keep this computer's".to_string(), SyncChoice::Here);
+        let here = version("Keep this computer's".to_string(), SyncChoice::Here(cloud.clone()));
         let others = cloud.into_iter().map(|cloud| {
             let label = format!("Keep the one from {}, {}", cloud.synced_by, ago(cloud.synced_at));
             version(label, SyncChoice::Cloud(cloud))
