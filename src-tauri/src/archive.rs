@@ -9,7 +9,7 @@ use flate2::write::GzEncoder;
 use sha1::{Digest, Sha1};
 use tar::{Builder, EntryType, Header};
 use yaminabe_launcher_shared::error::Error;
-use crate::commands::instance::{is_current_dir, is_launcher_dir, is_parent_dir};
+use crate::commands::instance::LAUNCHER_DIR;
 
 /// What identifies an archive file, to tell whether it arrived whole.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,13 +18,22 @@ pub struct Archive {
     pub sha1: String,
 }
 
-/// Whether `name` stays one file or folder of its parent on every system.
+/// Whether `name` is one file or folder of its parent, under the same name on
+/// every system. Windows drops dots and spaces at the end, has some characters
+/// forbidden, and takes names such as `NUL`, also `nul.txt`, for devices.
 pub fn is_plain_name(name: &str) -> bool {
-    !is_current_dir(name) && !is_parent_dir(name) && !name.contains(['/', '\\', ':'])
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let is_device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || stem.strip_prefix("com").or(stem.strip_prefix("lpt")).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !name.contains(|c: char| c.is_ascii_control())
+        && !is_device
 }
 
 fn check_plain_name(name: &str) -> Result<(), Error> {
-    if is_plain_name(name) { Ok(()) } else { Err(Error::Invalid(format!("the name '{name}' cannot be archived"))) }
+    if is_plain_name(name) { Ok(()) } else { Err(Error::Invalid(format!("the name '{name}' does not work on every system, so it cannot be archived. Rename it"))) }
 }
 
 /// Whether a file of `.launcher/` describes the instance. Everything else there,
@@ -70,7 +79,7 @@ fn append<W: Write>(builder: &mut Builder<W>, path: &Path, name: &str) -> Result
             let child = entry.file_name();
             let child = child.to_str().ok_or_else(|| Error::Invalid(format!("the file name {child:?} is not text")))?;
             check_plain_name(child)?;
-            if !is_launcher_dir(name) || is_instance_record(child) {
+            if name != LAUNCHER_DIR || is_instance_record(child) {
                 append(builder, &entry.path(), &format!("{name}/{child}"))?;
             }
         }
@@ -272,6 +281,26 @@ mod tests {
         files.sort();
         assert_eq!(files, ["icon.png", "instance.json", "modlist.json"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_launcher_folder_itself_is_filtered() {
+        let dir = temp_dir("short-name");
+        write(dir.join("launch~1/data.txt"), b"x");
+        let archive = pack(&dir, "launch~1", &dir.join("a.tar.gz")).unwrap();
+        unpack(&dir.join("a.tar.gz"), "launch~1", &archive, &dir.join("out")).unwrap();
+        assert_eq!(fs::read(dir.join("out/launch~1/data.txt")).unwrap(), b"x");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_windows_changes_is_refused() {
+        for bad in ["", ".", "..", "My World.", "My World ", "a?", "a*b", "a\"b", "a\nb", "NUL", "nul.txt", "Com1", "lpt9.log"] {
+            assert!(!is_plain_name(bad), "{bad:?}");
+        }
+        for good in ["My World", ".cache", "a..b", "World 世界", "console.txt", "com10", "auxiliary", "nulls.json"] {
+            assert!(is_plain_name(good), "{good:?}");
+        }
     }
 
     #[test]
