@@ -83,14 +83,13 @@ fn archive_of<'a>(manifest: &'a Manifest, path: &str) -> Option<&'a ArchiveRef> 
 }
 
 /// What a finished download still has to do. Kept beside it, so that a swap cut
-/// short by a crash can be finished.
+/// short by a crash can be finished. `new/` also holds the state to save.
 #[derive(Serialize, Deserialize)]
 struct Swap {
     /// Paths that `new/` holds.
     replaced: Vec<String>,
     /// Paths that the revision no longer has.
     removed: Vec<String>,
-    state: SyncState,
 }
 
 #[derive(Debug, PartialEq)]
@@ -149,12 +148,12 @@ pub async fn sync(
     let dir = instance_dir.to_path_buf();
     blocking(move || {
         finish_swap(&dir)?;
-        remove_dir(&dir.join(LAUNCHER_DIR).join(STAGING_DIR))
+        clear_staging(&dir.join(LAUNCHER_DIR))
     })
     .await?;
     let outcome = sync_instance(cloud, instance_dir, keep, launching, report).await;
-    let staging = instance_dir.join(LAUNCHER_DIR).join(STAGING_DIR);
-    if let Err(e) = blocking(move || remove_dir(&staging)).await {
+    let launcher = instance_dir.join(LAUNCHER_DIR);
+    if let Err(e) = blocking(move || clear_staging(&launcher)).await {
         warn!("cannot remove what a sync left behind: {e}");
     }
     outcome
@@ -264,8 +263,12 @@ fn conflict(newest: &[Manifest], state: &SyncState) -> SyncOutcome {
     SyncOutcome::Conflict(newest.iter().filter(|m| !own.contains(&Some(*m))).map(|m| m.instance.clone()).collect())
 }
 
+fn state_path() -> String {
+    format!("{LAUNCHER_DIR}/{STATE_FILE}")
+}
+
 fn state_file(dir: &Path) -> std::path::PathBuf {
-    dir.join(LAUNCHER_DIR).join(STATE_FILE)
+    dir.join(state_path())
 }
 
 fn load_state(dir: &Path) -> Result<SyncState, Error> {
@@ -527,7 +530,8 @@ async fn download(
         synced: Some(Revision { manifest: manifest.clone(), fingerprints }),
         publishing: None,
     };
-    let swap = Swap { replaced, removed, state: state.clone() };
+    write_json(state_file(&new), &state)?;
+    let swap = Swap { replaced, removed };
     let dir = dir.to_path_buf();
     blocking(move || {
         write_json(staging.join(SWAP_FILE), &swap)?;
@@ -563,26 +567,47 @@ fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
 }
 
 /// Swap a complete download with the instance's files, and keep those as the
-/// backup. Does nothing without one. Each step can be done again, so this also
-/// finishes a swap that was cut short. Nothing may use the instance before.
+/// backup. Does nothing without one. If a step fails, as while a program has a
+/// file open, the instance gets its files back and the download is dropped. Each
+/// step can be done again, so this also finishes a swap that a crash cut short.
+/// Nothing may use the instance before.
 pub fn finish_swap(dir: &Path) -> Result<(), Error> {
     let launcher = dir.join(LAUNCHER_DIR);
     let ready = launcher.join(READY_DIR);
-    if !ready.try_exists()? {
-        return Ok(());
+    if ready.try_exists()? {
+        let swap: Swap = read_json(ready.join(SWAP_FILE))?;
+        // The instance's folder can be shared or copied, so its files are not trusted.
+        if let Some(path) = swap.replaced.iter().chain(&swap.removed).find(|path| !is_swap_path(path)) {
+            return Err(Error::Invalid(format!("an unfinished sync holds the path '{path}'")));
+        }
+        if let Err(e) = swap_in(dir, &ready, &swap) {
+            if let Err(undo) = undo_swap(dir, &ready, &swap) {
+                warn!("cannot undo the failed sync of {}, so it is finished later: {undo}", dir.display());
+            }
+            return Err(e);
+        }
+        info!("swapped in the synced files of {}", dir.display());
     }
-    let swap: Swap = read_json(ready.join(SWAP_FILE))?;
-    // The instance's folder can be shared or copied, so its files are not trusted.
-    if let Some(path) = swap.replaced.iter().chain(&swap.removed).find(|path| !is_swap_path(path)) {
-        return Err(Error::Invalid(format!("an unfinished sync holds the path '{path}'")));
+    if let Err(e) = clear_staging(&launcher) {
+        warn!("cannot remove what a sync left in {}: {e}", dir.display());
     }
+    Ok(())
+}
+
+fn swap_in(dir: &Path, ready: &Path, swap: &Swap) -> Result<(), Error> {
     let (new, old) = (ready.join("new"), ready.join("old"));
-    // Made only once needed, as its absence says that it is the backup already.
+    // Made only once needed, as its absence says that there is nothing to back up.
     let set_aside = |path: &str| {
         let to = old.join(path);
         fs::create_dir_all(to.parent().unwrap_or(&old)).map(|()| to)
     };
-    for path in &swap.replaced {
+    for path in &swap.removed {
+        if dir.join(path).try_exists()? {
+            replace_file(&dir.join(path), &set_aside(path)?)?;
+        }
+    }
+    // The state comes last, as it says that the instance has the revision.
+    for path in swap.replaced.iter().chain([&state_path()]) {
         let (from, to) = (new.join(path), dir.join(path));
         // Already moved, before the swap was cut short.
         if !from.try_exists()? {
@@ -596,29 +621,47 @@ pub fn finish_swap(dir: &Path) -> Result<(), Error> {
         }
         replace_file(&from, &to)?;
     }
-    for path in &swap.removed {
-        if dir.join(path).try_exists()? {
-            replace_file(&dir.join(path), &set_aside(path)?)?;
+    // From here on the swap is done, and only its backup and leftovers remain.
+    Ok(replace_file(ready, &dir.join(LAUNCHER_DIR).join(STAGING_DIR))?)
+}
+
+/// Put everything back as it was before [`swap_in`], and drop the download. After
+/// each step the swap could also still be finished.
+fn undo_swap(dir: &Path, ready: &Path, swap: &Swap) -> Result<(), Error> {
+    let (new, old) = (ready.join("new"), ready.join("old"));
+    let state = state_path();
+    for path in swap.replaced.iter().chain([&state]) {
+        if !new.join(path).try_exists()? && dir.join(path).try_exists()? {
+            replace_file(&dir.join(path), &new.join(path))?;
         }
     }
-    write_json(launcher.join(STATE_FILE), &swap.state)?;
+    for path in swap.replaced.iter().chain(&swap.removed).chain([&state]) {
+        // One still in place was at most copied, maybe not to its end.
+        if !dir.join(path).try_exists()? && old.join(path).try_exists()? {
+            replace_file(&old.join(path), &dir.join(path))?;
+        }
+    }
+    // Or it would count as a backup.
+    remove_dir(&old)?;
+    let launcher = dir.join(LAUNCHER_DIR);
+    replace_file(ready, &launcher.join(STAGING_DIR))?;
+    clear_staging(&launcher)
+}
+
+/// Remove what a sync left behind, once the files that it replaced are the backup.
+fn clear_staging(launcher: &Path) -> Result<(), Error> {
+    let staging = launcher.join(STAGING_DIR);
+    let old = staging.join("old");
     if old.try_exists()? {
         let backup = launcher.join(BACKUP_DIR);
         remove_dir(&backup)?;
         replace_file(&old, &backup)?;
     }
-    // Renamed first: a half removed one could not be read again.
-    let staging = launcher.join(STAGING_DIR);
-    replace_file(&ready, &staging)?;
-    if let Err(e) = remove_dir(&staging) {
-        warn!("cannot remove {}: {e}", staging.display());
-    }
-    info!("swapped in the synced files of {}", dir.display());
-    Ok(())
+    remove_dir(&staging)
 }
 
 /// Finish the swaps that a crash or shutdown cut short in the instances under
-/// `root`. One that fails is tried again before a launch or sync.
+/// `root`.
 pub fn finish_swaps(root: &Path) {
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         if let Err(e) = finish_swap(&entry.path()) {
@@ -1012,21 +1055,25 @@ mod tests {
     /// Stop the swap after each of its steps, as a crash would, and finish it.
     #[test]
     fn a_swap_cut_short_is_finished() {
-        for done in 0..=5 {
+        for done in 0..=7 {
             let computer = Computer::new("swap", &done.to_string());
             computer.write("saves/level.dat", "old");
             computer.write("mods/a.jar", "old");
             computer.write(".launcher/sync-backup/saves/level.dat", "older");
             let ready = format!("{LAUNCHER_DIR}/{READY_DIR}");
             computer.write(&format!("{ready}/new/saves/level.dat"), "new");
-            let swap = Swap { replaced: vec!["saves".into()], removed: vec!["mods".into()], state: SyncState::default() };
+            write_json(state_file(&computer.0.join(&ready).join("new")), &SyncState::default()).unwrap();
+            let swap = Swap { replaced: vec!["saves".into()], removed: vec!["mods".into()] };
             write_json(computer.0.join(&ready).join(SWAP_FILE), &swap).unwrap();
+            let staging = format!("{LAUNCHER_DIR}/{STAGING_DIR}");
             let steps = [
+                ("mods", format!("{ready}/old/mods")),
                 ("saves", format!("{ready}/old/saves")),
                 (&format!("{ready}/new/saves"), "saves".into()),
-                ("mods", format!("{ready}/old/mods")),
+                (&format!("{ready}/new/{}", state_path()), state_path()),
+                (&ready, staging.clone()),
                 (".launcher/sync-backup", "gone".into()),
-                (&format!("{ready}/old"), ".launcher/sync-backup".into()),
+                (&format!("{staging}/old"), ".launcher/sync-backup".into()),
             ];
             for (from, to) in &steps[..done] {
                 fs::create_dir_all(computer.0.join(to).parent().unwrap()).unwrap();
@@ -1038,9 +1085,37 @@ mod tests {
                 assert!(!computer.0.join("mods").exists(), "{done}");
                 assert_eq!(computer.backup("saves/level.dat").unwrap(), "old", "{done}");
                 assert_eq!(computer.backup("mods/a.jar").unwrap(), "old", "{done}");
-                assert!(!computer.0.join(&ready).exists(), "{done}");
+                assert!(state_file(&computer.0).exists(), "{done}");
+                assert!(!computer.0.join(&ready).exists() && !computer.0.join(&staging).exists(), "{done}");
             }
         }
+    }
+
+    #[test]
+    fn a_swap_that_fails_is_undone() {
+        let computer = Computer::new("undo", "desktop");
+        for path in ["config/a", "saves/a", "options.txt", "mods/a", ".launcher/sync-backup/x"] {
+            computer.write(path, "old");
+        }
+        let ready = format!("{LAUNCHER_DIR}/{READY_DIR}");
+        for path in ["saves/a", "shaderpacks/a", "options.txt", "mods/a"] {
+            computer.write(&format!("{ready}/new/{path}"), "new");
+        }
+        // In the way of the last folder, like a file that a program has open.
+        computer.write(&format!("{ready}/old/mods/blocked"), "");
+        let replaced = ["saves", "shaderpacks", "options.txt", "mods"].map(String::from).into();
+        write_json(computer.0.join(&ready).join(SWAP_FILE), &Swap { replaced, removed: vec!["config".into()] }).unwrap();
+
+        assert!(finish_swap(&computer.0).is_err());
+        // What the user changes now is not overwritten later.
+        computer.write("mods/b", "mine");
+        finish_swap(&computer.0).unwrap();
+        for path in ["config/a", "saves/a", "options.txt", "mods/a"] {
+            assert_eq!(computer.read(path).unwrap(), "old", "{path}");
+        }
+        assert_eq!(computer.read("mods/b").unwrap(), "mine");
+        assert!(!computer.0.join("shaderpacks").exists() && !computer.0.join(&ready).exists());
+        assert_eq!(computer.backup("x").unwrap(), "old");
     }
 
     #[tokio::test]
@@ -1112,7 +1187,7 @@ mod tests {
             let computer = Computer::new("bad-swap", "desktop");
             computer.write("saves/level.dat", "old");
             let ready = format!("{LAUNCHER_DIR}/{READY_DIR}");
-            let swap = Swap { replaced: vec![], removed: vec!["saves".into(), bad.into()], state: SyncState::default() };
+            let swap = Swap { replaced: vec![], removed: vec!["saves".into(), bad.into()] };
             write_json(computer.0.join(&ready).join(SWAP_FILE), &swap).unwrap();
             assert!(matches!(finish_swap(&computer.0), Err(Error::Invalid(_))), "{bad}");
             assert_eq!(computer.read("saves/level.dat").unwrap(), "old", "{bad}");
