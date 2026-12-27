@@ -4,7 +4,7 @@ use crate::commands::instance::{
 };
 use crate::http_utils::sha1_hex;
 use crate::json::{read_json, read_json_or_default, write_json};
-use crate::cloud::sync::SyncState;
+use crate::cloud::sync::{PackState, SyncState};
 use crate::job::Job;
 use crate::mod_repo::{self, PackTask};
 use crate::{AppState, InstanceActivity};
@@ -100,7 +100,7 @@ pub async fn upgrade_modpack(
         job.step("Preparing upgrade");
         let task = PackTask { job, dir: &dir, keep: &[], state: &state };
         mod_repo::upgrade_modpack(task, source).await?;
-        SyncState::pack_arrived(&dir)
+        SyncState::set_pack(&dir, PackState::Complete)
     }
     .await;
     job.end(&result);

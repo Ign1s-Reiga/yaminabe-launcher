@@ -5,7 +5,7 @@ use leptos::{component, view, IntoView};
 use leptos_router::components::A;
 use phosphor_leptos::{Icon, IconWeight, CARET_DOWN, CARET_UP, STOP, X};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, LaunchMode, LaunchQuestion, SyncChoice};
+use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, LaunchAnswers, LaunchMode, LaunchQuestion, SyncChoice};
 use yaminabe_launcher_shared::ipc::InstallProgress;
 use crate::components::log_viewer::{LogBuffer, LogEntry};
 use crate::components::ui::{Button, ButtonVariant, DialogBox, DialogFooter, DialogOverlay};
@@ -47,9 +47,8 @@ impl RunningInstance {
 pub enum RunStatus {
     /// Launch requested; libraries/assets resolving, process not yet spawned.
     Preparing,
-    /// Not launched yet, as the user has to decide something. `launch_anyway`
-    /// is whether they already chose to although another computer runs it.
-    Held { question: LaunchQuestion, launch_anyway: bool },
+    /// Not launched yet, as the user has to decide something.
+    Held { question: LaunchQuestion, answers: LaunchAnswers },
     /// The Java process has spawned and is running.
     Running,
     /// The process exited (or never started) without an error.
@@ -114,8 +113,7 @@ struct LaunchArgs {
 #[serde(rename_all = "camelCase")]
 struct PrepareArgs {
     id: String,
-    keep: Option<SyncChoice>,
-    launch_anyway: bool,
+    answers: LaunchAnswers,
 }
 
 #[derive(Serialize)]
@@ -150,7 +148,7 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
         }
     });
 
-    leptos::task::spawn_local(launch_registered(registry, inst.id.clone(), None, false));
+    leptos::task::spawn_local(launch_registered(registry, inst.id.clone(), LaunchAnswers::default()));
 }
 
 fn push_log(registry: RunningRegistry, id: &str, line: String) {
@@ -171,14 +169,15 @@ fn set_status(registry: RunningRegistry, id: &str, status: RunStatus) {
 }
 
 /// Run the backend launch for the run registered for `id`, or hold it with a
-/// question. `keep` and `launch_anyway` are the user's answers so far.
-async fn launch_registered(registry: RunningRegistry, id: String, keep: Option<SyncChoice>, launch_anyway: bool) {
-    let takes_cloud = matches!(keep, Some(SyncChoice::Cloud(_)));
-    let args = PrepareArgs { id: id.clone(), keep, launch_anyway };
+/// question. `answers` are the user's so far.
+async fn launch_registered(registry: RunningRegistry, id: String, answers: LaunchAnswers) {
+    let takes_cloud = matches!(answers.keep, Some(SyncChoice::Cloud(_)));
+    let launch_anyway = answers.despite_others;
+    let args = PrepareArgs { id: id.clone(), answers: answers.clone() };
     match ipc::call::<_, Option<LaunchQuestion>>("prepare_launch", args).await {
         Ok(None) => {}
         Ok(Some(question)) => {
-            set_status(registry, &id, RunStatus::Held { question, launch_anyway });
+            set_status(registry, &id, RunStatus::Held { question, answers });
             return;
         }
         // Not with the version that the user chose to replace.
@@ -248,15 +247,25 @@ pub fn ago(seen: i64) -> String {
     }
 }
 
-/// Asks what a held launch waits for: whether to play although another computer
-/// seems to run the instance, or which version to keep. One at a time.
+/// The first names of a list that can be long.
+fn listed(names: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let shown = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Asks what a held launch waits for, such as whether to play although another
+/// computer seems to run the instance, or which version to keep. One at a time.
 #[component]
 pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
     let held = Memo::new(move |_| {
         registry.with(|list| {
             list.iter().find_map(|r| match &r.status {
-                RunStatus::Held { question, launch_anyway } => {
-                    Some((r.id.clone(), r.name.clone(), question.clone(), *launch_anyway))
+                RunStatus::Held { question, answers } => {
+                    Some((r.id.clone(), r.name.clone(), question.clone(), answers.clone()))
                 }
                 _ => None,
             })
@@ -269,13 +278,16 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
             LaunchQuestion::UploadingElsewhere(marker) => {
                 format!("Not launched: {} has not finished uploading it.", marker.computer)
             }
+            LaunchQuestion::ModsMissing(_) => {
+                "Not launched: mods are missing. You can add them in the instance's Mods tab.".to_string()
+            }
             LaunchQuestion::Conflict(_) => "Not launched: no version was chosen.".to_string(),
         });
         set_status(registry, &id, RunStatus::Stopped);
     };
-    let go_on = move |id: &str, keep: Option<SyncChoice>, launch_anyway: bool| {
+    let go_on = move |id: &str, answers: LaunchAnswers| {
         set_status(registry, id, RunStatus::Preparing);
-        leptos::task::spawn_local(launch_registered(registry, id.to_string(), keep, launch_anyway));
+        leptos::task::spawn_local(launch_registered(registry, id.to_string(), answers));
     };
     let title = css! {
         margin: 0 0 8px 0;
@@ -294,23 +306,23 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
         gap: 8px;
     };
 
-    let running_elsewhere = move |id: String| view! {
+    let cancel_or = move |id: String, label: &'static str, answers: LaunchAnswers| view! {
         <DialogFooter>
             <Button variant=ButtonVariant::Secondary on_click=Callback::new(cancel)>
                 "Cancel"
             </Button>
-            <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| go_on(&id, None, true))>
-                "Launch anyway"
+            <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| go_on(&id, answers.clone()))>
+                {label}
             </Button>
         </DialogFooter>
     };
-    let conflict = move |id: String, cloud: Vec<CloudInstance>, launch_anyway: bool| {
+    let conflict = move |id: String, cloud: Vec<CloudInstance>, answers: LaunchAnswers| {
         let version = move |label: String, keep: SyncChoice| {
-            let id = id.clone();
+            let (id, answers) = (id.clone(), LaunchAnswers { keep: Some(keep), ..answers.clone() });
             view! {
                 <Button
                     variant=ButtonVariant::Secondary
-                    on_click=Callback::new(move |_| go_on(&id, Some(keep.clone()), launch_anyway))
+                    on_click=Callback::new(move |_| go_on(&id, answers.clone()))
                 >
                     {label}
                 </Button>
@@ -330,7 +342,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
             </DialogFooter>
         }
     };
-    move || held.get().map(|(id, name, question, launch_anyway)| {
+    move || held.get().map(|(id, name, question, answers)| {
         let (heading, about, answers) = match question {
             LaunchQuestion::RunningElsewhere(marker) => (
                 "Running on another computer",
@@ -342,7 +354,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                     marker.computer,
                     ago(marker.seen),
                 ),
-                running_elsewhere(id).into_any(),
+                cancel_or(id, "Launch anyway", LaunchAnswers { despite_others: true, ..answers }).into_any(),
             ),
             LaunchQuestion::UploadingElsewhere(marker) => (
                 "Not uploaded yet",
@@ -354,7 +366,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                     marker.computer,
                     ago(marker.seen),
                 ),
-                running_elsewhere(id).into_any(),
+                cancel_or(id, "Launch anyway", LaunchAnswers { despite_others: true, ..answers }).into_any(),
             ),
             LaunchQuestion::Conflict(cloud) => (
                 "Which version do you want to play?",
@@ -363,7 +375,16 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                      other one, this computer's is saved in .launcher/sync-backup until the next \
                      download. If you keep this one, Google Drive holds the other until the next upload."
                 ),
-                conflict(id, cloud, launch_anyway).into_any(),
+                conflict(id, cloud, answers).into_any(),
+            ),
+            LaunchQuestion::ModsMissing(mods) => (
+                "Mods are missing",
+                format!(
+                    "These mods of \"{name}\" could not be downloaded: {}. You can add them in the instance's \
+                     Mods tab. If you play without them, its worlds can lose what these mods added.",
+                    listed(&mods),
+                ),
+                cancel_or(id, "Play without them", LaunchAnswers { without_mods: true, ..answers }).into_any(),
             ),
         };
         view! {

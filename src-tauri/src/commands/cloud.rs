@@ -6,8 +6,8 @@ use log::warn;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
-    AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, LaunchQuestion, SyncChoice,
-    SyncOutcome, SyncSettings, SyncedInstance,
+    AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, LaunchAnswers,
+    LaunchQuestion, SyncChoice, SyncOutcome, SyncSettings, SyncedInstance,
 };
 use yaminabe_launcher_shared::error::Error;
 use crate::{ActivityGuard, AppState, InstanceActivity, settings_path};
@@ -15,9 +15,9 @@ use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
 use crate::cloud::registry::CloudFolder;
-use crate::cloud::sync::{Folders, LAUNCH_ANSWER_TIMEOUT, SyncRun, SyncState, Transfer, answer_within};
+use crate::cloud::sync::{Folders, LAUNCH_ANSWER_TIMEOUT, PackState, SyncRun, SyncState, Transfer, answer_within};
 use crate::commands::instance::{
-    create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
+    create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name, missing_mods,
 };
 use crate::commands::launch::{emit_log, last_elsewhere, refuse_while_game_runs, running_elsewhere};
 use crate::job::Job;
@@ -188,82 +188,33 @@ pub async fn sync_instance(
     let cloud = CloudFolder::open(&drive).await?;
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
     let job = Job { app: &app, id: &id, name: &name };
-    InstanceSync { job, state: &state, dir: &dir }.run(&cloud, keep.as_ref(), false).await
+    InstanceSync { job, state: &state, dir: &dir }.run(&cloud, keep.as_ref(), None).await
 }
 
 /// Get an instance ready to launch: if it is synced, download what is newer in
 /// Google Drive. Returns what the user has to decide first, if anything, to be
-/// called again with the choice in `keep`, or with `launch_anyway` although
-/// another computer seems to run it.
+/// called again with that among the `answers`.
 #[tauri::command]
 pub async fn prepare_launch(
     app: AppHandle,
     id: String,
-    keep: Option<SyncChoice>,
-    launch_anyway: bool,
+    answers: LaunchAnswers,
     state: State<'_, AppState>,
 ) -> Result<Option<LaunchQuestion>, Error> {
     let dir = state.instance_dir(&id)?;
-    if !launch_anyway && let Some(marker) = running_elsewhere(&dir) {
+    if !answers.despite_others && let Some(marker) = running_elsewhere(&dir) {
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
     let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
-    if !state.is_synced(&dir)? {
-        // Left by a sync before it was switched off.
-        if SyncState::load(&dir)?.is_pack_missing() {
-            let _activity = claim_after_sync(&app, &state, &id).await?;
-            let restored = sync.restore_pack().await.map(|()| SyncOutcome::Downloaded);
-            sync.end(&restored);
-            restored?;
-        }
-        return Ok(None);
+    let prepared = sync.prepare_launch(&answers).await;
+    if let Ok(Some(_)) = prepared {
+        return prepared;
     }
-    let _activity = claim_after_sync(&app, &state, &id).await?;
-    emit_log(&app, &id, "Checking Google Drive for a newer version...");
-    let drive = state.drive()?;
-    let check = async {
-        let cloud = CloudFolder::open(&drive).await?;
-        if launch_anyway {
-            return Ok((cloud, None));
-        }
-        let question = match last_elsewhere(cloud.uploading(&id).await?) {
-            Some(marker) => Some(LaunchQuestion::UploadingElsewhere(marker)),
-            None => last_elsewhere(cloud.running(&id).await?).map(LaunchQuestion::RunningElsewhere),
-        };
-        Ok((cloud, question))
-    };
-    // Without a connection the game must not wait for all the repeats.
-    let (cloud, question) = answer_within(LAUNCH_ANSWER_TIMEOUT, check).await?;
-    if question.is_some() {
-        return Ok(question);
-    }
-    Ok(match sync.run(&cloud, keep.as_ref(), true).await? {
-        SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
-        _ => None,
-    })
-}
-
-/// Claim an instance for a sync, once one that is under way is over, such as the
-/// upload after the last game.
-async fn claim_after_sync(app: &AppHandle, state: &AppState, id: &str) -> Result<ActivityGuard, Error> {
-    let mut waiting = false;
-    loop {
-        if let Some(activity) = ActivityGuard::claim(&state.instance_activity, id, InstanceActivity::Syncing) {
-            return Ok(activity);
-        }
-        let ends_soon = matches!(state.instance_activity.lock().unwrap().get(id), None | Some(InstanceActivity::Syncing));
-        if !ends_soon {
-            return Err(Error::Busy(format!("instance '{id}' is already busy")));
-        }
-        if !waiting {
-            waiting = true;
-            emit_log(app, id, "Waiting for the current sync to finish...");
-        }
-        // shortcut: also wakes the sync of another instance, which then tries
-        // again at its next one; name the instance if that turns out to matter.
-        state.launch_waits.notify_waiters();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    // Also after an error, as then what is here already is launched.
+    match ask_about_mods(&dir, answers.without_mods)? {
+        None => prepared,
+        question => Ok(question),
     }
 }
 
@@ -297,7 +248,7 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
             cloud = CloudFolder::open(&drive) => cloud?,
             () = launch_waits => return Err(Error::Cloud("it did not answer in time.".into())),
         };
-        sync.run(&cloud, None, false).await
+        sync.run(&cloud, None, None).await
     }
     .await;
     sync.end(&outcome);
@@ -317,8 +268,9 @@ impl InstanceSync<'_> {
         &self,
         cloud: &CloudFolder<'_>,
         keep: Option<&SyncChoice>,
-        launching: bool,
+        launch: Option<&LaunchAnswers>,
     ) -> Result<SyncOutcome, Error> {
+        let launching = launch.is_some();
         refuse_while_game_runs(self.dir, false).await?;
         // The activity dock only hears of a sync that has something to do.
         let reported = AtomicBool::new(false);
@@ -330,18 +282,22 @@ impl InstanceSync<'_> {
         let transfer = Transfer { cloud, dir: self.dir, report: &report };
         let mut outcome = SyncRun { transfer, excluded: &excluded, keep, launching }.run().await;
         let done = matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)));
-        let mut launches = launching;
-        if done && SyncState::load(self.dir)?.is_pack_missing() {
+        if done && SyncState::load(self.dir)?.pack() == PackState::Missing {
             reported.store(true, Ordering::Relaxed);
             if let Err(e) = self.restore_pack().await {
-                // Without its mods the launch is then refused.
-                launches = launching && !SyncState::load(self.dir)?.are_mods_missing();
                 outcome = Err(e);
             }
         }
         // After a sync that failed the mark stays: this computer may have something
         // that the others do not.
         if done {
+            // Without its mods the launch is refused, or first asks the user.
+            let launches = match launch {
+                Some(answers) => {
+                    !SyncState::load(self.dir)?.are_mods_missing() && ask_about_mods(self.dir, answers.without_mods)?.is_none()
+                }
+                None => false,
+            };
             let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
             self.mark_running(cloud, launches, limit).await;
         }
@@ -349,6 +305,70 @@ impl InstanceSync<'_> {
             self.end(&outcome);
         }
         outcome
+    }
+
+    /// Bring a synced instance up to date before its launch, or return what the user
+    /// has to decide first.
+    async fn prepare_launch(&self, answers: &LaunchAnswers) -> Result<Option<LaunchQuestion>, Error> {
+        let Job { app, id, .. } = self.job;
+        if !self.state.is_synced(self.dir)? {
+            // Left by a sync before it was switched off.
+            if SyncState::load(self.dir)?.pack() == PackState::Missing {
+                let _activity = self.claim_after_sync().await?;
+                let restored = self.restore_pack().await.map(|()| SyncOutcome::Downloaded);
+                self.end(&restored);
+                restored?;
+            }
+            return Ok(None);
+        }
+        let _activity = self.claim_after_sync().await?;
+        emit_log(app, id, "Checking Google Drive for a newer version...");
+        let drive = self.state.drive()?;
+        let check = async {
+            let cloud = CloudFolder::open(&drive).await?;
+            if answers.despite_others {
+                return Ok((cloud, None));
+            }
+            let question = match last_elsewhere(cloud.uploading(id).await?) {
+                Some(marker) => Some(LaunchQuestion::UploadingElsewhere(marker)),
+                None => last_elsewhere(cloud.running(id).await?).map(LaunchQuestion::RunningElsewhere),
+            };
+            Ok((cloud, question))
+        };
+        // Without a connection the game must not wait for all the repeats.
+        let (cloud, question) = answer_within(LAUNCH_ANSWER_TIMEOUT, check).await?;
+        if question.is_some() {
+            return Ok(question);
+        }
+        Ok(match self.run(&cloud, answers.keep.as_ref(), Some(answers)).await? {
+            SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
+            _ => None,
+        })
+    }
+
+    /// Claim the instance for a sync, once one that is under way is over, such as the
+    /// upload after the last game.
+    async fn claim_after_sync(&self) -> Result<ActivityGuard, Error> {
+        let Job { app, id, .. } = self.job;
+        let activity = &self.state.instance_activity;
+        let mut waiting = false;
+        loop {
+            if let Some(claimed) = ActivityGuard::claim(activity, id, InstanceActivity::Syncing) {
+                return Ok(claimed);
+            }
+            let ends_soon = matches!(activity.lock().unwrap().get(id), None | Some(InstanceActivity::Syncing));
+            if !ends_soon {
+                return Err(Error::Busy(format!("instance '{id}' is already busy")));
+            }
+            if !waiting {
+                waiting = true;
+                emit_log(app, id, "Waiting for the current sync to finish...");
+            }
+            // shortcut: also wakes the sync of another instance, which then tries
+            // again at its next one; name the instance if that turns out to matter.
+            self.state.launch_waits.notify_waiters();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     async fn mark_running(&self, cloud: &CloudFolder<'_>, runs: bool, limit: Duration) {
@@ -375,7 +395,9 @@ impl InstanceSync<'_> {
         let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
         write_json(instance_meta_file(self.dir), &meta)?;
         restored?;
-        SyncState::pack_arrived(self.dir)
+        // Synced mods come with the other computer's list, whose user knows of these.
+        let is_whole = task.keeps_mods() || missing_mods(self.dir)?.is_empty();
+        SyncState::set_pack(self.dir, if is_whole { PackState::Complete } else { PackState::Incomplete })
     }
 
     /// Show in the activity dock how a sync ended.
@@ -388,6 +410,20 @@ impl InstanceSync<'_> {
             Err(e) => self.job.fail(e),
         }
     }
+}
+
+/// Ask about the mods that the download of the modpack in `dir` could not bring,
+/// until they are added or the user has chosen to play `without` them.
+fn ask_about_mods(dir: &Path, without: bool) -> Result<Option<LaunchQuestion>, Error> {
+    if SyncState::load(dir)?.pack() != PackState::Incomplete {
+        return Ok(None);
+    }
+    let missing = missing_mods(dir)?;
+    if !without && !missing.is_empty() {
+        return Ok(Some(LaunchQuestion::ModsMissing(missing)));
+    }
+    SyncState::set_pack(dir, PackState::Complete)?;
+    Ok(None)
 }
 
 /// The instances in the user's Google Drive, for the Library. Empty while nobody
@@ -453,7 +489,7 @@ pub async fn download_cloud_instance(
         dir.finish();
         // If it fails, the instance stays, and its next launch tries again.
         let sync = InstanceSync { job, state: &state, dir: &path };
-        if SyncState::load(&path)?.is_pack_missing() { sync.restore_pack().await } else { Ok(()) }
+        if SyncState::load(&path)?.pack() == PackState::Missing { sync.restore_pack().await } else { Ok(()) }
     }
     .await;
     job.end(&downloaded);
@@ -490,6 +526,42 @@ pub async fn disconnect_google_drive(state: State<'_, AppState>) -> Result<Googl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::instance::modlist_file;
+    use yaminabe_launcher_shared::datamodels::{DownloadSource, ModListEntry, ModState, ProjectFileTarget};
+
+    #[test]
+    fn missing_mods_are_asked_about_until_added_or_done_without() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-missing-mods-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let list = |state| {
+            let entry = ModListEntry {
+                file_name: "a.jar".into(),
+                project_name: "Mod A".into(),
+                icon_url: None,
+                sha1: String::new(),
+                source: DownloadSource::Manual,
+                target: ProjectFileTarget::Mod,
+                size: 0,
+                state,
+                disabled_when_linked: false,
+            };
+            write_json(modlist_file(&dir), &[entry]).unwrap();
+        };
+        let ask = |without| ask_about_mods(&dir, without).unwrap();
+        let question = Some(LaunchQuestion::ModsMissing(vec!["Mod A".into()]));
+        list(ModState::DownloadFailed);
+        assert_eq!(ask(false), None, "not a download of the sync");
+
+        SyncState::set_pack(&dir, PackState::Incomplete).unwrap();
+        assert_eq!([ask(false), ask(false)], [question.clone(), question.clone()]);
+        assert_eq!([ask(true), ask(false)], [None, None], "the choice is kept");
+
+        SyncState::set_pack(&dir, PackState::Incomplete).unwrap();
+        assert_eq!(ask(false), question, "asked again for the next version");
+        list(ModState::Enabled);
+        assert_eq!(ask(false), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_library_tells_local_from_cloud_instances() {

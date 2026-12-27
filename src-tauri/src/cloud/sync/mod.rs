@@ -7,7 +7,7 @@ mod tests;
 mod transfer;
 
 pub use folders::Folders;
-pub use state::SyncState;
+pub use state::{PackState, SyncState};
 pub use swap::{finish_swap, finish_swaps};
 pub use transfer::Transfer;
 
