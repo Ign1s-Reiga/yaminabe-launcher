@@ -217,11 +217,16 @@ async fn claim_after_sync(app: &AppHandle, state: &AppState, id: &str) -> Result
 /// Upload what a game has changed, if the instance is synced. Takes over the
 /// launch's claim on the instance. The activity dock shows how it ends, as no
 /// page waits for it.
-pub async fn sync_after_launch(app: AppHandle, id: String, _activity: ActivityGuard) {
+pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGuard) {
     let state = app.state::<AppState>();
     let dir = match instance_dir(&state, &id).and_then(|dir| Ok(is_synced(&state, &dir)?.then_some(dir))) {
         Ok(Some(dir)) => dir,
-        Ok(None) => return,
+        Ok(None) => {
+            drop(activity);
+            // Its sync may have been switched off during the game.
+            let marked = state.marked_running.lock().unwrap().contains(&id);
+            return if marked { unmark_running(&state, &[id]).await };
+        }
         Err(e) => return warn!("cannot tell whether '{id}' is synced: {e}"),
     };
     // The game's process is gone, so nothing may try to stop it.
@@ -235,6 +240,25 @@ pub async fn sync_after_launch(app: AppHandle, id: String, _activity: ActivityGu
     }
     .await;
     emit_outcome(&app, &id, &name, &outcome);
+}
+
+/// Tell the other computers that these instances no longer run here, as no sync
+/// will. Without a connection they are warned for up to a day.
+async fn unmark_running(state: &AppState, ids: &[String]) {
+    let unmark = async {
+        let drive = drive(state)?;
+        let cloud = CloudFolder::open(&drive).await?;
+        for id in ids {
+            cloud.set_running(id, &crate::computer_name(), false).await?;
+            state.marked_running.lock().unwrap().remove(id);
+        }
+        Ok::<_, Error>(())
+    };
+    match tokio::time::timeout(LAUNCH_CHECK_TIMEOUT, unmark).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => warn!("cannot tell other computers that nothing runs here: {e}"),
+        Err(_) => warn!("cannot tell other computers that nothing runs here: no answer in time"),
+    }
 }
 
 fn instance_dir(state: &AppState, id: &str) -> Result<PathBuf, Error> {
@@ -269,10 +293,17 @@ async fn run_sync(
     let outcome = sync::sync(cloud, dir, keep, launching, &report).await;
     // After a sync that failed the mark stays: this computer may have something
     // that the others do not.
-    if matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)))
-        && let Err(e) = cloud.set_running(id, &crate::computer_name(), launching).await
-    {
-        warn!("cannot tell other computers whether '{name}' runs here: {e}");
+    if matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_))) {
+        let marked = &app.state::<AppState>().marked_running;
+        // Before, as an upload whose answer is lost may still have arrived.
+        if launching {
+            marked.lock().unwrap().insert(id.to_string());
+        }
+        match cloud.set_running(id, &crate::computer_name(), launching).await {
+            Ok(()) if !launching => { marked.lock().unwrap().remove(id); }
+            Ok(()) => {}
+            Err(e) => warn!("cannot tell other computers whether '{name}' runs here: {e}"),
+        }
     }
     if reported.load(Ordering::Relaxed) {
         emit_outcome(app, id, &name, &outcome);
@@ -383,9 +414,14 @@ fn free_name(root: &Path, name: &str) -> String {
 
 /// Forget the sign-in on this computer. Google is not asked to revoke it: that
 /// would sign the user out on all their computers.
-#[tauri::command(async)]
-pub fn disconnect_google_drive(state: State<'_, AppState>) -> Result<GoogleDriveStatus, Error> {
+#[tauri::command]
+pub async fn disconnect_google_drive(state: State<'_, AppState>) -> Result<GoogleDriveStatus, Error> {
     state.google_sign_in_cancel.notify_waiters();
+    // Not possible any more once signed out.
+    let marked: Vec<String> = state.marked_running.lock().unwrap().iter().cloned().collect();
+    if !marked.is_empty() {
+        unmark_running(&state, &marked).await;
+    }
     delete_one(REFRESH_ENTRY)?;
     status()
 }
