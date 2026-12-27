@@ -51,7 +51,8 @@ pub fn safe_destination(instance_path: &Path, relative: &str) -> Option<PathBuf>
 /// the folders, but not for `options.txt`, which is chosen by its name.
 pub fn is_kept(relative: &str, keep: &[String]) -> bool {
     let mut parts = relative.split(['/', '\\']).filter(|part| !is_current_dir(part));
-    let Some(first) = parts.next() else { return false };
+    // Windows drops dots and spaces at the end, so `saves./a` is in `saves`.
+    let Some(first) = parts.next().map(|part| part.trim_end_matches(['.', ' '])) else { return false };
     let is_other_file = parts.next().is_none() && !relative.ends_with('/') && !first.eq_ignore_ascii_case("options.txt");
     keep.iter().any(|name| name.eq_ignore_ascii_case(first) || (is_other_file && name == OTHER_FILES))
 }
@@ -462,7 +463,7 @@ mod pack_files_tests {
     #[test]
     fn a_synced_folder_is_kept_from_the_pack() {
         let keep = ["config".to_string(), "options.txt".into()];
-        for kept in ["config/a.toml", "./config/a.toml", "Config\\a.toml", "options.txt", "config/"] {
+        for kept in ["config/a.toml", "./config/a.toml", "Config\\a.toml", "options.txt", "config/", "config./a.toml", "config /a", "options.txt."] {
             assert!(is_kept(kept, &keep), "{kept}");
         }
         for written in ["kubejs/config/a.js", "configs/a", "mods/a.jar"] {
