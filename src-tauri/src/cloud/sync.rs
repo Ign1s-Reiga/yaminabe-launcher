@@ -42,6 +42,9 @@ const BACKUP_DIR: &str = "sync-backup";
 
 const SWAP_FILE: &str = "swap.json";
 
+/// The launcher's records of the files that the mods and the modpack brought.
+const MOD_RECORDS: [&str; 3] = ["modlist.json", "pack_files.json", "untracked_files.json"];
+
 /// Gets each step of a sync, in words for the user.
 pub type Report<'a> = dyn Fn(&str) + Send + Sync + 'a;
 
@@ -592,6 +595,9 @@ async fn download(
         }
         // The folder itself stays, as it also holds what is this computer's own.
         keep_own_settings(own, &staging.join("new"))?;
+        if !folders.iter().any(|f| f == "mods") || current.get("mods").is_some_and(|f| f == LINK) {
+            keep_own_mod_records(dir, &staging.join("new"))?;
+        }
         fingerprints.extend(self::fingerprint(&staging.join("new"), LAUNCHER_DIR)?.map(|f| (path, f)));
         let arrived = records(&staging.join("new"))?;
         let outdated = records(dir)?.into_iter().filter(|name| !arrived.contains(name));
@@ -640,6 +646,19 @@ fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
     meta.ram_mb = own.ram_mb;
     meta.last_played = meta.last_played.max(own.last_played);
     write_json(instance_meta_file(new), &meta)
+}
+
+/// Without the mods themselves, another computer's list of them would be wrong here.
+fn keep_own_mod_records(dir: &Path, new: &Path) -> Result<(), Error> {
+    for name in MOD_RECORDS {
+        let (own, new) = (dir.join(LAUNCHER_DIR).join(name), new.join(LAUNCHER_DIR).join(name));
+        if own.try_exists()? {
+            fs::copy(own, new)?;
+        } else if new.try_exists()? {
+            fs::remove_file(new)?;
+        }
+    }
+    Ok(())
 }
 
 /// Swap a complete download with the instance's files, and keep those as the
@@ -1299,6 +1318,22 @@ mod tests {
         assert!(!laptop.0.join("scripts").exists());
         assert_eq!(laptop.backup("scripts/b.zs").unwrap(), "laptop");
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+
+    #[tokio::test]
+    async fn the_mod_list_stays_with_mods_that_are_not_synced() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("mod-list", &fake).await;
+        desktop.write(".launcher/modlist.json", "[1]");
+        desktop.write(".launcher/pack_files.json", "[1]");
+        laptop.write(".launcher/modlist.json", "[2]");
+        save_settings(&desktop.0, None, Some(vec!["saves".into()])).unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read(".launcher/modlist.json").unwrap(), "[2]");
+        assert_eq!(laptop.read(".launcher/pack_files.json"), None);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
     }
 
     /// A link needs no rights as a junction on Windows.

@@ -109,6 +109,8 @@ The others are what a modpack brings beside the usual folders, such as `kubejs` 
 `defaultconfigs`. Without them a world can lose its items. In the list of folders
 they stand as `*`, and also by name, as each still has its own archive.
 
+Without `mods`, each computer keeps its own mod list and record of the modpack's files.
+
 The choice is stored in the registry, so it is the same on every computer.
 
 ## When it syncs
