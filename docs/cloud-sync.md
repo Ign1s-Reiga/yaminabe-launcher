@@ -151,7 +151,8 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 - An answer to the conflict question counts only for the versions it showed. If
   another computer has uploaded since, the question comes again.
 - After uploads at once, the chosen revision is published again as the only newest
-  one, so that nobody else has to choose.
+  one, so that nobody else has to choose. If that fails, the download still counts,
+  and the next sync asks again.
 - A folder the other computer added to the sync never replaces one that exists
   here without asking.
 - The replaced folders are kept as one backup per instance, in
