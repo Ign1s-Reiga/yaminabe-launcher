@@ -30,8 +30,8 @@ const REFRESH_ENTRY: &str = "google_drive:refresh";
 /// How long the browser's sign-in page may stay unanswered.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// How long the sync after a game waits for a connection. The next launch of the
-/// instance waits for it.
+/// How long the sync after a game waits for a connection while a launch waits
+/// for that sync. Without one it goes on through all the repeats.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A stored entry, or `None` where there is none.
@@ -197,13 +197,19 @@ pub async fn prepare_launch(
     let drive = drive(&state)?;
     let check = async {
         let cloud = CloudFolder::open(&drive).await?;
-        let markers = if launch_anyway { Vec::new() } else { cloud.running(&id).await? };
-        Ok::<_, Error>((cloud, markers))
+        if launch_anyway {
+            return Ok((cloud, None));
+        }
+        let question = match last_elsewhere(cloud.uploading(&id).await?) {
+            Some(marker) => Some(LaunchQuestion::UploadingElsewhere(marker)),
+            None => last_elsewhere(cloud.running(&id).await?).map(LaunchQuestion::RunningElsewhere),
+        };
+        Ok((cloud, question))
     };
     // Without a connection the game must not wait for all the repeats.
-    let (cloud, markers) = answer_within(LAUNCH_ANSWER_TIMEOUT, check).await?;
-    if let Some(marker) = last_elsewhere(markers) {
-        return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
+    let (cloud, question) = answer_within(LAUNCH_ANSWER_TIMEOUT, check).await?;
+    if question.is_some() {
+        return Ok(question);
     }
     Ok(match run_sync(&app, &cloud, &dir, &id, keep.as_ref(), true).await? {
         SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
@@ -227,6 +233,9 @@ async fn claim_after_sync(app: &AppHandle, state: &AppState, id: &str) -> Result
             waiting = true;
             emit_log(app, id, "Waiting for the current sync to finish...");
         }
+        // shortcut: also wakes the sync of another instance, which then tries
+        // again at its next one; name the instance if that turns out to matter.
+        state.launch_waits.notify_waiters();
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
@@ -252,7 +261,14 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
     emit_progress(&app, &id, &name, "Checking for changes", false, None);
     let outcome = async {
         let drive = drive(&state)?;
-        let cloud = answer_within(CONNECT_TIMEOUT, CloudFolder::open(&drive)).await?;
+        let launch_waits = async {
+            tokio::time::sleep(CONNECT_TIMEOUT).await;
+            state.launch_waits.notified().await;
+        };
+        let cloud = tokio::select! {
+            cloud = CloudFolder::open(&drive) => cloud?,
+            () = launch_waits => return Err(Error::Cloud("it did not answer in time.".into())),
+        };
         run_sync(&app, &cloud, &dir, &id, None, false).await
     }
     .await;

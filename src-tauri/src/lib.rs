@@ -145,6 +145,8 @@ pub struct AppState {
     pub ms_login_cancel: Arc<AtomicBool>,
     /// Wakes a Google Drive sign-in that waits for the browser, to cancel it.
     pub google_sign_in_cancel: tokio::sync::Notify,
+    /// Woken again and again while a launch waits for a sync to end.
+    pub launch_waits: tokio::sync::Notify,
     /// The instances that Google Drive says run on this computer, to take that
     /// back also if their sync is switched off meanwhile.
     pub marked_running: Mutex<HashSet<String>>,
@@ -368,7 +370,8 @@ pub fn run() {
                 account_store: Mutex::new(account_store),
                 ms_login_cancel: Arc::new(AtomicBool::new(false)),
                 google_sign_in_cancel: tokio::sync::Notify::new(),
-                marked_running: Mutex::default(),
+                launch_waits: tokio::sync::Notify::new(),
+            marked_running: Mutex::default(),
                 bookmarks: Mutex::new(load_bookmarks()),
             });
 
