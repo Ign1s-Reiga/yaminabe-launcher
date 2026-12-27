@@ -1,0 +1,152 @@
+use std::path::{Path, PathBuf};
+
+use log::warn;
+use serde::{Deserialize, Serialize};
+use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, OTHER_FILES, SyncFolder, SyncSettings};
+use yaminabe_launcher_shared::error::Error;
+use super::fingerprints::Fingerprints;
+use super::folders::{Folders, OLD_DEFAULT_FOLDERS, is_link, other_files, size};
+use crate::cloud::registry::{ArchiveRef, Manifest};
+use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
+use crate::json::{read_json, read_json_or_default, write_json};
+
+/// What this computer knows about an instance's sync.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncState {
+    /// Whether the user switched this instance's sync on or off. Without a choice
+    /// the launcher's setting for all instances counts.
+    pub(super) enabled: Option<bool>,
+    /// The files and folders to sync, once the user chose them or they were
+    /// synced. With [`OTHER_FILES`] also the names of those files at the last
+    /// sync, so that one deleted since is known.
+    pub(super) folders: Option<Folders>,
+    /// The revision this computer last had in common with the cloud.
+    pub(super) synced: Option<Revision>,
+    /// One being published. It becomes `synced` if the cloud turns out to have
+    /// it, as after a crash in between.
+    pub(super) publishing: Option<Revision>,
+    /// Whether this computer still has to download the modpack's version that
+    /// the instance came with, as its mods are not synced.
+    #[serde(default)]
+    pub(super) pack_missing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Revision {
+    pub manifest: Manifest,
+    pub fingerprints: Fingerprints,
+}
+
+impl Revision {
+    /// The archive of `path`, if `path` is still as it was in this revision.
+    pub fn unchanged(&self, path: &str, current: &Fingerprints) -> Option<&ArchiveRef> {
+        let same = current.has(path) && self.fingerprints.get(path) == current.get(path);
+        self.manifest.archive_of(path).filter(|_| same)
+    }
+}
+
+impl SyncState {
+    /// Where it is kept, from the instance's folder.
+    pub(super) fn path() -> String {
+        format!("{LAUNCHER_DIR}/sync.json")
+    }
+
+    pub(super) fn file(dir: &Path) -> PathBuf {
+        dir.join(Self::path())
+    }
+
+    /// The state of the instance in `dir`.
+    pub fn load(dir: &Path) -> Result<Self, Error> {
+        let mut state: Self = match read_json_or_default(Self::file(dir)) {
+            // As if never synced, which asks before it replaces anything.
+            Err(Error::ParseJson(e)) => {
+                warn!("the sync state of {} is damaged: {e}", dir.display());
+                Self::default()
+            }
+            state => state?,
+        };
+        // Never synced, so this is only what 1.7.1 began with.
+        let is_old = state.folders.as_ref().is_some_and(|folders| **folders == OLD_DEFAULT_FOLDERS);
+        if is_old && state.synced.is_none() && state.publishing.is_none() {
+            state.folders = None;
+        }
+        Ok(state)
+    }
+
+    pub(super) fn save(&self, dir: &Path) -> Result<(), Error> {
+        write_json(Self::file(dir), self)
+    }
+
+    /// Whether the instance is synced. `sync_all` is the launcher's setting.
+    pub fn is_enabled(&self, sync_all: bool) -> bool {
+        self.enabled.unwrap_or(sync_all)
+    }
+
+    /// Whether the `cloud` has a newer revision. What changed here is not looked
+    /// for, as that takes long.
+    pub fn is_behind(&self, cloud: &CloudInstance) -> bool {
+        self.synced.as_ref().is_none_or(|synced| synced.manifest.instance.revision < cloud.revision)
+    }
+
+    /// Whether the instance's modpack is still to be downloaded. Its worlds would
+    /// lose what the missing mods brought.
+    pub fn is_pack_missing(&self) -> bool {
+        self.pack_missing
+    }
+
+    /// Note that the modpack of the instance in `dir` is downloaded.
+    pub fn pack_arrived(dir: &Path) -> Result<(), Error> {
+        let state = Self::load(dir)?;
+        if state.pack_missing { Self { pack_missing: false, ..state }.save(dir) } else { Ok(()) }
+    }
+
+    /// The files and folders that the instance had at its last sync.
+    pub fn synced_folders(&self) -> &[String] {
+        self.folders.as_deref().unwrap_or_default()
+    }
+
+    /// The files and folders of the instance `meta` to sync. `excluded` is the
+    /// launcher's setting.
+    pub(super) fn folders_of(&self, meta: &InstanceMeta, excluded: &[String]) -> Folders {
+        self.folders.clone().unwrap_or_else(|| Folders::by_default(meta, excluded))
+    }
+
+    /// Whether and what the instance in `dir` syncs, for the user to change.
+    /// `sync_all` and `excluded` are the launcher's settings.
+    pub fn settings(dir: &Path, sync_all: bool, excluded: &[String]) -> Result<SyncSettings, Error> {
+        let state = Self::load(dir)?;
+        let chosen = state.folders_of(&read_json(instance_meta_file(dir))?, excluded);
+        let others = other_files(dir)?;
+        let mut others_size = None;
+        for name in &others {
+            *others_size.get_or_insert(0) += size(&dir.join(name))?.unwrap_or(0);
+        }
+        let row = |name: String| {
+            let link = is_link(&dir.join(&name));
+            let size = match name.as_str() {
+                OTHER_FILES => others_size,
+                _ if link => None,
+                name => size(&dir.join(name))?,
+            };
+            Ok(SyncFolder { chosen: !link && chosen.has(&name), link, size, name })
+        };
+        Ok(SyncSettings {
+            enabled: state.is_enabled(sync_all),
+            folders: chosen.offered(dir, &others)?.into_iter().map(row).collect::<Result<_, Error>>()?,
+            last: state.synced.map(|s| s.manifest.instance),
+        })
+    }
+
+    /// Save what `Some` holds. Switching the sync off leaves the cloud's copy.
+    pub fn save_settings(dir: &Path, enabled: Option<bool>, folders: Option<Vec<String>>) -> Result<(), Error> {
+        let mut state = Self::load(dir)?;
+        if enabled.is_some() {
+            state.enabled = enabled;
+        }
+        if let Some(folders) = folders {
+            state.folders = Some(Folders::try_from(folders)?.in_order());
+        }
+        state.save(dir)
+    }
+}

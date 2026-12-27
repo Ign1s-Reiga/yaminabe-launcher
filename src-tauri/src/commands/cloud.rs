@@ -15,7 +15,7 @@ use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
 use crate::cloud::registry::CloudFolder;
-use crate::cloud::sync::{self, LAUNCH_ANSWER_TIMEOUT, answer_within};
+use crate::cloud::sync::{Folders, LAUNCH_ANSWER_TIMEOUT, SyncRun, SyncState, Transfer, answer_within};
 use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
 };
@@ -92,24 +92,59 @@ pub fn cancel_google_drive_sign_in(state: State<'_, AppState>) {
     state.google_sign_in_cancel.notify_waiters();
 }
 
-/// The signed-in user's Google Drive.
-fn drive(state: &AppState) -> Result<Drive, Error> {
-    let client = client()?;
-    let refresh_token = read_optional(REFRESH_ENTRY)?
-        .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
-    Ok(Drive::new(state.http_client.clone(), client, refresh_token))
+impl AppState {
+    /// The signed-in user's Google Drive.
+    fn drive(&self) -> Result<Drive, Error> {
+        let client = client()?;
+        let refresh_token = read_optional(REFRESH_ENTRY)?
+            .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
+        Ok(Drive::new(self.http_client.clone(), client, refresh_token))
+    }
+
+    /// Whether the instance in `dir` is to be synced, and somebody is signed in.
+    fn is_synced(&self, dir: &Path) -> Result<bool, Error> {
+        let sync_all = self.settings.read().unwrap().sync_all;
+        Ok(SyncState::load(dir)?.is_enabled(sync_all) && status()? == GoogleDriveStatus::SignedIn)
+    }
+
+    /// Change the launcher's settings and save them.
+    fn change_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<(), Error> {
+        let mut current = self.settings.write().unwrap();
+        let mut settings = current.clone();
+        change(&mut settings);
+        write_json(settings_path(), &settings)?;
+        *current = settings;
+        Ok(())
+    }
+
+    /// Tell the other computers that these instances no longer run here, as no sync
+    /// will. Without a connection they are warned for up to a day.
+    async fn unmark_running(&self, ids: &[String]) {
+        let unmark = async {
+            let drive = self.drive()?;
+            let cloud = CloudFolder::open(&drive).await?;
+            for id in ids {
+                cloud.set_running(id, &crate::computer_name(), false).await?;
+                self.marked_running.lock().unwrap().remove(id);
+            }
+            Ok(())
+        };
+        if let Err(e) = answer_within(LAUNCH_ANSWER_TIMEOUT, unmark).await {
+            warn!("cannot tell other computers that nothing runs here: {e}");
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccount, Error> {
-    drive(&state)?.account().await
+    state.drive()?.account().await
 }
 
 #[tauri::command(async)]
 pub fn get_sync_settings(id: String, state: State<'_, AppState>) -> Result<SyncSettings, Error> {
     let settings = state.settings.read().unwrap().clone();
     let dir = find_instance_dir(Path::new(&settings.instance_install_dir), &id)?;
-    sync::settings(&dir, settings.sync_all, &settings.sync_excluded)
+    SyncState::settings(&dir, settings.sync_all, &settings.sync_excluded)
 }
 
 /// Change whether an instance is synced, or which of its folders.
@@ -121,29 +156,21 @@ pub fn save_sync_settings(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     let _no_sync = hold_off_sync(&state, &id)?;
-    sync::save_settings(&state.instance_dir(&id)?, enabled, folders)
+    SyncState::save_settings(&state.instance_dir(&id)?, enabled, folders)
 }
 
 /// Sync all instances, also new ones, or only the ones switched on.
 #[tauri::command(async)]
 pub fn set_sync_all(on: bool, state: State<'_, AppState>) -> Result<(), Error> {
-    let mut current = state.settings.write().unwrap();
-    let settings = AppSettings { sync_all: on, ..current.clone() };
-    write_json(settings_path(), &settings)?;
-    *current = settings;
-    Ok(())
+    state.change_settings(|settings| settings.sync_all = on)
 }
 
 /// Set which folders an instance leaves out of its sync until the user chooses
 /// others in its own settings.
 #[tauri::command(async)]
 pub fn set_sync_excluded(folders: Vec<String>, state: State<'_, AppState>) -> Result<(), Error> {
-    sync::check_folders(&folders)?;
-    let mut current = state.settings.write().unwrap();
-    let settings = AppSettings { sync_excluded: folders, ..current.clone() };
-    write_json(settings_path(), &settings)?;
-    *current = settings;
-    Ok(())
+    let folders = Folders::try_from(folders)?;
+    state.change_settings(|settings| settings.sync_excluded = folders.into())
 }
 
 /// Bring an instance and its copy in Google Drive in step. If both have changed,
@@ -156,10 +183,12 @@ pub async fn sync_instance(
     state: State<'_, AppState>,
 ) -> Result<SyncOutcome, Error> {
     let _activity = state.claim(&id, InstanceActivity::Syncing)?;
-    let drive = drive(&state)?;
+    let drive = state.drive()?;
     let dir = state.instance_dir(&id)?;
     let cloud = CloudFolder::open(&drive).await?;
-    run_sync(&app, &cloud, &dir, &id, keep.as_ref(), false).await
+    let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
+    let job = Job { app: &app, id: &id, name: &name };
+    InstanceSync { job, state: &state, dir: &dir }.run(&cloud, keep.as_ref(), false).await
 }
 
 /// Get an instance ready to launch: if it is synced, download what is newer in
@@ -178,20 +207,21 @@ pub async fn prepare_launch(
     if !launch_anyway && let Some(marker) = running_elsewhere(&dir) {
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
-    if !is_synced(&state, &dir)? {
+    let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
+    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
+    if !state.is_synced(&dir)? {
         // Left by a sync before it was switched off.
-        if sync::is_pack_missing(&dir)? {
+        if SyncState::load(&dir)?.is_pack_missing() {
             let _activity = claim_after_sync(&app, &state, &id).await?;
-            let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
-            let restored = restore_pack(&app, &dir, &id).await.map(|()| SyncOutcome::Downloaded);
-            emit_outcome(Job { app: &app, id: &id, name: &name }, &restored);
+            let restored = sync.restore_pack().await.map(|()| SyncOutcome::Downloaded);
+            sync.end(&restored);
             restored?;
         }
         return Ok(None);
     }
     let _activity = claim_after_sync(&app, &state, &id).await?;
     emit_log(&app, &id, "Checking Google Drive for a newer version...");
-    let drive = drive(&state)?;
+    let drive = state.drive()?;
     let check = async {
         let cloud = CloudFolder::open(&drive).await?;
         if launch_anyway {
@@ -208,7 +238,7 @@ pub async fn prepare_launch(
     if question.is_some() {
         return Ok(question);
     }
-    Ok(match run_sync(&app, &cloud, &dir, &id, keep.as_ref(), true).await? {
+    Ok(match sync.run(&cloud, keep.as_ref(), true).await? {
         SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
         _ => None,
     })
@@ -242,23 +272,23 @@ async fn claim_after_sync(app: &AppHandle, state: &AppState, id: &str) -> Result
 /// page waits for it.
 pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGuard) {
     let state = app.state::<AppState>();
-    let dir = match state.instance_dir(&id).and_then(|dir| Ok(is_synced(&state, &dir)?.then_some(dir))) {
+    let dir = match state.instance_dir(&id).and_then(|dir| Ok(state.is_synced(&dir)?.then_some(dir))) {
         Ok(Some(dir)) => dir,
         Ok(None) => {
             drop(activity);
             // Its sync may have been switched off during the game.
             let marked = state.marked_running.lock().unwrap().contains(&id);
-            return if marked { unmark_running(&state, &[id]).await };
+            return if marked { state.unmark_running(&[id]).await };
         }
         Err(e) => return warn!("cannot tell whether '{id}' is synced: {e}"),
     };
     // The game's process is gone, so nothing may try to stop it.
     state.instance_activity.lock().unwrap().insert(id.clone(), InstanceActivity::Syncing);
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir)).map_or_else(|_| id.clone(), |meta| meta.name);
-    let job = Job { app: &app, id: &id, name: &name };
-    job.step("Checking for changes");
+    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
+    sync.job.step("Checking for changes");
     let outcome = async {
-        let drive = drive(&state)?;
+        let drive = state.drive()?;
         let launch_waits = async {
             tokio::time::sleep(CONNECT_TIMEOUT).await;
             state.launch_waits.notified().await;
@@ -267,112 +297,97 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
             cloud = CloudFolder::open(&drive) => cloud?,
             () = launch_waits => return Err(Error::Cloud("it did not answer in time.".into())),
         };
-        run_sync(&app, &cloud, &dir, &id, None, false).await
+        sync.run(&cloud, None, false).await
     }
     .await;
-    emit_outcome(job, &outcome);
+    sync.end(&outcome);
 }
 
-/// Tell the other computers that these instances no longer run here, as no sync
-/// will. Without a connection they are warned for up to a day.
-async fn unmark_running(state: &AppState, ids: &[String]) {
-    let unmark = async {
-        let drive = drive(state)?;
-        let cloud = CloudFolder::open(&drive).await?;
-        for id in ids {
-            cloud.set_running(id, &crate::computer_name(), false).await?;
-            state.marked_running.lock().unwrap().remove(id);
+/// The sync of an instance whose activity slot the caller holds.
+struct InstanceSync<'a> {
+    job: Job<'a>,
+    state: &'a AppState,
+    dir: &'a Path,
+}
+
+impl InstanceSync<'_> {
+    /// Bring the instance and the cloud in step, and tell the other computers
+    /// whether it is about to run here.
+    async fn run(
+        &self,
+        cloud: &CloudFolder<'_>,
+        keep: Option<&SyncChoice>,
+        launching: bool,
+    ) -> Result<SyncOutcome, Error> {
+        refuse_while_game_runs(self.dir, false).await?;
+        // The activity dock only hears of a sync that has something to do.
+        let reported = AtomicBool::new(false);
+        let report = |step: &str| {
+            reported.store(true, Ordering::Relaxed);
+            self.job.step(step);
+        };
+        let excluded = self.state.settings.read().unwrap().sync_excluded.clone();
+        let transfer = Transfer { cloud, dir: self.dir, report: &report };
+        let mut outcome = SyncRun { transfer, excluded: &excluded, keep, launching }.run().await;
+        let done = matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)));
+        let mut launches = launching;
+        if done && SyncState::load(self.dir)?.is_pack_missing() {
+            reported.store(true, Ordering::Relaxed);
+            if let Err(e) = self.restore_pack().await {
+                // The launch is then refused.
+                launches = false;
+                outcome = Err(e);
+            }
         }
-        Ok(())
-    };
-    if let Err(e) = answer_within(LAUNCH_ANSWER_TIMEOUT, unmark).await {
-        warn!("cannot tell other computers that nothing runs here: {e}");
-    }
-}
-
-/// Whether the instance in `dir` is to be synced, and somebody is signed in.
-fn is_synced(state: &AppState, dir: &Path) -> Result<bool, Error> {
-    let sync_all = state.settings.read().unwrap().sync_all;
-    Ok(sync::is_enabled(dir, sync_all)? && status()? == GoogleDriveStatus::SignedIn)
-}
-
-/// Sync an instance whose activity slot the caller holds, and tell the other
-/// computers whether it is about to run here.
-async fn run_sync(
-    app: &AppHandle,
-    cloud: &CloudFolder<'_>,
-    dir: &Path,
-    id: &str,
-    keep: Option<&SyncChoice>,
-    launching: bool,
-) -> Result<SyncOutcome, Error> {
-    let name = read_json::<InstanceMeta>(instance_meta_file(dir))?.name;
-    refuse_while_game_runs(dir, false).await?;
-    let job = Job { app, id, name: &name };
-    // The activity dock only hears of a sync that has something to do.
-    let reported = AtomicBool::new(false);
-    let report = |step: &str| {
-        reported.store(true, Ordering::Relaxed);
-        job.step(step);
-    };
-    let excluded = app.state::<AppState>().settings.read().unwrap().sync_excluded.clone();
-    let mut outcome = sync::sync(cloud, dir, &excluded, keep, launching, &report).await;
-    let done = matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)));
-    let mut launches = launching;
-    if done && sync::is_pack_missing(dir)? {
-        reported.store(true, Ordering::Relaxed);
-        if let Err(e) = restore_pack(app, dir, id).await {
-            // The launch is then refused.
-            launches = false;
-            outcome = Err(e);
+        // After a sync that failed the mark stays: this computer may have something
+        // that the others do not.
+        if done {
+            let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
+            self.mark_running(cloud, launches, limit).await;
         }
+        if reported.load(Ordering::Relaxed) {
+            self.end(&outcome);
+        }
+        outcome
     }
-    // After a sync that failed the mark stays: this computer may have something
-    // that the others do not.
-    if done {
-        let marked = &app.state::<AppState>().marked_running;
+
+    async fn mark_running(&self, cloud: &CloudFolder<'_>, runs: bool, limit: Duration) {
+        let Job { id, name, .. } = self.job;
+        let marked = &self.state.marked_running;
         // Before, as an upload whose answer is lost may still have arrived.
-        if launches {
+        if runs {
             marked.lock().unwrap().insert(id.to_string());
         }
-        let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
-        let computer = crate::computer_name();
-        match answer_within(limit, cloud.set_running(id, &computer, launches)).await {
-            Ok(()) if !launches => { marked.lock().unwrap().remove(id); }
+        match answer_within(limit, cloud.set_running(id, &crate::computer_name(), runs)).await {
+            Ok(()) if !runs => { marked.lock().unwrap().remove(id); }
             Ok(()) => {}
             Err(e) => warn!("cannot tell other computers whether '{name}' runs here: {e}"),
         }
     }
-    if reported.load(Ordering::Relaxed) {
-        emit_outcome(job, &outcome);
+
+    /// Download the modpack's version that a synced instance came with. What is
+    /// synced stays, and so do the instance's settings, which another computer may
+    /// have changed since it installed that version.
+    async fn restore_pack(&self) -> Result<(), Error> {
+        let meta: InstanceMeta = read_json(instance_meta_file(self.dir))?;
+        let state = SyncState::load(self.dir)?;
+        let task = PackTask { job: self.job, dir: self.dir, keep: state.synced_folders(), state: self.state };
+        let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
+        write_json(instance_meta_file(self.dir), &meta)?;
+        restored?;
+        SyncState::pack_arrived(self.dir)
     }
-    outcome
-}
 
-/// Download the modpack's version that a synced instance came with. What is
-/// synced stays, and so do the instance's settings, which another computer may
-/// have changed since it installed that version.
-async fn restore_pack(app: &AppHandle, dir: &Path, id: &str) -> Result<(), Error> {
-    let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
-    let synced = sync::synced_folders(dir)?;
-    let state = app.state::<AppState>();
-    let task = PackTask { job: Job { app, id, name: &meta.name }, dir, keep: &synced, state: &state };
-    let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
-    write_json(instance_meta_file(dir), &meta)?;
-    restored?;
-    sync::pack_arrived(dir)
-}
-
-/// Show in the activity dock how a sync ended.
-fn emit_outcome(job: Job<'_>, outcome: &Result<SyncOutcome, Error>) {
-    let failed = match outcome {
-        Ok(SyncOutcome::Conflict(_)) => {
-            "It has changed here and on another computer. Its next launch or sync asks which version to keep.".to_string()
+    /// Show in the activity dock how a sync ended.
+    fn end(&self, outcome: &Result<SyncOutcome, Error>) {
+        match outcome {
+            Ok(SyncOutcome::Conflict(_)) => self.job.fail(
+                "It has changed here and on another computer. Its next launch or sync asks which version to keep.",
+            ),
+            Ok(outcome) => self.job.done(*outcome != SyncOutcome::Downloaded),
+            Err(e) => self.job.fail(e),
         }
-        Err(e) => e.to_string(),
-        Ok(outcome) => return job.done(*outcome != SyncOutcome::Downloaded),
-    };
-    job.fail(failed);
+    }
 }
 
 /// The instances in the user's Google Drive, for the Library. Empty while nobody
@@ -382,7 +397,7 @@ pub async fn get_cloud_library(state: State<'_, AppState>) -> Result<CloudLibrar
     if status()? != GoogleDriveStatus::SignedIn {
         return Ok(CloudLibrary::default());
     }
-    let drive = drive(&state)?;
+    let drive = state.drive()?;
     let in_cloud = CloudFolder::open(&drive).await?.repair().await?.instances;
     let (install_dir, sync_all) = {
         let settings = state.settings.read().unwrap();
@@ -400,8 +415,9 @@ fn cloud_library(root: &Path, sync_all: bool, mut in_cloud: Vec<CloudInstance>) 
         let Ok(meta) = read_json::<InstanceMeta>(instance_meta_file(&dir)) else { continue };
         let Some(index) = in_cloud.iter().position(|cloud| cloud.id == meta.id) else { continue };
         let cloud = in_cloud.remove(index);
-        if let Some(newer) = sync::is_cloud_newer(&dir, sync_all, &cloud)? {
-            synced.push(SyncedInstance { id: meta.id, newer });
+        let state = SyncState::load(&dir)?;
+        if state.is_enabled(sync_all) {
+            synced.push(SyncedInstance { id: meta.id, newer: state.is_behind(&cloud) });
         }
     }
     Ok(CloudLibrary { available: in_cloud, synced })
@@ -428,15 +444,16 @@ pub async fn download_cloud_instance(
             // It may be this one, and must not be there twice.
             Err(e) => return Err(e),
         }
-        let drive = drive(&state)?;
+        let drive = state.drive()?;
         let cloud = CloudFolder::open(&drive).await?;
         let dir = create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name))?;
         let report = |step: &str| job.step(step);
-        sync::download_new(&cloud, &id, dir.path(), ram_mb, &report).await?;
+        Transfer { cloud: &cloud, dir: dir.path(), report: &report }.download_new(&id, ram_mb).await?;
         let path = dir.path().to_path_buf();
         dir.finish();
         // If it fails, the instance stays, and its next launch tries again.
-        if sync::is_pack_missing(&path)? { restore_pack(&app, &path, &id).await } else { Ok(()) }
+        let sync = InstanceSync { job, state: &state, dir: &path };
+        if SyncState::load(&path)?.is_pack_missing() { sync.restore_pack().await } else { Ok(()) }
     }
     .await;
     job.end(&downloaded);
@@ -464,7 +481,7 @@ pub async fn disconnect_google_drive(state: State<'_, AppState>) -> Result<Googl
     // Not possible any more once signed out.
     let marked: Vec<String> = state.marked_running.lock().unwrap().iter().cloned().collect();
     if !marked.is_empty() {
-        unmark_running(&state, &marked).await;
+        state.unmark_running(&marked).await;
     }
     delete_one(REFRESH_ENTRY)?;
     status()
@@ -492,7 +509,7 @@ mod tests {
             write_json(instance_meta_file(&root.join(id)), &InstanceMeta { id: id.into(), ..Default::default() }).unwrap();
         }
         std::fs::create_dir(root.join("pack")).unwrap();
-        sync::save_settings(&root.join("1"), Some(true), None).unwrap();
+        SyncState::save_settings(&root.join("1"), Some(true), None).unwrap();
         let library = cloud_library(&root, false, vec![cloud("1"), cloud("2"), cloud("3")]).unwrap();
         assert_eq!(library.available, [cloud("3")]);
         assert_eq!(library.synced, [SyncedInstance { id: "1".into(), newer: true }]);

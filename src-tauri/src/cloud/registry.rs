@@ -88,6 +88,11 @@ impl Manifest {
     pub fn new(instance: CloudInstance, archives: Vec<ArchiveRef>) -> Self {
         Manifest { format: FORMAT, instance, archives }
     }
+
+    /// The archive that holds the instance's file or folder `path`.
+    pub fn archive_of(&self, path: &str) -> Option<&ArchiveRef> {
+        self.archives.iter().find(|a| a.path == path)
+    }
 }
 
 /// The name an archive of `path` gets in the cloud.

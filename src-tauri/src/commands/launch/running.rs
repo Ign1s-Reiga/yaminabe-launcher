@@ -15,6 +15,16 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 /// saves its world on waking. Otherwise only a crash leaves a marker behind.
 const MARKER_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// What a marker of this computer says about a game that no launcher waits for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LastGame {
+    Ended,
+    /// It outlived its launcher, as after that crashed.
+    Running,
+    /// It cannot be told which of these.
+    Unknown,
+}
+
 /// Each computer has a marker of its own, so none removes another's.
 fn marker_file(instance_dir: &Path, computer: &str) -> PathBuf {
     instance_dir.join(LAUNCHER_DIR).join(format!("running-{computer}.json"))
@@ -117,18 +127,10 @@ pub fn clear_own_markers(root: &Path) {
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let marker = marker_file(&entry.path(), &here);
         // Kept if it cannot be told, as a needless warning is better than none.
-        if marker.exists() && game_runs(&marker) == Some(false) {
+        if marker.exists() && LastGame::of(&marker) == LastGame::Ended {
             remove_marker(&marker);
         }
     }
-}
-
-/// Whether the instance's game runs on this computer without this launcher
-/// having started it, as after the launcher crashed, or `None` if that cannot be
-/// told. Asking takes a moment.
-fn outlived_launcher(instance_dir: &Path) -> Option<bool> {
-    let marker = marker_file(instance_dir, &crate::computer_name());
-    if marker.exists() { game_runs(&marker) } else { Some(false) }
 }
 
 /// Refuse to go on while the instance's game runs without this launcher, as it
@@ -137,9 +139,9 @@ fn outlived_launcher(instance_dir: &Path) -> Option<bool> {
 /// the marker in question, so that a sync works again after the game.
 pub async fn refuse_while_game_runs(instance_dir: &Path, launching: bool) -> Result<(), Error> {
     let dir = instance_dir.to_path_buf();
-    let why = match tokio::task::spawn_blocking(move || outlived_launcher(&dir)).await.map_err(std::io::Error::other)? {
-        Some(true) => "the game is still running on this computer. Close it, then try again",
-        None if !launching => {
+    let why = match tokio::task::spawn_blocking(move || LastGame::in_instance(&dir)).await.map_err(std::io::Error::other)? {
+        LastGame::Running => "the game is still running on this computer. Close it, then try again",
+        LastGame::Unknown if !launching => {
             "it cannot be told whether the game still runs on this computer, so it is not synced. \
              Make sure that it is closed, then launch it once and close it again"
         }
@@ -148,26 +150,36 @@ pub async fn refuse_while_game_runs(instance_dir: &Path, launching: bool) -> Res
     Err(Error::Busy(why.into()))
 }
 
-/// Whether the game that `marker` names still runs, or `None` if that cannot be told.
-fn game_runs(marker: &Path) -> Option<bool> {
-    let RunningMarker { pid, program, .. } = match crate::json::read_json(marker) {
-        Ok(marker) => marker,
-        Err(e) => {
-            warn!("cannot read {}: {e}", marker.display());
-            return None;
-        }
-    };
-    let Some(pid) = pid else { return Some(false) };
-    match program_of(pid) {
-        // Another program can have been given the number since the game ended.
-        Ok(Some(now)) => match program {
-            Some(program) => Some(program == now),
-            None => now.contains("java").then_some(true),
-        },
-        Ok(None) => Some(false),
-        Err(e) => {
-            warn!("cannot check process {pid} of {}: {e}", marker.display());
-            None
+impl LastGame {
+    /// The last game of this computer in the instance. Asking takes a moment.
+    fn in_instance(instance_dir: &Path) -> Self {
+        let marker = marker_file(instance_dir, &crate::computer_name());
+        if marker.exists() { Self::of(&marker) } else { Self::Ended }
+    }
+
+    /// The game that `marker` names.
+    fn of(marker: &Path) -> Self {
+        let RunningMarker { pid, program, .. } = match crate::json::read_json(marker) {
+            Ok(marker) => marker,
+            Err(e) => {
+                warn!("cannot read {}: {e}", marker.display());
+                return Self::Unknown;
+            }
+        };
+        let Some(pid) = pid else { return Self::Ended };
+        match program_of(pid) {
+            // Another program can have been given the number since the game ended.
+            Ok(Some(now)) => match program {
+                Some(program) if program == now => Self::Running,
+                None if now.contains("java") => Self::Running,
+                None => Self::Unknown,
+                Some(_) => Self::Ended,
+            },
+            Ok(None) => Self::Ended,
+            Err(e) => {
+                warn!("cannot check process {pid} of {}: {e}", marker.display());
+                Self::Unknown
+            }
         }
     }
 }
@@ -304,13 +316,17 @@ mod tests {
         std::fs::write(&unreadable, "{").expect("write");
 
         let expected = [
-            ("playing", Some(true)), ("ended", Some(false)), ("none", Some(false)), ("nameless", None), ("unreadable", None),
+            ("playing", LastGame::Running),
+            ("ended", LastGame::Ended),
+            ("none", LastGame::Ended),
+            ("nameless", LastGame::Unknown),
+            ("unreadable", LastGame::Unknown),
         ];
         for (name, runs) in expected {
-            assert_eq!(outlived_launcher(&root.join(name)), runs, "{name}");
+            assert_eq!(LastGame::in_instance(&root.join(name)), runs, "{name}");
             // Only a sync, which would swap or pack the world, needs to be sure.
-            assert_eq!(refuse_while_game_runs(&root.join(name), true).await.is_err(), runs == Some(true), "{name}");
-            assert_eq!(refuse_while_game_runs(&root.join(name), false).await.is_err(), runs != Some(false), "{name}");
+            assert_eq!(refuse_while_game_runs(&root.join(name), true).await.is_err(), runs == LastGame::Running, "{name}");
+            assert_eq!(refuse_while_game_runs(&root.join(name), false).await.is_err(), runs != LastGame::Ended, "{name}");
         }
         clear_own_markers(&root);
 

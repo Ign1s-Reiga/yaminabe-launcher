@@ -49,7 +49,13 @@ src-tauri/src/
 │   ├── google.rs            # Google Drive sign-in with the built-in OAuth client:
 │   │                        # browser + loopback listener
 │   ├── registry.rs          # Cloud folder: registry.json, revisions' manifests, cleaning
-│   └── sync.rs              # Sync of one instance: what changed, upload, download + swap
+│   └── sync/                # Sync of one instance
+│       ├── mod.rs           # `SyncRun`: decides between upload, download and asking
+│       ├── state.rs         # `SyncState`: .launcher/sync.json and the sync settings
+│       ├── folders.rs       # `Folders`: a checked list of what is synced
+│       ├── fingerprints.rs  # `Fingerprints`: what tells that something changed
+│       ├── transfer.rs      # `Transfer`: upload, publish, download of a revision
+│       └── swap.rs          # `Swap`: puts a download in place, or undoes it
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
