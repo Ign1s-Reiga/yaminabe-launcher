@@ -116,19 +116,19 @@ pub fn clear_own_markers(root: &Path) {
     let here = crate::computer_name();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let marker = marker_file(&entry.path(), &here);
-        if marker.exists() && !may_still_run(&marker) {
+        // Kept if it cannot be told, as a needless warning is better than none.
+        if marker.exists() && game_runs(&marker) == Some(false) {
             remove_marker(&marker);
         }
     }
 }
 
-/// Whether the instance's game may run on this computer without this launcher
-/// having started it, as after the launcher crashed. Asking takes a moment.
+/// Whether the instance's game runs on this computer without this launcher
+/// having started it, as after the launcher crashed. Asking takes a moment. Not
+/// if it cannot be told, which would keep the instance from being played for good.
 fn outlived_launcher(instance_dir: &Path) -> bool {
     let marker = marker_file(instance_dir, &crate::computer_name());
-    // A damaged one would keep the instance from being played for good.
-    let damaged = matches!(crate::json::read_json::<RunningMarker>(&marker), Err(Error::ParseJson(_)));
-    !damaged && marker.exists() && may_still_run(&marker)
+    marker.exists() && game_runs(&marker) == Some(true)
 }
 
 /// Refuse to go on while the instance's game runs without this launcher, as it
@@ -141,24 +141,26 @@ pub async fn refuse_while_game_runs(instance_dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether the game that `marker` names may still run. So it is taken when that
-/// cannot be told, as a needless warning is better than none.
-fn may_still_run(marker: &Path) -> bool {
+/// Whether the game that `marker` names still runs, or `None` if that cannot be told.
+fn game_runs(marker: &Path) -> Option<bool> {
     let RunningMarker { pid, program, .. } = match crate::json::read_json(marker) {
         Ok(marker) => marker,
         Err(e) => {
-            warn!("keeping {}, which cannot be read: {e}", marker.display());
-            return true;
+            warn!("cannot read {}: {e}", marker.display());
+            return None;
         }
     };
-    let Some(pid) = pid else { return false };
+    let Some(pid) = pid else { return Some(false) };
     match program_of(pid) {
         // Another program can have been given the number since the game ended.
-        Ok(Some(now)) => program.is_none_or(|program| program == now),
-        Ok(None) => false,
+        Ok(Some(now)) => match program {
+            Some(program) => Some(program == now),
+            None => now.contains("java").then_some(true),
+        },
+        Ok(None) => Some(false),
         Err(e) => {
-            warn!("keeping {}, as process {pid} cannot be checked: {e}", marker.display());
-            true
+            warn!("cannot check process {pid} of {}: {e}", marker.display());
+            None
         }
     }
 }
@@ -295,7 +297,7 @@ mod tests {
         std::fs::write(&unreadable, "{").expect("write");
 
         assert!(outlived_launcher(&root.join("playing")));
-        for name in ["ended", "none", "unreadable"] {
+        for name in ["ended", "none", "nameless", "unreadable"] {
             assert!(!outlived_launcher(&root.join(name)), "{name}");
         }
         clear_own_markers(&root);
