@@ -1,11 +1,12 @@
 use crate::commands::instance::{
-    find_instance_dir, instance_meta_file, is_bare_file_name, modlist_file, save_instance_icon,
+    instance_meta_file, is_bare_file_name, modlist_file, new_instance_id, save_instance_icon,
     upsert_modlist_entries,
 };
 use crate::http_utils::sha1_hex;
 use crate::json::{read_json, read_json_or_default, write_json};
-use crate::mod_repo;
-use crate::{ActivityGuard, AppState, InstanceActivity, emit_progress};
+use crate::job::Job;
+use crate::mod_repo::{self, PackTask};
+use crate::{AppState, InstanceActivity};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tauri::State;
@@ -22,7 +23,7 @@ pub async fn search_projects(
     option: SearchOptions,
     state: State<'_, AppState>,
 ) -> Result<ModProjectSearchResults, Error> {
-    let api_key = state.settings.read().unwrap().curseforge_api_key.clone();
+    let api_key = state.curseforge_api_key();
     mod_repo::search_projects(&option, &state.http_client, &api_key).await
 }
 
@@ -35,7 +36,7 @@ pub async fn list_project_files(
     index: u32,
     state: State<'_, AppState>,
 ) -> Result<Vec<ProjectFileInfo>, Error> {
-    let api_key = state.settings.read().unwrap().curseforge_api_key.clone();
+    let api_key = state.curseforge_api_key();
     mod_repo::list_project_files(
         project_id,
         target,
@@ -57,39 +58,19 @@ pub async fn install_modpack(
     icon_url: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
-    let id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .to_string();
-
-    let result =
-        mod_repo::install_modpack(&app_handle, &id, &instance_name, category, source, &state).await;
-
-    match result {
-        Ok(()) => {
-            // Before "Done", which refreshes the library, so the new card finds
-            // it. Cosmetic, so a pack whose icon fails still counts as installed.
-            if let Some(url) = icon_url {
-                if let Err(e) = save_instance_icon(&id, &url, &state).await {
-                    log::warn!("no icon for instance '{instance_name}': {e}");
-                }
-            }
-            emit_progress(&app_handle, &id, &instance_name, "Done", true, None);
-            Ok(())
-        }
-        Err(e) => {
-            emit_progress(
-                &app_handle,
-                &id,
-                &instance_name,
-                "Failed",
-                false,
-                Some(e.to_string()),
-            );
-            Err(e)
-        }
+    let id = new_instance_id();
+    let job = Job { app: &app_handle, id: &id, name: &instance_name };
+    let result = mod_repo::install_modpack(job, category, source, &state).await;
+    // Before "Done", which refreshes the library, so the new card finds it.
+    // Cosmetic, so a pack whose icon fails still counts as installed.
+    if result.is_ok()
+        && let Some(url) = icon_url
+        && let Err(e) = save_instance_icon(&id, &url, &state).await
+    {
+        log::warn!("no icon for instance '{instance_name}': {e}");
     }
+    job.end(&result);
+    result
 }
 
 #[tauri::command]
@@ -100,79 +81,29 @@ pub async fn upgrade_modpack(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     // The upgrade modal closes before this runs, so an Err alone would be
-    // invisible — every failure emits a job the dock can show. Until the
-    // instance's name is read, its id stands in for the label.
-    let fail = |name: &str, e: Error| {
-        emit_progress(
-            &app_handle,
-            &instance_id,
-            name,
-            "Failed",
-            false,
-            Some(e.to_string()),
-        );
-        e
+    // invisible. Until the instance's name is read, its id stands in for it.
+    let unnamed = Job { app: &app_handle, id: &instance_id, name: &instance_id };
+    let found = || {
+        let activity = state.claim(&instance_id, InstanceActivity::Upgrading)?;
+        let dir = state.instance_dir(&instance_id)?;
+        let meta: InstanceMeta = read_json(instance_meta_file(&dir))?;
+        Ok((activity, dir, meta))
     };
+    let (_activity, dir, meta) = found().inspect_err(|e: &Error| unnamed.fail(e))?;
 
-    let Some(_activity) = ActivityGuard::claim(
-        &state.instance_activity,
-        &instance_id,
-        InstanceActivity::Upgrading,
-    ) else {
-        return Err(fail(
-            &instance_id,
-            Error::Busy(format!("instance '{instance_id}' is already busy")),
-        ));
-    };
-
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let instance_dir = find_instance_dir(Path::new(&install_dir), &instance_id)
-        .map_err(|e| fail(&instance_id, e))?;
-
-    let meta: InstanceMeta =
-        read_json(instance_meta_file(&instance_dir)).map_err(|e| fail(&instance_id, e))?;
-    if !meta.origin.is_managed() {
-        return Err(fail(
-            &meta.name,
-            Error::Invalid("instance was not installed from a modpack".to_string()),
-        ));
-    }
-    let instance_name = meta.name.clone();
-
-    emit_progress(
-        &app_handle,
-        &instance_id,
-        &instance_name,
-        "Preparing upgrade",
-        false,
-        None,
-    );
-    let result = mod_repo::upgrade_modpack(
-        &app_handle,
-        &instance_id,
-        &instance_name,
-        instance_dir.clone(),
-        source,
-        &[],
-        &state,
-    )
-    .await
-    .and_then(|()| crate::cloud::sync::pack_arrived(&instance_dir));
-
-    match result {
-        Ok(()) => {
-            emit_progress(
-                &app_handle,
-                &instance_id,
-                &instance_name,
-                "Done",
-                true,
-                None,
-            );
-            Ok(())
+    let job = Job { name: &meta.name, ..unnamed };
+    let result = async {
+        if !meta.origin.is_managed() {
+            return Err(Error::Invalid("instance was not installed from a modpack".to_string()));
         }
-        Err(e) => Err(fail(&instance_name, e)),
+        job.step("Preparing upgrade");
+        let task = PackTask { job, dir: &dir, keep: &[], state: &state };
+        mod_repo::upgrade_modpack(task, source).await?;
+        crate::cloud::sync::pack_arrived(&dir)
     }
+    .await;
+    job.end(&result);
+    result
 }
 
 #[tauri::command]
@@ -181,17 +112,8 @@ pub async fn download_mods(
     instance_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
-    let Some(_activity) = ActivityGuard::claim(
-        &state.instance_activity,
-        &instance_id,
-        InstanceActivity::Modifying,
-    ) else {
-        return Err(Error::Busy(format!(
-            "instance '{instance_id}' is already busy"
-        )));
-    };
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let instance_path = find_instance_dir(Path::new(&install_dir), &instance_id)?;
+    let _activity = state.claim(&instance_id, InstanceActivity::Modifying)?;
+    let instance_path = state.instance_dir(&instance_id)?;
     let entries =
         mod_repo::download_project_files(files, &instance_path, &state.http_client).await?;
     upsert_modlist_entries(&instance_path, entries)
@@ -225,17 +147,8 @@ pub fn link_mods(
     entry_name: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<LinkOutcome, Error> {
-    let Some(_activity) = ActivityGuard::claim(
-        &state.instance_activity,
-        &instance_id,
-        InstanceActivity::Modifying,
-    ) else {
-        return Err(Error::Busy(format!(
-            "instance '{instance_id}' is already busy"
-        )));
-    };
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let instance_dir = find_instance_dir(Path::new(&install_dir), &instance_id)?;
+    let _activity = state.claim(&instance_id, InstanceActivity::Modifying)?;
+    let instance_dir = state.instance_dir(&instance_id)?;
     let mut modlist: Vec<ModListEntry> = read_json_or_default(modlist_file(&instance_dir))?;
     let mut linked = Vec::new();
     let mut unmatched = Vec::new();
@@ -323,7 +236,7 @@ pub async fn open_project_page(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
-    let api_key = state.settings.read().unwrap().curseforge_api_key.clone();
+    let api_key = state.curseforge_api_key();
     let url = mod_repo::project_page_url(&source, &api_key, &state.http_client).await?;
     app.opener()
         .open_url(url, Option::<String>::None)
@@ -371,7 +284,7 @@ pub async fn get_popular_modpacks(
         }
     }
 
-    let api_key = state.settings.read().unwrap().curseforge_api_key.clone();
+    let api_key = state.curseforge_api_key();
     let option = SearchOptions {
         query: String::new(),
         index: 0,
@@ -417,32 +330,11 @@ pub async fn install_modpack_from_file(
     file_path: String,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
-    let id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .to_string();
-
-    let result = mod_repo::install_modpack_from_file(
-        &app_handle,
-        &id,
-        &instance_name,
-        category,
-        Path::new(&file_path),
-        &state,
-    )
-    .await;
-
-    match result {
-        Ok(()) => {
-            emit_progress(&app_handle, &id, &instance_name, "Done", true, None);
-            Ok(())
-        }
-        Err(e) => {
-            emit_progress(&app_handle, &id, &instance_name, "Failed", false, Some(e.to_string()));
-            Err(e)
-        }
-    }
+    let id = new_instance_id();
+    let job = Job { app: &app_handle, id: &id, name: &instance_name };
+    let result = mod_repo::install_modpack_from_file(job, category, Path::new(&file_path), &state).await;
+    job.end(&result);
+    result
 }
 
 #[cfg(test)]

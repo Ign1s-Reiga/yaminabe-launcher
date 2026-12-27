@@ -1,31 +1,228 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::super::download_project_files;
+use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, disabled_path, installed_entries, is_kept, override_paths, pack_files_file, path_key,
-    remove_dropped, safe_destination, settle_entry, untracked_files, write_untracked_files,
-    ModStates,
+    align_states, disabled_path, installed_entries, pack_files_file, path_key, remove_dropped,
+    safe_destination, settle_entry, untracked_files, write_untracked_files, ModStates,
 };
+use super::super::site::{PackGame, PackSite, PackTask};
 use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
 use super::manifest::{
-    manifest_file_ids, read_manifest, resolve_loader, ManifestFilesItem, ModpackManifest,
+    manifest_file_ids, read_local_modpack, read_manifest, resolve_loader, ManifestFilesItem, ModpackManifest,
 };
 use crate::commands::instance::{
-    create_instance_dir, instance_meta_file, is_bare_file_name, replace_modlist_entries_for_file_ids,
-    upsert_modlist_entries,
+    instance_meta_file, is_bare_file_name, replace_modlist_entries_for_file_ids, upsert_modlist_entries,
 };
-use crate::emit_progress;
 use crate::http_utils::download_resource;
-use crate::install_task::ensure_game_and_loader;
 use crate::json::{read_json, read_json_or_default, write_json};
-use crate::AppState;
 use log::{info, warn};
-use tauri::State;
 use yaminabe_launcher_shared::datamodels::{
-    DownloadSource, InstanceMeta, ModListEntry, ModLoader, ModState, ProjectFileInfo,
+    DownloadSource, InstanceMeta, LocalModpackInfo, ModListEntry, ModState, ProjectFileInfo,
     ProjectFileReleaseType, ProjectFileTarget, ProjectId,
 };
 use yaminabe_launcher_shared::error::Error;
+
+/// CurseForge, whose packs are zips with a `manifest.json`. The manifest names the
+/// mods only by their ids, so installing one needs the API key.
+pub struct CurseForge;
+
+impl PackSite for CurseForge {
+    fn read_local(zip: &Path) -> Result<LocalModpackInfo, Error> {
+        read_local_modpack(zip)
+    }
+
+    async fn download_zip(task: &PackTask<'_>, source: &DownloadSource) -> Result<PathBuf, Error> {
+        let (_, file_id) = source
+            .curseforge_ids()
+            .ok_or_else(|| Error::Unsupported("not a CurseForge modpack source".to_string()))?;
+        let client = &task.state.http_client;
+        let file = resolve_project_files(&[file_id], &task.state.curseforge_api_key(), client)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::NotExists(format!("CurseForge file {file_id}")))?;
+        let download_url = file.download_url.as_deref().ok_or_else(|| {
+            Error::Invalid(format!("CurseForge modpack file {} has no download URL", file.file_name))
+        })?;
+        // The name comes from the API, not from us; refuse one that would stage the
+        // zip outside the instance's cache directory.
+        if !is_bare_file_name(&file.file_name) {
+            return Err(Error::Invalid(format!("CurseForge file {file_id} names itself '{}'", file.file_name)));
+        }
+        let cache_path = task.dir.join(file.target.directory()).join(&file.file_name);
+        download_resource(client, download_url, &file.sha1, cache_path.clone()).await?;
+        Ok(cache_path)
+    }
+
+    async fn install_zip(
+        task: &PackTask<'_>,
+        zip: &Path,
+        source: DownloadSource,
+        category: String,
+    ) -> Result<(), Error> {
+        let PackTask { job, dir, state, .. } = *task;
+        let api_key = state.curseforge_api_key();
+        let client = &state.http_client;
+        let pack = Pack::extract(task, zip).await?;
+        // A manifest does not say which project the pack itself is, so for a zip
+        // off disk the pack's own name is the best description there is.
+        let description = match source.curseforge_ids() {
+            Some((project_id, _)) => project_summary(project_id, &api_key, client).await,
+            None => pack.manifest.name.clone(),
+        };
+
+        job.step("Downloading mods");
+        let mut files = resolve_project_files(&manifest_file_ids(&pack.manifest), &api_key, client).await?;
+        let unserved = unserved_files(&pack.manifest, &files, &api_key, client).await;
+        files.extend(unserved);
+        let entries = download_project_files(files.clone(), dir, client).await?;
+
+        job.step("Finalizing");
+        write_untracked_files(dir, &untracked_arrivals(&files, &entries))?;
+        upsert_modlist_entries(dir, entries)?;
+        write_json(pack_files_file(dir), &pack.shipped_overrides)?;
+
+        let mut meta = InstanceMeta {
+            id: job.id.to_string(),
+            name: job.name.to_string(),
+            description,
+            category,
+            origin: source,
+            ..InstanceMeta::default()
+        };
+        pack.game.record_in(&mut meta);
+        write_json(instance_meta_file(dir), &meta)?;
+
+        info!(
+            "Installed '{}' (MC {}, {}) → {}",
+            job.name,
+            pack.game.mc_version,
+            pack.game.mod_loader,
+            dir.display()
+        );
+        Ok(())
+    }
+
+    /// Lay the new overrides over the instance and compare its mod list with the
+    /// new manifest, to download only new mods and remove only mods the pack
+    /// dropped. What the user added (saves, screenshots, own mods) stays.
+    async fn upgrade_zip(task: &PackTask<'_>, zip: &Path, source: DownloadSource) -> Result<(), Error> {
+        let PackTask { job, dir, state, .. } = *task;
+        let api_key = state.curseforge_api_key();
+        let client = &state.http_client;
+
+        // Read before the overrides are extracted over the instance: they and the
+        // downloads both rewrite the files that say which mods are off.
+        let before = Installed::read(dir)?;
+        let pack = Pack::extract(task, zip).await;
+        // Also where that failed, which may have been halfway through extracting.
+        keep_overrides_off(dir, &before.states)?;
+        let pack = pack?;
+
+        job.step("Updating mods");
+        let new_ids = manifest_file_ids(&pack.manifest);
+        let new_set: HashSet<u32> = new_ids.iter().copied().collect();
+        // One resolve for the whole new file set, of which the files to download are
+        // a part: asking for those again would count against the API's rate limit.
+        let mut new_files = resolve_project_files(&new_ids, &api_key, client).await?;
+        new_files.extend(installed_unserved(&before.modlist, &new_set, &new_files));
+        let mut unserved = unserved_files(&pack.manifest, &new_files, &api_key, client).await;
+        unserved.retain(|file| !before.holds(file) && !already_linked(dir, file));
+        new_files.extend(unserved);
+        let added = new_files.iter().filter(|file| before.lacks(file)).cloned().collect();
+        let downloaded = download_project_files(added, dir, client).await?;
+
+        // Everything the new pack ships is now on disk, so the old versions can go,
+        // and only then does each new one take the state its old one was left in.
+        // A mod that moved into the overrides was just extracted, not dropped.
+        let dropped = before.dropped(&new_set);
+        let arrived = arrived_paths(&new_files, &downloaded);
+        remove_dropped_mods(dir, &dropped, &[arrived.as_slice(), &pack.shipped_overrides].concat());
+        let claimed: HashSet<String> = new_files
+            .iter()
+            .map(relative_of)
+            .chain(pack.shipped_overrides.iter().cloned())
+            .map(|path| path_key(&path))
+            .collect();
+        let overrides_after =
+            remove_dropped(dir, &before.overrides, pack.shipped_overrides, &claimed, &arrived);
+        let mut untracked = untracked_arrivals(&new_files, &downloaded);
+        let still_held = before.untracked.into_iter().filter(|(file_id, _)| new_set.contains(file_id));
+        untracked.extend(still_held);
+        let entries = settle_states(dir, &new_files, downloaded, &before.states, &overrides_after);
+
+        job.step("Finalizing");
+        write_untracked_files(dir, &untracked)?;
+        let old_ids: Vec<u32> = before.files.keys().copied().collect();
+        replace_modlist_entries_for_file_ids(dir, &old_ids, &dropped, entries)?;
+        write_json(pack_files_file(dir), &overrides_after)?;
+
+        let mut meta: InstanceMeta = read_json(instance_meta_file(dir))?;
+        pack.game.record_in(&mut meta);
+        meta.origin = source;
+        write_json(instance_meta_file(dir), &meta)?;
+
+        info!("Upgraded '{}' (MC {}, {})", job.name, pack.game.mc_version, pack.game.mod_loader);
+        Ok(())
+    }
+}
+
+/// The pack's own blurb. It is cosmetic, so a failed lookup leaves it empty
+/// instead of failing the install.
+async fn project_summary(project_id: u32, api_key: &str, client: &reqwest::Client) -> String {
+    match fetch_project_summaries(&[project_id], api_key, client).await {
+        Ok(mut projects) => projects.remove(&project_id).map(|project| project.summary).unwrap_or_default(),
+        Err(e) => {
+            warn!("no description for CurseForge project {project_id}: {e}");
+            String::new()
+        }
+    }
+}
+
+/// A pack whose game is installed and whose overrides are in the instance.
+struct Pack {
+    manifest: ModpackManifest,
+    /// What the overrides wrote into the directories a pack owns.
+    shipped_overrides: Vec<String>,
+    game: PackGame,
+}
+
+impl Pack {
+    async fn extract(task: &PackTask<'_>, zip: &Path) -> Result<Self, Error> {
+        let mut archive = open_zip(zip)?;
+        let manifest = read_manifest(&mut archive)?;
+        let (mod_loader, loader_version) = resolve_loader(&manifest)?;
+        let game = task.ensure_game(manifest.minecraft.version.clone(), mod_loader, loader_version).await?;
+
+        task.job.step("Extracting files");
+        let tree = format!("{}/", manifest.overrides.trim_end_matches('/'));
+        let trees = [tree.as_str()];
+        let mut overrides = Overrides::new(&mut archive, &trees);
+        let shipped_overrides = overrides.paths(task.dir)?;
+        record_overrides(task.dir, &shipped_overrides)?;
+        overrides.extract(task.dir, task.keep)?;
+        Ok(Self { manifest, shipped_overrides, game })
+    }
+}
+
+/// What the instance held before an upgrade.
+struct Installed {
+    /// The mod list, by file name. It is the source of truth for what is installed,
+    /// and only rewritten when an upgrade finalizes, so one that failed and is
+    /// tried again still compares with the previous set.
+    modlist: HashMap<String, ModListEntry>,
+    /// The mod list's CurseForge files, by file id. Empty without a mod list,
+    /// which means "download everything, remove nothing".
+    files: HashMap<u32, InstalledFile>,
+    /// What the overrides installed. An instance from before that record has none,
+    /// and keeps the override files a new version drops.
+    overrides: Vec<String>,
+    /// The files that get no mod-list row, as file id → path.
+    untracked: HashMap<u32, String>,
+    states: ModStates,
+}
 
 /// What the modlist records for one CurseForge file the instance holds.
 struct InstalledFile {
@@ -33,23 +230,45 @@ struct InstalledFile {
     file_name: String,
 }
 
-/// CurseForge file id → what `previous`, the instance's modlist, records for it:
-/// whether its download failed and is due a retry, and the name on disk to
-/// delete when the pack drops the file. The modlist is the source of truth for
-/// what is installed and is only rewritten when an upgrade finalizes, so a
-/// failed (and retried) upgrade keeps diffing against the previous set. Empty
-/// when the modlist is missing, degrading to "download everything, remove nothing".
-fn installed_curseforge_files(previous: &HashMap<String, ModListEntry>) -> HashMap<u32, InstalledFile> {
-    previous
-        .values()
-        .filter_map(|entry| {
-            let (_, file_id) = entry.source.curseforge_ids()?;
-            Some((
-                file_id,
-                InstalledFile { state: entry.state, file_name: entry.file_name.clone() },
-            ))
-        })
-        .collect()
+impl Installed {
+    fn read(instance_path: &Path) -> Result<Self, Error> {
+        let modlist = installed_entries(instance_path);
+        let files = modlist
+            .values()
+            .filter_map(|entry| {
+                let (_, file_id) = entry.source.curseforge_ids()?;
+                Some((file_id, InstalledFile { state: entry.state, file_name: entry.file_name.clone() }))
+            })
+            .collect();
+        let overrides: Vec<String> = read_json_or_default(pack_files_file(instance_path))?;
+        let states = ModStates::read(instance_path, &modlist, &overrides);
+        Ok(Self { files, untracked: untracked_files(instance_path), states, overrides, modlist })
+    }
+
+    /// Whether `file` is here without a mod-list row.
+    fn holds(&self, file: &ProjectFileInfo) -> bool {
+        file.source.curseforge_ids().is_some_and(|(_, file_id)| self.untracked.contains_key(&file_id))
+    }
+
+    /// Whether `file` of the new version is to be downloaded: one that is new, or
+    /// whose download failed before, or a resource pack, as the mod list does not
+    /// say whether those are here. One held without a hash cannot be downloaded,
+    /// only supplied by the user once.
+    fn lacks(&self, file: &ProjectFileInfo) -> bool {
+        let Some((_, file_id)) = file.source.curseforge_ids() else { return false };
+        let state = self.files.get(&file_id).map(|installed| installed.state);
+        matches!(state, None | Some(ModState::DownloadFailed)) && !(file.sha1.is_empty() && self.holds(file))
+    }
+
+    /// The names of the mods that a version with the files `new` drops. Taken from
+    /// the modlist, as an id that CurseForge no longer serves would otherwise be
+    /// skipped, leaving its jar loading against the upgraded pack.
+    // TODO: a resource pack that the new version drops is not found this way, as
+    // the modlist tracks mods. The Modrinth path records what a pack installed.
+    fn dropped(&self, new: &HashSet<u32>) -> Vec<String> {
+        let dropped = self.files.iter().filter(|(file_id, _)| !new.contains(*file_id));
+        dropped.map(|(_, file)| file.file_name.clone()).collect()
+    }
 }
 
 /// Where a mod the manifest lists sits in the instance.
@@ -289,556 +508,6 @@ fn keep_overrides_off(instance_path: &Path, states: &ModStates) -> Result<(), Er
     let claimed: HashSet<String> = recorded.iter().map(|path| path_key(path)).collect();
     align_states(instance_path, recorded.iter().map(|path| (path.as_str(), None)), states, &claimed);
     Ok(())
-}
-
-/// Extract the modpack's `overrides/` tree into `instance_path`, overwriting
-/// any file the pack ships and leaving everything else (user saves, configs,
-/// manually-added mods) untouched, and so all in `keep`.
-fn extract_overrides<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    overrides_prefix: &str,
-    instance_path: &Path,
-    keep: &[String],
-) -> Result<(), Error> {
-    for i in 0..archive.len() {
-        let mut file = archive
-            .by_index(i)
-            .map_err(|e| Error::Invalid(format!("reading zip entry at index {i}: {e}")))?;
-
-        let entry_name = file.name().to_string();
-        let Some(rel) = entry_name.strip_prefix(overrides_prefix) else {
-            continue;
-        };
-        if rel.is_empty() || is_kept(rel, keep) {
-            continue;
-        }
-        // Entry names come from an untrusted zip: refuse one that climbs out
-        // of the instance or writes into the launcher's own `.launcher/`.
-        let Some(dest) = safe_destination(instance_path, rel) else {
-            warn!("skipping override with an unusable path: {entry_name}");
-            continue;
-        };
-
-        if entry_name.ends_with('/') {
-            std::fs::create_dir_all(&dest)?;
-        } else {
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out = std::fs::File::create(&dest)?;
-            std::io::copy(&mut file, &mut out)?;
-        }
-    }
-    Ok(())
-}
-
-
-/// The game/loader/manifest state produced by [`prepare_modpack`], handed back so
-/// the install and upgrade paths can finish with their own mod handling.
-struct PreparedModpack {
-    manifest: ModpackManifest,
-    /// What the overrides wrote into the directories a pack owns.
-    shipped_overrides: Vec<String>,
-    mc_version: String,
-    mod_loader: ModLoader,
-    loader_version: Option<String>,
-    version_id: String,
-}
-
-/// Shared install/upgrade prefix: resolve the modpack zip URL from
-/// `(project_id, file_id)`, stage it in the instance cache, read the manifest,
-/// ensure the game + loader are installed, and extract `overrides/` into
-/// `instance_path`. The cached zip is processed from disk (not held in memory)
-/// and deleted once its overrides are extracted. Mod-list handling and instance
-/// metadata differ between install and upgrade, so they stay with the caller.
-async fn prepare_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    instance_path: &Path,
-    file_id: u32,
-    api_key: &str,
-    keep: &[String],
-    state: &State<'_, AppState>,
-) -> Result<PreparedModpack, Error> {
-    let http_client = &state.http_client;
-    emit_progress(
-        app_handle,
-        id,
-        instance_name,
-        "Downloading modpack",
-        false,
-        None,
-    );
-
-    let file = resolve_project_files(&[file_id], api_key, http_client)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::NotExists(format!("CurseForge file {file_id}")))?;
-    let download_url = file.download_url.as_deref().ok_or_else(|| {
-        Error::Invalid(format!(
-            "CurseForge modpack file {} has no download URL",
-            file.file_name
-        ))
-    })?;
-    // The name comes from the API, not from us; refuse one that would stage the
-    // zip outside the instance's cache directory.
-    if !is_bare_file_name(&file.file_name) {
-        return Err(Error::Invalid(format!(
-            "CurseForge file {file_id} names itself '{}'",
-            file.file_name
-        )));
-    }
-    let cache_path = instance_path
-        .join(file.target.directory())
-        .join(&file.file_name);
-    download_resource(http_client, download_url, &file.sha1, cache_path.clone()).await?;
-
-    let prepared = prepare_from_cached_zip(
-        app_handle,
-        id,
-        instance_name,
-        instance_path,
-        &cache_path,
-        keep,
-        state,
-    )
-    .await;
-
-    // Always drop the staged zip — its overrides are now in the instance and
-    // its mods are fetched separately from the manifest.
-    std::fs::remove_file(&cache_path).ok();
-    prepared
-}
-
-/// Read the cached modpack zip from disk: parse the manifest, ensure the game +
-/// loader, and extract overrides into the instance. Split out so `prepare_modpack`
-/// can delete the cache file on every exit path.
-async fn prepare_from_cached_zip(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    instance_path: &Path,
-    cache_path: &Path,
-    keep: &[String],
-    state: &State<'_, AppState>,
-) -> Result<PreparedModpack, Error> {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(cache_path)?)
-        .map_err(|e| Error::Invalid(format!("modpack zip is invalid: {e}")))?;
-
-    let manifest = read_manifest(&mut archive)?;
-    let mc_version = manifest.minecraft.version.clone();
-    let (mod_loader, loader_version) = resolve_loader(&manifest)?;
-
-    let version_id = ensure_game_and_loader(
-        app_handle,
-        id,
-        instance_name,
-        &mc_version,
-        &mod_loader,
-        &loader_version,
-        state,
-    )
-    .await?;
-
-    emit_progress(
-        app_handle,
-        id,
-        instance_name,
-        "Extracting files",
-        false,
-        None,
-    );
-    let overrides_prefix = format!("{}/", manifest.overrides.trim_end_matches('/'));
-    let shipped_overrides = override_paths(&mut archive, &[&overrides_prefix], instance_path)?;
-    record_overrides(instance_path, &shipped_overrides)?;
-    extract_overrides(&mut archive, &overrides_prefix, instance_path, keep)?;
-
-    Ok(PreparedModpack {
-        manifest,
-        shipped_overrides,
-        mc_version,
-        mod_loader,
-        loader_version,
-        version_id,
-    })
-}
-
-/// What differs between installing a pack fetched by id and one read off disk:
-/// where the instance says it came from, and what seeds its description.
-struct InstallOrigin {
-    source: DownloadSource,
-    description: String,
-}
-
-/// Finish an install once the pack is prepared: resolve and download the mods
-/// its manifest lists, record them, and write the instance.
-async fn finish_install(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    instance_path: &Path,
-    prepared: PreparedModpack,
-    origin: InstallOrigin,
-    api_key: &str,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    emit_progress(app_handle, id, instance_name, "Downloading mods", false, None);
-    let file_ids = manifest_file_ids(&prepared.manifest);
-    let mut files = resolve_project_files(&file_ids, api_key, &state.http_client).await?;
-    let unserved = unserved_files(&prepared.manifest, &files, api_key, &state.http_client).await;
-    files.extend(unserved);
-    let modlist_entries =
-        crate::mod_repo::download_project_files(files.clone(), instance_path, &state.http_client).await?;
-
-    emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
-    write_untracked_files(instance_path, &untracked_arrivals(&files, &modlist_entries))?;
-    upsert_modlist_entries(instance_path, modlist_entries)?;
-    write_json(pack_files_file(instance_path), &prepared.shipped_overrides)?;
-
-    let meta = InstanceMeta {
-        id: id.to_string(),
-        name: instance_name.to_string(),
-        description: origin.description,
-        game_version: prepared.mc_version.clone(),
-        mod_loader: prepared.mod_loader.clone(),
-        mod_loader_version: prepared.loader_version,
-        version_id: prepared.version_id,
-        category,
-        origin: origin.source,
-        ..InstanceMeta::default()
-    };
-    write_json(instance_meta_file(instance_path), &meta)?;
-
-    info!(
-        "Installed '{}' (MC {}, {}) → {}",
-        instance_name,
-        prepared.mc_version,
-        prepared.mod_loader,
-        instance_path.display()
-    );
-    Ok(())
-}
-
-pub async fn install_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    source: DownloadSource,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let (project_id, file_id) = source
-        .curseforge_ids()
-        .ok_or_else(|| Error::Unsupported("not a CurseForge modpack source".to_string()))?;
-    let (api_key, install_dir) = {
-        let settings = state.settings.read().unwrap();
-        (settings.curseforge_api_key.clone(), settings.instance_install_dir.clone())
-    };
-    // Nothing usable exists until the instance record is written, so a failure
-    // drops `instance_dir` unfinished, clearing the folder rather than leaving
-    // one that blocks retrying the same name — a missing API key gets this far.
-    let instance_dir = create_instance_dir(&install_dir, instance_name)?;
-    install_by_id(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        source,
-        project_id,
-        file_id,
-        &api_key,
-        instance_dir.path(),
-        state,
-    )
-    .await?;
-    instance_dir.finish();
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn install_by_id(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    source: DownloadSource,
-    project_id: u32,
-    file_id: u32,
-    api_key: &str,
-    instance_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let prepared = prepare_modpack(
-        app_handle,
-        id,
-        instance_name,
-        instance_path,
-        file_id,
-        api_key,
-        &[],
-        state,
-    ).await?;
-
-    // Seed the instance description with the pack's own blurb. It is cosmetic,
-    // so a failed lookup leaves it empty instead of failing the install.
-    let description = match fetch_project_summaries(&[project_id], api_key, &state.http_client).await {
-        Ok(projects) => projects
-            .get(&project_id)
-            .map(|project| project.summary.clone())
-            .unwrap_or_default(),
-        Err(e) => {
-            log::warn!("no description for CurseForge project {project_id}: {e}");
-            String::new()
-        }
-    };
-
-    finish_install(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        instance_path,
-        prepared,
-        InstallOrigin { source, description },
-        api_key,
-        state,
-    )
-    .await
-}
-
-/// Upgrade an existing CurseForge instance to a newer modpack file: re-ensure
-/// the (possibly changed) game + loader, overlay the new `overrides/`, diff the
-/// mod list against the instance's recorded manifest — downloading only new
-/// mods and removing only mods the pack dropped — then update instance metadata.
-/// User-added files (saves, screenshots, manual mods) are never touched, and the
-/// overrides leave all in `keep` alone.
-pub async fn upgrade_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    instance_path: PathBuf,
-    source: DownloadSource,
-    keep: &[String],
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let file_id = source
-        .curseforge_ids()
-        .map(|(_, file_id)| file_id)
-        .ok_or_else(|| Error::Unsupported("not a CurseForge modpack source".to_string()))?;
-    let api_key = state.settings.read().unwrap().curseforge_api_key.clone();
-    let http_client = &state.http_client;
-
-    // The modlist (the installed-mod source of truth) is only rewritten at
-    // finalize, so this set survives a failed/retried upgrade for a correct re-diff.
-    let previous = installed_entries(&instance_path);
-    let installed = installed_curseforge_files(&previous);
-    let old_ids: Vec<u32> = installed.keys().copied().collect();
-    // What the previous version's overrides installed. An instance from before
-    // this record has none, and keeps the override files a new version drops.
-    let record = pack_files_file(&instance_path);
-    let overrides_before: Vec<String> = if record.exists() { read_json(&record)? } else { Vec::new() };
-    // Read before the overrides are extracted over the instance: they and the
-    // downloads both rewrite the files that say which mods are off.
-    let states = ModStates::read(&instance_path, &previous, &overrides_before);
-    let untracked_before = untracked_files(&instance_path);
-    let is_held = |file: &ProjectFileInfo| {
-        file.source.curseforge_ids().is_some_and(|(_, file_id)| untracked_before.contains_key(&file_id))
-    };
-
-    let prepared = prepare_modpack(
-        app_handle,
-        id,
-        instance_name,
-        &instance_path,
-        file_id,
-        &api_key,
-        keep,
-        state,
-    )
-    .await;
-    // Also where that failed, which may have been halfway through extracting.
-    keep_overrides_off(&instance_path, &states)?;
-    let prepared = prepared?;
-
-    // Diff the mod list by file id: download additions, remove drops, skip
-    // unchanged files already on disk.
-    emit_progress(app_handle, id, instance_name, "Updating mods", false, None);
-    let new_ids = manifest_file_ids(&prepared.manifest);
-    let new_set: HashSet<u32> = new_ids.iter().copied().collect();
-    // A file the pack still ships but whose download previously failed has no jar
-    // on disk, so an upgrade is the moment to retry it alongside the genuine additions.
-    let to_add: HashSet<u32> = new_ids
-        .iter()
-        .copied()
-        .filter(|fid| matches!(installed.get(fid).map(|f| f.state), None | Some(ModState::DownloadFailed)))
-        .collect();
-
-    // TODO: the modlist tracks mods, so a resource pack the previous version
-    // installed is invisible here and survives a version that drops it. The
-    // Modrinth path records what a pack installed to answer this.
-    // Names the pack drops, taken from the modlist rather than resolved against
-    // the API — an id CurseForge no longer serves would otherwise be skipped,
-    // leaving its jar loading against the upgraded pack. Deleting is deferred
-    // until the downloads land: a failure in between would strip jars the
-    // modlist still calls installed, and a later upgrade to a different target
-    // would never fetch them again.
-    let old_file_names: Vec<String> = installed
-        .iter()
-        .filter(|(file_id, _)| !new_set.contains(*file_id))
-        .map(|(_, installed_file)| installed_file.file_name.clone())
-        .collect();
-
-    // One resolve for the whole new file set — `to_add` is a subset of it, so
-    // splitting the result here saves a second round of /v1/mods/files (plus its
-    // per-chunk /v1/mods fan-out) against the CurseForge rate limit.
-    let mut new_files = resolve_project_files(&new_ids, &api_key, http_client).await?;
-    new_files.extend(installed_unserved(&previous, &new_set, &new_files));
-    let mut unserved = unserved_files(&prepared.manifest, &new_files, &api_key, http_client).await;
-    unserved.retain(|file| !is_held(file) && !already_linked(&instance_path, file));
-    new_files.extend(unserved);
-
-    // `to_add` mixes new mods and (all) resource packs — resource packs are never
-    // in `installed`, since the modlist tracks only mods. `download_project_files`
-    // routes each to the right dir and returns entries for mods alone.
-    let added_files: Vec<ProjectFileInfo> = new_files
-        .iter()
-        .filter(|file| {
-            file.source
-                .curseforge_ids()
-                .is_some_and(|(_, fid)| to_add.contains(&fid))
-        })
-        // Without a hash it cannot be downloaded, only supplied by the user once.
-        .filter(|file| !(file.sha1.is_empty() && is_held(file)))
-        .cloned()
-        .collect();
-    let downloaded =
-        crate::mod_repo::download_project_files(added_files, &instance_path, http_client).await?;
-
-    // Everything the new pack ships is now on disk, so the old versions can go,
-    // and only then does each new one take the state its old one was left in.
-    // A mod that moved into the overrides was just extracted, not dropped.
-    let arrived = arrived_paths(&new_files, &downloaded);
-    let kept = [arrived.as_slice(), &prepared.shipped_overrides].concat();
-    remove_dropped_mods(&instance_path, &old_file_names, &kept);
-    let new_paths: Vec<String> = new_files.iter().map(relative_of).collect();
-    let claimed: HashSet<String> = new_paths
-        .iter()
-        .chain(&prepared.shipped_overrides)
-        .map(|path| path_key(path))
-        .collect();
-    let overrides_after = remove_dropped(
-        &instance_path,
-        &overrides_before,
-        prepared.shipped_overrides,
-        &claimed,
-        &arrived,
-    );
-    let mut untracked = untracked_arrivals(&new_files, &downloaded);
-    untracked.extend(untracked_before.into_iter().filter(|(file_id, _)| new_set.contains(file_id)));
-    let new_modlist_entries = settle_states(&instance_path, &new_files, downloaded, &states, &overrides_after);
-
-    emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
-    write_untracked_files(&instance_path, &untracked)?;
-    replace_modlist_entries_for_file_ids(
-        &instance_path,
-        &old_ids,
-        &old_file_names,
-        new_modlist_entries,
-    )?;
-    write_json(pack_files_file(&instance_path), &overrides_after)?;
-
-    let mut meta: InstanceMeta = read_json(instance_meta_file(&instance_path))?;
-    meta.game_version = prepared.mc_version.clone();
-    meta.mod_loader = prepared.mod_loader.clone();
-    meta.mod_loader_version = prepared.loader_version;
-    meta.version_id = prepared.version_id;
-    meta.origin = source;
-    write_json(instance_meta_file(&instance_path), &meta)?;
-
-    info!(
-        "Upgraded '{}' to file {} (MC {}, {})",
-        instance_name, file_id, prepared.mc_version, prepared.mod_loader
-    );
-    Ok(())
-}
-
-
-/// Install a modpack from a zip already on disk. The zip is read where it lies
-/// and left alone — it is the user's file, not a staged download — so this skips
-/// the fetch that `install_modpack` performs and shares everything after it.
-///
-/// The instance records a `Manual` origin: a manifest names the mods it wants
-/// but not the pack it came from, so there is no project to offer an upgrade
-/// against.
-pub async fn install_modpack_from_file(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    zip_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let (api_key, install_dir) = {
-        let settings = state.settings.read().unwrap();
-        (settings.curseforge_api_key.clone(), settings.instance_install_dir.clone())
-    };
-    let instance_dir = create_instance_dir(&install_dir, instance_name)?;
-    install_from_zip(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        zip_path,
-        &api_key,
-        instance_dir.path(),
-        state,
-    )
-    .await?;
-    instance_dir.finish();
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn install_from_zip(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    zip_path: &Path,
-    api_key: &str,
-    instance_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let prepared = prepare_from_cached_zip(
-        app_handle,
-        id,
-        instance_name,
-        instance_path,
-        zip_path,
-        &[],
-        state,
-    )
-    .await?;
-
-    // A manifest carries no project id for the pack itself, so there is nothing
-    // to offer an upgrade against; the pack's own name is the best description
-    // available without an API lookup that could not identify it anyway.
-    let description = prepared.manifest.name.clone();
-    finish_install(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        instance_path,
-        prepared,
-        InstallOrigin { source: DownloadSource::Manual, description },
-        api_key,
-        state,
-    )
-    .await
 }
 
 #[cfg(test)]

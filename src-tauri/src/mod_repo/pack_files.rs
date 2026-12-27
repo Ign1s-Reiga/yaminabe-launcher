@@ -302,52 +302,6 @@ pub fn settle_entry(
     }
 }
 
-/// The paths an override tree would write into a directory the pack owns.
-///
-/// An upgrade needs these before it deletes anything: a file the new version
-/// ships as an override is not a file it dropped, and one the old version
-/// shipped that way can only be removed if it was recorded.
-///
-/// Only `mods/`, `resourcepacks/`, `shaderpacks/` and `datapacks/` are recorded.
-/// A pack may ship a world or a config as an override, but the moment the user
-/// plays or edits it, it is theirs — recording it would let a later version
-/// that stops shipping it delete a month of someone's saves.
-pub fn override_paths<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    prefixes: &[&str],
-    instance_path: &Path,
-) -> Result<Vec<String>, Error> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut paths: Vec<String> = Vec::new();
-    for i in 0..archive.len() {
-        let entry = archive
-            .by_index(i)
-            .map_err(|e| Error::Invalid(format!("reading zip entry at index {i}: {e}")))?;
-        let name = entry.name().to_string();
-        if name.ends_with('/') {
-            continue;
-        }
-        // One walk for every tree: a file shipped in each is still one file.
-        let relative = prefixes
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .filter(|relative| !relative.is_empty());
-        let Some(relative) = relative else { continue };
-        if target_for(relative).is_none() {
-            continue;
-        }
-        let Some(dest) = safe_destination(instance_path, relative) else {
-            continue;
-        };
-        if let Some(path) = relative_path(instance_path, &dest) {
-            if seen.insert(path.clone()) {
-                paths.push(path);
-            }
-        }
-    }
-    Ok(paths)
-}
-
 /// The names a pack owns at `dest`: the file itself, and the twin it is
 /// toggled with where it has one.
 pub fn owned_names(

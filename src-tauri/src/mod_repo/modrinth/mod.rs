@@ -9,5 +9,4 @@ mod install;
 mod mrpack;
 
 pub use api::{download_file_by_sha1, list_project_files, search_projects};
-pub use install::{install_modpack, install_modpack_from_file, upgrade_modpack};
-pub use mrpack::read_local_modpack;
+pub use install::Modrinth;

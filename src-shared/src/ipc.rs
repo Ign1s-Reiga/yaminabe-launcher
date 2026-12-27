@@ -75,7 +75,7 @@ impl LogLevel {
 
 /// Install pipeline progress for a single instance creation.
 ///
-/// Emitted as [`EVT_INSTALL_PROGRESS`] from `emit_progress` and consumed by
+/// Emitted as [`EVT_INSTALL_PROGRESS`] from the backend's `Job` and consumed by
 /// the frontend's `ActivityDock`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InstallProgress {

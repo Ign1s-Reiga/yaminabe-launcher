@@ -1,17 +1,16 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use log::warn;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
     AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, LaunchQuestion, SyncChoice,
     SyncOutcome, SyncSettings, SyncedInstance,
 };
 use yaminabe_launcher_shared::error::Error;
-use yaminabe_launcher_shared::ipc::{EVT_INSTALL_PROGRESS, InstallProgress};
-use crate::{ActivityGuard, AppState, InstanceActivity, emit_progress, settings_path};
+use crate::{ActivityGuard, AppState, InstanceActivity, settings_path};
 use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
@@ -21,8 +20,9 @@ use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
 };
 use crate::commands::launch::{emit_log, last_elsewhere, refuse_while_game_runs, running_elsewhere};
+use crate::job::Job;
 use crate::json::{read_json, write_json};
-use crate::mod_repo;
+use crate::mod_repo::{self, PackTask};
 
 /// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
@@ -121,8 +121,7 @@ pub fn save_sync_settings(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     let _no_sync = hold_off_sync(&state, &id)?;
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    sync::save_settings(&find_instance_dir(Path::new(&install_dir), &id)?, enabled, folders)
+    sync::save_settings(&state.instance_dir(&id)?, enabled, folders)
 }
 
 /// Sync all instances, also new ones, or only the ones switched on.
@@ -156,11 +155,9 @@ pub async fn sync_instance(
     keep: Option<SyncChoice>,
     state: State<'_, AppState>,
 ) -> Result<SyncOutcome, Error> {
-    let Some(_activity) = ActivityGuard::claim(&state.instance_activity, &id, InstanceActivity::Syncing) else {
-        return Err(Error::Busy(format!("instance '{id}' is already busy")));
-    };
+    let _activity = state.claim(&id, InstanceActivity::Syncing)?;
     let drive = drive(&state)?;
-    let dir = instance_dir(&state, &id)?;
+    let dir = state.instance_dir(&id)?;
     let cloud = CloudFolder::open(&drive).await?;
     run_sync(&app, &cloud, &dir, &id, keep.as_ref(), false).await
 }
@@ -177,7 +174,7 @@ pub async fn prepare_launch(
     launch_anyway: bool,
     state: State<'_, AppState>,
 ) -> Result<Option<LaunchQuestion>, Error> {
-    let dir = instance_dir(&state, &id)?;
+    let dir = state.instance_dir(&id)?;
     if !launch_anyway && let Some(marker) = running_elsewhere(&dir) {
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
@@ -187,7 +184,7 @@ pub async fn prepare_launch(
             let _activity = claim_after_sync(&app, &state, &id).await?;
             let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
             let restored = restore_pack(&app, &dir, &id).await.map(|()| SyncOutcome::Downloaded);
-            emit_outcome(&app, &id, &name, &restored);
+            emit_outcome(Job { app: &app, id: &id, name: &name }, &restored);
             restored?;
         }
         return Ok(None);
@@ -245,7 +242,7 @@ async fn claim_after_sync(app: &AppHandle, state: &AppState, id: &str) -> Result
 /// page waits for it.
 pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGuard) {
     let state = app.state::<AppState>();
-    let dir = match instance_dir(&state, &id).and_then(|dir| Ok(is_synced(&state, &dir)?.then_some(dir))) {
+    let dir = match state.instance_dir(&id).and_then(|dir| Ok(is_synced(&state, &dir)?.then_some(dir))) {
         Ok(Some(dir)) => dir,
         Ok(None) => {
             drop(activity);
@@ -258,7 +255,8 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
     // The game's process is gone, so nothing may try to stop it.
     state.instance_activity.lock().unwrap().insert(id.clone(), InstanceActivity::Syncing);
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir)).map_or_else(|_| id.clone(), |meta| meta.name);
-    emit_progress(&app, &id, &name, "Checking for changes", false, None);
+    let job = Job { app: &app, id: &id, name: &name };
+    job.step("Checking for changes");
     let outcome = async {
         let drive = drive(&state)?;
         let launch_waits = async {
@@ -272,7 +270,7 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
         run_sync(&app, &cloud, &dir, &id, None, false).await
     }
     .await;
-    emit_outcome(&app, &id, &name, &outcome);
+    emit_outcome(job, &outcome);
 }
 
 /// Tell the other computers that these instances no longer run here, as no sync
@@ -290,11 +288,6 @@ async fn unmark_running(state: &AppState, ids: &[String]) {
     if let Err(e) = answer_within(LAUNCH_ANSWER_TIMEOUT, unmark).await {
         warn!("cannot tell other computers that nothing runs here: {e}");
     }
-}
-
-fn instance_dir(state: &AppState, id: &str) -> Result<PathBuf, Error> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    find_instance_dir(Path::new(&install_dir), id)
 }
 
 /// Whether the instance in `dir` is to be synced, and somebody is signed in.
@@ -315,11 +308,12 @@ async fn run_sync(
 ) -> Result<SyncOutcome, Error> {
     let name = read_json::<InstanceMeta>(instance_meta_file(dir))?.name;
     refuse_while_game_runs(dir, false).await?;
+    let job = Job { app, id, name: &name };
     // The activity dock only hears of a sync that has something to do.
     let reported = AtomicBool::new(false);
     let report = |step: &str| {
         reported.store(true, Ordering::Relaxed);
-        emit_progress(app, id, &name, step, false, None);
+        job.step(step);
     };
     let excluded = app.state::<AppState>().settings.read().unwrap().sync_excluded.clone();
     let mut outcome = sync::sync(cloud, dir, &excluded, keep, launching, &report).await;
@@ -350,7 +344,7 @@ async fn run_sync(
         }
     }
     if reported.load(Ordering::Relaxed) {
-        emit_outcome(app, id, &name, &outcome);
+        emit_outcome(job, &outcome);
     }
     outcome
 }
@@ -362,29 +356,23 @@ async fn restore_pack(app: &AppHandle, dir: &Path, id: &str) -> Result<(), Error
     let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
     let synced = sync::synced_folders(dir)?;
     let state = app.state::<AppState>();
-    let restored =
-        mod_repo::upgrade_modpack(app, id, &meta.name, dir.to_path_buf(), meta.origin.clone(), &synced, &state).await;
+    let task = PackTask { job: Job { app, id, name: &meta.name }, dir, keep: &synced, state: &state };
+    let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
     write_json(instance_meta_file(dir), &meta)?;
     restored?;
     sync::pack_arrived(dir)
 }
 
 /// Show in the activity dock how a sync ended.
-fn emit_outcome(app: &AppHandle, id: &str, name: &str, outcome: &Result<SyncOutcome, Error>) {
+fn emit_outcome(job: Job<'_>, outcome: &Result<SyncOutcome, Error>) {
     let failed = match outcome {
         Ok(SyncOutcome::Conflict(_)) => {
             "It has changed here and on another computer. Its next launch or sync asks which version to keep.".to_string()
         }
         Err(e) => e.to_string(),
-        Ok(outcome) => {
-            let unchanged = *outcome != SyncOutcome::Downloaded;
-            app.emit(EVT_INSTALL_PROGRESS, InstallProgress {
-                id: id.to_string(), name: name.to_string(), step: "Done".to_string(), done: true, error: None, unchanged,
-            }).ok();
-            return;
-        }
+        Ok(outcome) => return job.done(*outcome != SyncOutcome::Downloaded),
     };
-    emit_progress(app, id, name, "Failed", false, Some(failed));
+    job.fail(failed);
 }
 
 /// The instances in the user's Google Drive, for the Library. Empty while nobody
@@ -427,9 +415,8 @@ pub async fn download_cloud_instance(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     let CloudInstance { id, name, .. } = instance;
-    let Some(_activity) = ActivityGuard::claim(&state.instance_activity, &id, InstanceActivity::Syncing) else {
-        return Err(Error::Busy(format!("instance '{id}' is already busy")));
-    };
+    let _activity = state.claim(&id, InstanceActivity::Syncing)?;
+    let job = Job { app: &app, id: &id, name: &name };
     let downloaded = async {
         let (install_dir, ram_mb) = {
             let settings = state.settings.read().unwrap();
@@ -444,7 +431,7 @@ pub async fn download_cloud_instance(
         let drive = drive(&state)?;
         let cloud = CloudFolder::open(&drive).await?;
         let dir = create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name))?;
-        let report = |step: &str| emit_progress(&app, &id, &name, step, false, None);
+        let report = |step: &str| job.step(step);
         sync::download_new(&cloud, &id, dir.path(), ram_mb, &report).await?;
         let path = dir.path().to_path_buf();
         dir.finish();
@@ -452,10 +439,7 @@ pub async fn download_cloud_instance(
         if sync::is_pack_missing(&path)? { restore_pack(&app, &path, &id).await } else { Ok(()) }
     }
     .await;
-    match &downloaded {
-        Ok(()) => emit_progress(&app, &id, &name, "Done", true, None),
-        Err(e) => emit_progress(&app, &id, &name, "Failed", false, Some(e.to_string())),
-    }
+    job.end(&downloaded);
     downloaded
 }
 

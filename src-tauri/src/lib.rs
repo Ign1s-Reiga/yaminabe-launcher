@@ -4,6 +4,7 @@ mod cloud;
 mod commands;
 mod http_utils;
 mod install_task;
+mod job;
 mod json;
 mod maven;
 mod mod_repo;
@@ -20,7 +21,7 @@ use crate::commands::cloud::{
     prepare_launch, save_sync_settings, set_sync_all, set_sync_excluded, sync_instance,
 };
 use crate::commands::instance::{
-    create_instance, delete_instance, get_instance_icon, get_instances, list_instance_mods,
+    create_instance, delete_instance, find_instance_dir, get_instance_icon, get_instances, list_instance_mods,
     save_instance_settings, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
@@ -43,36 +44,12 @@ use crate::commands::update::{
 use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
 use log::warn;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use yaminabe_launcher_shared::datamodels::{AppSettings, JavaInstall, ModProjectInfo};
-use yaminabe_launcher_shared::error::InitializationError;
-use yaminabe_launcher_shared::ipc::{InstallProgress, EVT_INSTALL_PROGRESS};
-
-pub fn emit_progress(
-    app: &tauri::AppHandle,
-    id: &str,
-    name: &str,
-    step: &str,
-    done: bool,
-    error: Option<String>,
-) {
-    if let Err(e) = app.emit(
-        EVT_INSTALL_PROGRESS,
-        InstallProgress {
-            id: id.to_string(),
-            name: name.to_string(),
-            step: step.to_string(),
-            done,
-            error,
-            unchanged: false,
-        },
-    ) {
-        warn!("failed to emit {EVT_INSTALL_PROGRESS} for {id}: {e}");
-    }
-}
+use yaminabe_launcher_shared::error::{Error, InitializationError};
 
 /// What an instance id is currently busy with. Its presence in
 /// [`AppState::instance_activity`] makes launching, a second launch,
@@ -152,6 +129,28 @@ pub struct AppState {
     pub marked_running: Mutex<HashSet<String>>,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
+}
+
+impl AppState {
+    /// The folder that holds the instances.
+    pub fn install_dir(&self) -> String {
+        self.settings.read().unwrap().instance_install_dir.clone()
+    }
+
+    /// The folder of the instance `id`.
+    pub fn instance_dir(&self, id: &str) -> Result<PathBuf, Error> {
+        find_instance_dir(Path::new(&self.install_dir()), id)
+    }
+
+    pub fn curseforge_api_key(&self) -> String {
+        self.settings.read().unwrap().curseforge_api_key.clone()
+    }
+
+    /// Claim the instance `id` for `activity`, or fail while it is busy.
+    pub fn claim(&self, id: &str, activity: InstanceActivity) -> Result<ActivityGuard, Error> {
+        ActivityGuard::claim(&self.instance_activity, id, activity)
+            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))
+    }
 }
 
 static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();

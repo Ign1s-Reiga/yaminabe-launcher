@@ -11,11 +11,12 @@ use yaminabe_launcher_shared::datamodels::{
     SkippedInstance,
 };
 use yaminabe_launcher_shared::error::Error;
-use crate::{emit_progress, libraries_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
+use crate::job::Job;
+use crate::{libraries_dir, versions_dir, AppState, InstanceActivity};
 use crate::http_utils::download_resource;
 use crate::json::{read_json, read_json_or_default, write_json};
 use crate::cloud::sync::finish_swaps;
-use crate::commands::launch::clear_own_markers;
+use crate::commands::launch::{clear_own_markers, now_ms};
 use crate::install_task::ensure_game_and_loader;
 
 /// The launcher's own directory inside an instance. Its contents are the
@@ -309,65 +310,41 @@ pub async fn create_instance(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     if instance_meta.id.is_empty() {
-        instance_meta.id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            .to_string();
+        instance_meta.id = new_instance_id();
     }
-    let InstanceMeta {
-        id,
-        name,
-        game_version: mc_version,
-        mod_loader,
-        mod_loader_version,
-        ..
-    } = instance_meta.clone();
+    let (id, name) = (instance_meta.id.clone(), instance_meta.name.clone());
+    let job = Job { app: &app_handle, id: &id, name: &name };
+    let created = install_game_for(job, instance_meta, &state).await;
+    job.end(&created);
+    created
+}
 
-    macro_rules! step {
-        ($s:expr) => { crate::emit_progress(&app_handle, &id, &name, $s, false, None); };
-    }
-    macro_rules! fail {
-        ($e:expr) => {{
-            let err = $e;
-            crate::emit_progress(&app_handle, &id, &name, "Failed", false, Some(err.to_string()));
-            return Err(err);
-        }};
-    }
+/// The id for a new instance: when it was made, in epoch milliseconds.
+pub fn new_instance_id() -> String {
+    now_ms().to_string()
+}
 
-    step!("Preparing directories");
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    // Dropped by any `fail!` below, it clears the folder away.
-    let instance_dir = match create_instance_dir(&install_dir, &name) {
-        Ok(dir) => dir,
-        Err(e) => fail!(e),
-    };
-
+/// Install the game that `meta` names, and make it a new instance.
+async fn install_game_for(job: Job<'_>, mut meta: InstanceMeta, state: &AppState) -> Result<(), Error> {
+    job.step("Preparing directories");
+    // Dropped by a failure below, it clears the folder away.
+    let dir = create_instance_dir(&state.install_dir(), &meta.name)?;
     for dir in [versions_dir(), libraries_dir()] {
-        if let Err(e) = std::fs::create_dir_all(dir) { fail!(Error::IO(e)); }
+        std::fs::create_dir_all(dir)?;
     }
+    meta.version_id =
+        ensure_game_and_loader(job, &meta.game_version, &meta.mod_loader, &meta.mod_loader_version, state).await?;
 
-    let version_id = match ensure_game_and_loader(
-        &app_handle, &id, &name, &mc_version, &mod_loader, &mod_loader_version, &state,
-    ).await {
-        Ok(id) => id,
-        Err(e) => fail!(e),
-    };
-
-    instance_meta.version_id = version_id;
-
-    step!("Finalizing");
-    if let Err(e) = write_json(instance_meta_file(instance_dir.path()), &instance_meta) { fail!(e); }
-    info!("Created '{}' (MC {}, {}) → {}", name, mc_version, mod_loader, instance_dir.path().display());
-    instance_dir.finish();
-
-    emit_progress(&app_handle, &id, &name, "Done", true, None);
+    job.step("Finalizing");
+    write_json(instance_meta_file(dir.path()), &meta)?;
+    info!("Created '{}' (MC {}, {}) → {}", meta.name, meta.game_version, meta.mod_loader, dir.path().display());
+    dir.finish();
     Ok(())
 }
 
 #[tauri::command]
 pub async fn get_instances(state: State<'_, AppState>) -> Result<InstanceList, Error> {
-    let location = state.settings.read().unwrap().instance_install_dir.clone();
+    let location = state.install_dir();
     if location.is_empty() {
         return Ok(InstanceList::default());
     }
@@ -569,8 +546,7 @@ pub fn save_instance_settings(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     let _no_sync = hold_off_sync(&state, &id)?;
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let dir = find_instance_dir(Path::new(&install_dir), &id)?;
+    let dir = state.instance_dir(&id)?;
     let mut meta: InstanceMeta = read_json(instance_meta_file(&dir))?;
 
     meta.ram_mb = ram_mb;
@@ -588,11 +564,8 @@ pub fn delete_instance(id: String, state: State<'_, AppState>) -> Result<(), Err
     // Claim a Deleting slot atomically and hold it across removal, so a launch
     // or upgrade can't touch the directory while it is being removed. The guard
     // frees the slot, not the lock, so file I/O doesn't block other instances.
-    let Some(_activity) = ActivityGuard::claim(&state.instance_activity, &id, InstanceActivity::Deleting) else {
-        return Err(Error::Busy(format!("instance '{id}' is already busy")));
-    };
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let dir = find_instance_dir(Path::new(&install_dir), &id)?;
+    let _activity = state.claim(&id, InstanceActivity::Deleting)?;
+    let dir = state.instance_dir(&id)?;
     std::fs::remove_dir_all(&dir)?;
     info!("Deleted instance '{id}' at {}", dir.display());
     Ok(())
@@ -621,8 +594,7 @@ fn icon_extension(url: &str) -> Option<String> {
 pub async fn save_instance_icon(id: &str, url: &str, state: &State<'_, AppState>) -> Result<(), Error> {
     let ext = icon_extension(url)
         .ok_or_else(|| Error::Unsupported(format!("icon type of {url}")))?;
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let dir = find_instance_dir(Path::new(&install_dir), id)?;
+    let dir = state.instance_dir(id)?;
     let dest = dir.join(LAUNCHER_DIR).join(format!("icon.{ext}"));
     download_resource(&state.http_client, url, "", dest).await
 }
@@ -631,7 +603,7 @@ pub async fn save_instance_icon(id: &str, url: &str, state: &State<'_, AppState>
 /// hand, installed from a file, or installed before icons were kept.
 #[tauri::command]
 pub async fn get_instance_icon(id: String, state: State<'_, AppState>) -> Result<Option<String>, Error> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    let install_dir = state.install_dir();
     let launcher_dir = find_instance_dir(Path::new(&install_dir), &id)?.join(LAUNCHER_DIR);
     let Some((path, mime)) = ICON_TYPES
         .iter()
@@ -652,8 +624,7 @@ pub fn list_instance_mods(
     instance_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ModListEntry>, Error> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let instance_dir = find_instance_dir(Path::new(&install_dir), &instance_id)?;
+    let instance_dir = state.instance_dir(&instance_id)?;
     let mut modlist: Vec<ModListEntry> = match read_json_or_default(modlist_file(&instance_dir)) {
         // Damaged, so the jars themselves are all there is to list.
         Err(Error::ParseJson(_)) => Vec::new(),
@@ -717,11 +688,8 @@ pub fn toggle_state_instance_mod(
     if !is_bare_file_name(&file_name) {
         return Err(Error::Invalid(format!("invalid mod file name '{file_name}'")));
     }
-    let Some(_activity) = ActivityGuard::claim(&state.instance_activity, &instance_id, InstanceActivity::Modifying) else {
-        return Err(Error::Busy(format!("instance '{instance_id}' is already busy")));
-    };
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let instance_dir = find_instance_dir(Path::new(&install_dir), &instance_id)?;
+    let _activity = state.claim(&instance_id, InstanceActivity::Modifying)?;
+    let instance_dir = state.instance_dir(&instance_id)?;
     let mut modlist: Vec<ModListEntry> = read_json_or_default(modlist_file(&instance_dir))?;
     let mods_dir = instance_dir.join("mods");
     let enabled_path = mods_dir.join(&file_name);

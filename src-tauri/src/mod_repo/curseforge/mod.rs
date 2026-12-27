@@ -9,5 +9,4 @@ mod install;
 mod manifest;
 
 pub use api::{list_project_files, project_file_page_url, search_projects};
-pub use install::{install_modpack, install_modpack_from_file, upgrade_modpack};
-pub use manifest::read_local_modpack;
+pub use install::CurseForge;
