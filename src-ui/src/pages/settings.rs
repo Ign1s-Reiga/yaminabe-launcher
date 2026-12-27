@@ -409,7 +409,7 @@ fn SoftwareUpdateSection() -> impl IntoView {
     let blocked = Signal::derive(move || {
         if registry.with(|list| list.iter().any(|r| r.status.is_active())) {
             Some("Close the running instances first: installing restarts the launcher.")
-        } else if jobs.with(|list| list.iter().any(|job| !job.done)) {
+        } else if jobs.with(|list| list.iter().any(|job| !job.done && job.error.is_none())) {
             Some("Wait for the installs in progress to finish: installing restarts the launcher.")
         } else {
             None
