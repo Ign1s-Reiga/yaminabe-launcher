@@ -99,6 +99,8 @@ pub enum SyncOutcome {
 pub enum LaunchQuestion {
     /// Another computer seems to be running the instance.
     RunningElsewhere(RunningMarker),
+    /// Another computer has begun to upload what it changed, and is not done.
+    UploadingElsewhere(RunningMarker),
     /// As [`SyncOutcome::Conflict`].
     Conflict(Vec<CloudInstance>),
 }

@@ -266,6 +266,9 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
         let Some((id, _, question, _)) = held.get_untracked() else { return };
         push_log(registry, &id, match question {
             LaunchQuestion::RunningElsewhere(marker) => format!("Not launched: it is running on {}.", marker.computer),
+            LaunchQuestion::UploadingElsewhere(marker) => {
+                format!("Not launched: {} has not finished uploading it.", marker.computer)
+            }
             LaunchQuestion::Conflict(_) => "Not launched: no version was chosen.".to_string(),
         });
         set_status(registry, &id, RunStatus::Stopped);
@@ -333,9 +336,21 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                 "Running on another computer",
                 format!(
                     "\"{name}\" was running on {} {}, and may still be, even if that \
-                     computer is asleep. Playing it here at the same time \
+                     computer is asleep. Or it could not upload what changed yet. Playing it here at the same time \
                      makes two versions of its world that cannot be merged, \
                      and progress in one of them can be lost.",
+                    marker.computer,
+                    ago(marker.seen),
+                ),
+                running_elsewhere(id).into_any(),
+            ),
+            LaunchQuestion::UploadingElsewhere(marker) => (
+                "Not uploaded yet",
+                format!(
+                    "{} began to upload \"{name}\" {}, and has not finished. Wait a moment and launch \
+                     it again. If that computer is off or offline, start the launcher there and \
+                     sync the instance first. Playing now starts from the older version, and progress \
+                     in one of the two can be lost.",
                     marker.computer,
                     ago(marker.seen),
                 ),

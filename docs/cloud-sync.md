@@ -68,9 +68,17 @@ Every launcher reads this first, to know which instances can be synced:
       "syncedAt": 1798091788713,
       "syncedBy": "DESKTOP"
     }
+  ],
+  "uploads": [
+    { "instance": "1798091788713", "computer": "LAPTOP", "seen": 1798091788713 }
   ]
 }
 ```
+
+`uploads` says which computers have begun to upload an instance and are not done, also
+because it broke off. Another computer warns of that before it launches the instance,
+for up to a day. It is only a notice: if two computers save the registry at once it can
+get lost, and then the lock and the "running" file below still count.
 
 Google documents no way to save a file only if nobody changed it meanwhile. Two
 computers saving the registry at once could so drop each other's entry. That
@@ -146,7 +154,8 @@ has them. When it was last played is no change by itself, and the later time is 
 - **"Sync now":** the same check by hand, but not while the game runs, also if the
   launcher was restarted meanwhile. Then it also does not launch a second copy.
 - **Offline:** the game launches anyway, after waiting at most 10 seconds for each
-  answer, and at most 30 for a sync after the last game that finds no connection, with a notice in its log. If both sides changed meanwhile, the next sync
+  answer, and at most 30 for a sync after the last game that finds no connection (without a launch
+  that waits, that sync goes on trying for about 3 minutes), with a notice in its log. If both sides changed meanwhile, the next sync
   asks.
 - **Running on another computer:** each computer puts a `running-<computer>.json`
   into the instance's cloud folder at a launch, and deletes it once the changes are

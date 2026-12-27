@@ -32,6 +32,24 @@ const LOCK_LIFETIME_MS: i64 = 15 * 60 * 1000;
 pub struct Registry {
     format: u32,
     pub instances: Vec<CloudInstance>,
+    /// Uploads that are under way or broke off, for the other computers to see
+    /// before they launch. Only a notice: the lock is what keeps two apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uploads: Vec<Upload>,
+}
+
+/// Says that a computer has changes of an instance that are not uploaded yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Upload {
+    instance: String,
+    #[serde(flatten)]
+    by: RunningMarker,
+}
+
+impl Upload {
+    fn is_by(&self, instance: &str, computer: &str) -> bool {
+        self.instance == instance && self.by.computer == computer
+    }
 }
 
 /// One revision of an instance. It is uploaded after its archives and never
@@ -62,7 +80,7 @@ struct FormatOnly {
 
 impl Registry {
     fn new(instances: Vec<CloudInstance>) -> Self {
-        Registry { format: FORMAT, instances }
+        Registry { format: FORMAT, instances, uploads: Vec::new() }
     }
 }
 
@@ -178,7 +196,7 @@ impl<'a> CloudFolder<'a> {
                 None => instances.push(instance),
             }
         }
-        let new = Registry::new(instances);
+        let new = Registry { uploads: old.uploads.clone(), ..Registry::new(instances) };
         if new != old {
             self.write_registry(&new).await?;
         }
@@ -278,7 +296,30 @@ impl<'a> CloudFolder<'a> {
         Ok(true)
     }
 
-    /// Put an instance into the registry. Google can't refuse a save based on an
+    /// Note in the registry that `computer` uploads an instance, or that it has
+    /// nothing to upload any more. Another computer's save can drop the note.
+    pub(super) async fn set_uploading(&self, id: &str, computer: &str, uploads: bool) -> Result<(), Error> {
+        let mut registry = self.registry().await?;
+        let before = registry.uploads.clone();
+        registry.uploads.retain(|u| !u.is_by(id, computer));
+        if uploads {
+            registry.uploads.push(Upload { instance: id.to_string(), by: marker_of(computer) });
+        }
+        if registry.uploads != before { self.write_registry(&registry).await } else { Ok(()) }
+    }
+
+    /// The computers that have noted an upload of an instance which is not done.
+    pub async fn uploading(&self, id: &str) -> Result<Vec<RunningMarker>, Error> {
+        let uploads = match self.registry().await {
+            // The next save makes it again.
+            Err(Error::ParseJson(_)) => Vec::new(),
+            registry => registry?.uploads,
+        };
+        Ok(uploads.into_iter().filter(|u| u.instance == id).map(|u| u.by).collect())
+    }
+
+    /// Put an instance into the registry, and take back that its computer is
+    /// uploading it. Google can't refuse a save based on an
     /// old registry, so this looks again after each one whether the entry stayed.
     pub(super) async fn save_entry(&self, instance: &CloudInstance) -> Result<(), Error> {
         for _ in 0..MAX_SAVES {
@@ -287,8 +328,12 @@ impl<'a> CloudFolder<'a> {
                 Err(Error::ParseJson(_)) => self.repair().await?,
                 registry => registry?,
             };
+            let uploads = registry.uploads.len();
+            registry.uploads.retain(|u| !u.is_by(&instance.id, &instance.synced_by));
+            let is_noted = registry.uploads.len() < uploads;
             match registry.instances.iter_mut().find(|i| i.id == instance.id) {
-                Some(entry) if entry == instance || entry.revision > instance.revision => return Ok(()),
+                Some(entry) if !is_noted && (entry == instance || entry.revision > instance.revision) => return Ok(()),
+                Some(entry) if entry.revision > instance.revision => {}
                 Some(entry) => *entry = instance.clone(),
                 None => registry.instances.push(instance.clone()),
             }
@@ -509,6 +554,34 @@ mod tests {
         assert_eq!(computers().await, ["LAPTOP"]);
         fake.overwrite("running-LAPTOP.json", b"cut off");
         assert!(computers().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_noted_until_it_is_done() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let computers = async |id: &str| -> Vec<String> {
+            cloud.uploading(id).await.unwrap().into_iter().map(|m| m.computer).collect()
+        };
+        for computer in ["DESKTOP", "LAPTOP", "DESKTOP"] {
+            cloud.set_uploading("1", computer, true).await.unwrap();
+        }
+        assert!(computers("2").await.is_empty());
+        assert!(cloud.publish(&Manifest::new(instance("2", 1), vec![])).await.unwrap());
+        cloud.repair().await.unwrap();
+        assert_eq!(computers("1").await, ["LAPTOP", "DESKTOP"], "nothing else takes it back");
+
+        assert!(cloud.publish(&Manifest::new(instance("1", 1), vec![])).await.unwrap());
+        assert_eq!(computers("1").await, ["LAPTOP"]);
+        // Also where the entry itself had arrived already.
+        cloud.set_uploading("1", "DESKTOP", true).await.unwrap();
+        cloud.save_entry(&instance("1", 1)).await.unwrap();
+        cloud.set_uploading("1", "LAPTOP", false).await.unwrap();
+        assert!(computers("1").await.is_empty());
+        assert_eq!(cloud.registry().await.unwrap().instances.len(), 2);
+        let before = fake.uploads();
+        cloud.set_uploading("1", "LAPTOP", false).await.unwrap();
+        assert_eq!(fake.uploads(), before);
     }
 
     #[tokio::test]

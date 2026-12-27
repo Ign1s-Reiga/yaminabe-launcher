@@ -272,6 +272,10 @@ async fn sync_instance(
         // One the user chose is uploaded, or the question would come back.
         Step::Upload if launching && keep.is_none() => Ok(SyncOutcome::UpToDate),
         Step::Upload => {
+            // It stays if the upload breaks off, as this computer then has what the others lack.
+            if let Err(e) = cloud.set_uploading(&meta.id, &crate::computer_name(), true).await {
+                warn!("cannot tell other computers that '{}' is being uploaded: {e}", meta.name);
+            }
             let work = async {
                 let revision = upload(cloud, dir, &meta, &state, &current, &newest, report).await?;
                 publish(cloud, dir, &mut state, revision).await
@@ -283,6 +287,12 @@ async fn sync_instance(
         }
         Step::Download(manifest) => {
             let mut state = download(cloud, dir, &meta, &state, &current, manifest, report).await?;
+            // An upload that broke off earlier is given up for this version.
+            let computer = crate::computer_name();
+            let settled = cloud.set_uploading(&meta.id, &computer, false);
+            if let Err(e) = answer_within(limit, settled).await {
+                warn!("cannot tell other computers that '{}' is not being uploaded: {e}", meta.name);
+            }
             if newest.len() > 1 {
                 // Published again as the only newest one, so that no other
                 // computer has to choose as well.
@@ -1014,8 +1024,8 @@ mod tests {
 
         desktop.write("saves/World/level.dat", "day 2");
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
-        // Only the lock, the changed folder, the manifest and the registry.
-        assert_eq!(fake.uploads(), before + 4);
+        // Only the lock, the changed folder, the manifest, and twice the registry.
+        assert_eq!(fake.uploads(), before + 5);
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 2");
         assert_eq!(laptop.backup("saves/World/level.dat").unwrap(), "day 1");
@@ -1131,13 +1141,13 @@ mod tests {
         let (desktop, laptop) = in_step("broken", &fake).await;
         desktop.write("saves/World/level.dat", "day 2");
         desktop.write("config/a.toml", "a");
-        for allowed in 0..4 {
+        for allowed in 0..5 {
             fake.refuse_uploads_after(allowed);
             assert!(desktop.try_sync(&fake, None).await.is_err(), "{allowed}");
             assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate, "{allowed}");
         }
         // The manifest arrives, but the registry does not: no conflict with itself.
-        fake.refuse_uploads_after(4);
+        fake.refuse_uploads_after(5);
         assert!(desktop.try_sync(&fake, None).await.is_err());
         fake.refuse_uploads_after(u32::MAX);
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
@@ -1148,7 +1158,7 @@ mod tests {
 
         // Also if the other computer uploads before this one looks again.
         desktop.write("saves/World/level.dat", "day 3 of the desktop");
-        fake.refuse_uploads_after(3);
+        fake.refuse_uploads_after(4);
         assert!(desktop.try_sync(&fake, None).await.is_err());
         fake.refuse_uploads_after(u32::MAX);
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
