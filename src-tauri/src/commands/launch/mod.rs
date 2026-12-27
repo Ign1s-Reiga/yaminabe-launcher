@@ -29,7 +29,7 @@ use self::classpath::{build_classpath, extract_natives, find_main_class_jar, jar
 use self::game_log::{drain, Entry};
 use self::manifest::merge_manifest;
 use self::running::RunningHere;
-pub use self::running::{clear_own_markers, last_elsewhere, outlived_launcher, running_elsewhere};
+pub use self::running::{clear_own_markers, last_elsewhere, refuse_while_game_runs, running_elsewhere};
 use crate::install_task::load_manifest;
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
@@ -72,6 +72,9 @@ pub async fn launch_instance(
     ) else {
         return Err(Error::Busy(format!("instance '{instance_id}' is already busy")));
     };
+    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    // A second copy would share the first one's worlds.
+    refuse_while_game_runs(&find_instance_dir(Path::new(&install_dir), &instance_id)?).await?;
     let launched = run_launch(app_handle.clone(), instance_id.clone(), launch_mode, launch_anyway, state).await;
     // In the background, as the page need not wait for the upload. It keeps the
     // claim, so nothing else gets at the instance before.

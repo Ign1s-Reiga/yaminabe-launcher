@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use log::warn;
 use yaminabe_launcher_shared::datamodels::RunningMarker;
+use yaminabe_launcher_shared::error::Error;
 use crate::commands::instance::LAUNCHER_DIR;
 use super::now_ms;
 
@@ -123,9 +124,21 @@ pub fn clear_own_markers(root: &Path) {
 
 /// Whether the instance's game may run on this computer without this launcher
 /// having started it, as after the launcher crashed. Asking takes a moment.
-pub fn outlived_launcher(instance_dir: &Path) -> bool {
+fn outlived_launcher(instance_dir: &Path) -> bool {
     let marker = marker_file(instance_dir, &crate::computer_name());
-    marker.exists() && may_still_run(&marker)
+    // A damaged one would keep the instance from being played for good.
+    let damaged = matches!(crate::json::read_json::<RunningMarker>(&marker), Err(Error::ParseJson(_)));
+    !damaged && marker.exists() && may_still_run(&marker)
+}
+
+/// Refuse to go on while the instance's game runs without this launcher, as it
+/// would be writing its world meanwhile.
+pub async fn refuse_while_game_runs(instance_dir: &Path) -> Result<(), Error> {
+    let dir = instance_dir.to_path_buf();
+    if tokio::task::spawn_blocking(move || outlived_launcher(&dir)).await.map_err(std::io::Error::other)? {
+        return Err(Error::Busy("the game is still running on this computer. Close it, then try again".into()));
+    }
+    Ok(())
 }
 
 /// Whether the game that `marker` names may still run. So it is taken when that
@@ -282,7 +295,9 @@ mod tests {
         std::fs::write(&unreadable, "{").expect("write");
 
         assert!(outlived_launcher(&root.join("playing")));
-        assert!(!outlived_launcher(&root.join("ended")) && !outlived_launcher(&root.join("none")));
+        for name in ["ended", "none", "unreadable"] {
+            assert!(!outlived_launcher(&root.join(name)), "{name}");
+        }
         clear_own_markers(&root);
 
         let kept = [&preparing, &playing, &nameless, &reused, &ended, &unreadable].map(|path| path.exists());
