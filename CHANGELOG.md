@@ -3,6 +3,18 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.7.1 — 2026-12-27
+
+- Fix: after the launcher closed unexpectedly, a synced instance could refuse to
+  start because its game seemed to be still running.
+- Cloud Sync asks first when an instance has folders of its own that would be
+  mixed with those from Google Drive.
+- A synced folder that is a link to another place is left as it is, and is no
+  longer replaced or uploaded.
+- Fix: a sync without the mods folder could replace this computer's mod list
+  with that of the other computer.
+- A launch no longer waits long for Google Drive when the connection is bad.
+
 ## 1.7.0 — 2026-12-27
 
 - New: Cloud Sync keeps instances in sync between your computers through your
