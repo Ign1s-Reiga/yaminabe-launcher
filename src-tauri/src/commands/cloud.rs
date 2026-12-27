@@ -22,6 +22,7 @@ use crate::commands::instance::{
 };
 use crate::commands::launch::{emit_log, last_elsewhere, refuse_while_game_runs, running_elsewhere};
 use crate::json::{read_json, write_json};
+use crate::mod_repo;
 
 /// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
@@ -181,6 +182,14 @@ pub async fn prepare_launch(
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
     if !is_synced(&state, &dir)? {
+        // Left by a sync before it was switched off.
+        if sync::is_pack_missing(&dir)? {
+            let _activity = claim_after_sync(&app, &state, &id).await?;
+            let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
+            let restored = restore_pack(&app, &dir, &id).await.map(|()| SyncOutcome::Downloaded);
+            emit_outcome(&app, &id, &name, &restored);
+            restored?;
+        }
         return Ok(None);
     }
     let _activity = claim_after_sync(&app, &state, &id).await?;
@@ -297,19 +306,29 @@ async fn run_sync(
         emit_progress(app, id, &name, step, false, None);
     };
     let excluded = app.state::<AppState>().settings.read().unwrap().sync_excluded.clone();
-    let outcome = sync::sync(cloud, dir, &excluded, keep, launching, &report).await;
+    let mut outcome = sync::sync(cloud, dir, &excluded, keep, launching, &report).await;
+    let done = matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)));
+    let mut launches = launching;
+    if done && sync::is_pack_missing(dir)? {
+        reported.store(true, Ordering::Relaxed);
+        if let Err(e) = restore_pack(app, dir, id).await {
+            // The launch is then refused.
+            launches = false;
+            outcome = Err(e);
+        }
+    }
     // After a sync that failed the mark stays: this computer may have something
     // that the others do not.
-    if matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_))) {
+    if done {
         let marked = &app.state::<AppState>().marked_running;
         // Before, as an upload whose answer is lost may still have arrived.
-        if launching {
+        if launches {
             marked.lock().unwrap().insert(id.to_string());
         }
         let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
         let computer = crate::computer_name();
-        match answer_within(limit, cloud.set_running(id, &computer, launching)).await {
-            Ok(()) if !launching => { marked.lock().unwrap().remove(id); }
+        match answer_within(limit, cloud.set_running(id, &computer, launches)).await {
+            Ok(()) if !launches => { marked.lock().unwrap().remove(id); }
             Ok(()) => {}
             Err(e) => warn!("cannot tell other computers whether '{name}' runs here: {e}"),
         }
@@ -318,6 +337,20 @@ async fn run_sync(
         emit_outcome(app, id, &name, &outcome);
     }
     outcome
+}
+
+/// Download the modpack's version that a synced instance came with. What is
+/// synced stays, and so do the instance's settings, which another computer may
+/// have changed since it installed that version.
+async fn restore_pack(app: &AppHandle, dir: &Path, id: &str) -> Result<(), Error> {
+    let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
+    let synced = sync::synced_folders(dir)?;
+    let state = app.state::<AppState>();
+    let restored =
+        mod_repo::upgrade_modpack(app, id, &meta.name, dir.to_path_buf(), meta.origin.clone(), &synced, &state).await;
+    write_json(instance_meta_file(dir), &meta)?;
+    restored?;
+    sync::pack_arrived(dir)
 }
 
 /// Show in the activity dock how a sync ended.
@@ -397,8 +430,10 @@ pub async fn download_cloud_instance(
         let dir = create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name))?;
         let report = |step: &str| emit_progress(&app, &id, &name, step, false, None);
         sync::download_new(&cloud, &id, dir.path(), ram_mb, &report).await?;
+        let path = dir.path().to_path_buf();
         dir.finish();
-        Ok(())
+        // If it fails, the instance stays, and its next launch tries again.
+        if sync::is_pack_missing(&path)? { restore_pack(&app, &path, &id).await } else { Ok(()) }
     }
     .await;
     match &downloaded {

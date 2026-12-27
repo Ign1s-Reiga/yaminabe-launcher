@@ -151,11 +151,13 @@ pub async fn upgrade_modpack(
         &app_handle,
         &instance_id,
         &instance_name,
-        instance_dir,
+        instance_dir.clone(),
         source,
+        &[],
         &state,
     )
-    .await;
+    .await
+    .and_then(|()| crate::cloud::sync::pack_arrived(&instance_dir));
 
     match result {
         Ok(()) => {

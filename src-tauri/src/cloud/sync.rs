@@ -21,6 +21,9 @@ use crate::json::{read_json, read_json_or_default, replace_file, write_json};
 /// What an instance syncs until the user chooses otherwise. All else is left out.
 const DEFAULT_FOLDERS: [&str; 5] = ["saves", "config", "mods", "resourcepacks", "screenshots"];
 
+/// Of these, what a modpack's own download brings to each computer.
+const FROM_PACK: [&str; 2] = ["mods", "resourcepacks"];
+
 /// Up to 1.7.1 this stood in a list of folders for "all others", which the list
 /// then also named one by one. Now only the names count.
 const ALL_OTHERS: &str = "*";
@@ -65,13 +68,21 @@ struct SyncState {
     /// One being published. It becomes `synced` if the cloud turns out to have
     /// it, as after a crash in between.
     publishing: Option<Revision>,
+    /// Whether this computer still has to download the modpack's version that
+    /// the instance came with, as its mods are not synced.
+    #[serde(default)]
+    pack_missing: bool,
 }
 
 impl SyncState {
-    /// The files and folders to sync. `excluded` is the launcher's setting.
-    fn folders(&self, excluded: &[String]) -> Vec<String> {
+    /// The files and folders of the instance `meta` to sync. `excluded` is the
+    /// launcher's setting.
+    fn folders(&self, meta: &InstanceMeta, excluded: &[String]) -> Vec<String> {
         self.folders.clone().unwrap_or_else(|| {
-            let is_excluded = |name: &str| excluded.iter().any(|e| e.eq_ignore_ascii_case(name));
+            let is_excluded = |name: &str| {
+                excluded.iter().any(|e| e.eq_ignore_ascii_case(name))
+                    || (meta.origin.is_managed() && FROM_PACK.contains(&name))
+            };
             DEFAULT_FOLDERS.iter().filter(|name| !is_excluded(name)).map(|name| name.to_string()).collect()
         })
     }
@@ -238,7 +249,7 @@ async fn sync_instance(
         }
     }
 
-    let folders = without_links(dir, state.folders(excluded));
+    let folders = without_links(dir, state.folders(&meta, excluded));
     let mut paths = synced_paths(&folders);
     for manifest in &newest {
         check_manifest(manifest, &meta.id)?;
@@ -340,7 +351,7 @@ fn save_state(dir: &Path, state: &SyncState) -> Result<(), Error> {
 /// launcher's settings.
 pub fn settings(dir: &Path, sync_all: bool, excluded: &[String]) -> Result<SyncSettings, Error> {
     let state = load_state(dir)?;
-    let chosen = state.folders(excluded);
+    let chosen = state.folders(&read_json(instance_meta_file(dir))?, excluded);
     let mut names = chosen.clone();
     names.extend(DEFAULT_FOLDERS.map(String::from));
     names.extend(offered(dir)?);
@@ -358,6 +369,23 @@ pub fn settings(dir: &Path, sync_all: bool, excluded: &[String]) -> Result<SyncS
         .collect::<Result<_, Error>>()?;
     let last = state.synced.map(|s| s.manifest.instance);
     Ok(SyncSettings { enabled: state.enabled.unwrap_or(sync_all), folders, last })
+}
+
+/// Whether the modpack of the instance in `dir` is still to be downloaded. Its
+/// worlds would lose what the missing mods brought.
+pub fn is_pack_missing(dir: &Path) -> Result<bool, Error> {
+    Ok(load_state(dir)?.pack_missing)
+}
+
+/// Note that the modpack of the instance in `dir` is downloaded.
+pub fn pack_arrived(dir: &Path) -> Result<(), Error> {
+    let state = load_state(dir)?;
+    if state.pack_missing { save_state(dir, &SyncState { pack_missing: false, ..state }) } else { Ok(()) }
+}
+
+/// The files and folders that the instance in `dir` had at its last sync.
+pub fn synced_folders(dir: &Path) -> Result<Vec<String>, Error> {
+    Ok(load_state(dir)?.folders.unwrap_or_default())
 }
 
 /// Save what `Some` holds. Switching the sync off leaves the cloud's copy.
@@ -570,6 +598,7 @@ async fn download(
     let mut fingerprints = Fingerprints::new();
     let (mut replaced, mut removed) = (Vec::new(), Vec::new());
     let folders = without_links(dir, named(&manifest.instance.folders));
+    let mut pack_missing = state.pack_missing;
     for path in synced_paths(&folders) {
         let Some(archive) = archive_of(manifest, &path) else {
             if current.contains_key(&path) {
@@ -604,7 +633,8 @@ async fn download(
             continue;
         }
         // The folder itself stays, as it also holds what is this computer's own.
-        keep_own_settings(own, &staging.join("new"))?;
+        let meta = keep_own_settings(own, &staging.join("new"))?;
+        pack_missing |= meta.origin.is_managed() && meta.origin != own.origin;
         if !has_mods(&folders) {
             keep_own_mod_records(dir, &staging.join("new"))?;
         }
@@ -614,11 +644,13 @@ async fn download(
         removed.extend(outdated.map(|name| format!("{LAUNCHER_DIR}/{name}")));
         replaced.extend(arrived.iter().map(|name| format!("{LAUNCHER_DIR}/{name}")));
     }
+    pack_missing &= !has_mods(&folders);
     let state = SyncState {
         enabled: state.enabled,
         folders: Some(folders),
         synced: Some(Revision { manifest: manifest.clone(), fingerprints }),
         publishing: None,
+        pack_missing,
     };
     write_json(state_file(&new), &state)?;
     let swap = Swap { replaced, removed };
@@ -646,8 +678,8 @@ fn records(dir: &Path) -> Result<BTreeSet<String>, Error> {
 }
 
 /// Another computer's Java path and memory may not fit this one, and it may have
-/// been played there earlier than here.
-fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
+/// been played there earlier than here. Returns the settings with these kept.
+fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<InstanceMeta, Error> {
     let mut meta: InstanceMeta = read_json(instance_meta_file(new))?;
     if meta.id != own.id {
         return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", meta.name)));
@@ -655,7 +687,8 @@ fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
     meta.jre_path = own.jre_path.clone();
     meta.ram_mb = own.ram_mb;
     meta.last_played = meta.last_played.max(own.last_played);
-    write_json(instance_meta_file(new), &meta)
+    write_json(instance_meta_file(new), &meta)?;
+    Ok(meta)
 }
 
 /// Without the mods themselves, another computer's list of them would be wrong here.
@@ -868,6 +901,7 @@ mod tests {
     use super::*;
     use crate::cloud::fake::FakeDrive;
     use std::path::PathBuf;
+    use yaminabe_launcher_shared::datamodels::DownloadSource;
 
     /// A computer's folder of the instance "1", removed when dropped.
     struct Computer(PathBuf);
@@ -1070,7 +1104,7 @@ mod tests {
         let theirs = cloud.newest("1").await.unwrap().remove(0);
         // As if the laptop had looked before the desktop's manifest was there.
         let state = load_state(&laptop.0).unwrap();
-        let paths = synced_paths(&state.folders(&[]));
+        let paths = synced_paths(&state.folders(&laptop.meta(), &[]));
         let current = fingerprints(&laptop.0, &paths, true).unwrap();
         let old = [state.synced.clone().unwrap().manifest];
         let ours = upload(&cloud, &laptop.0, &laptop.meta(), &state, &current, &old, &|_| {}).await.unwrap();
@@ -1336,6 +1370,49 @@ mod tests {
         assert_eq!(chosen(), ["saves", "config", "resourcepacks"]);
         save_settings(&computer.0, None, Some(vec!["mods".into()])).unwrap();
         assert_eq!(chosen(), ["mods"]);
+    }
+
+    #[tokio::test]
+    async fn a_modpacks_mods_come_from_its_site() {
+        let fake = FakeDrive::start().await;
+        let desktop = Computer::new("managed", "desktop");
+        let version = |file_id| move |m: &mut InstanceMeta| m.origin = DownloadSource::CurseForge { project_id: 1, file_id };
+        desktop.set_meta(version(1));
+        for path in ["saves/a", "config/a", "mods/a.jar", "resourcepacks/a.zip"] {
+            desktop.write(path, "1");
+        }
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(synced_folders(&desktop.0).unwrap(), ["saves", "config", "screenshots"]);
+        assert!(!is_pack_missing(&desktop.0).unwrap());
+
+        let laptop = Computer::new("managed", "laptop");
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        fs::remove_file(instance_meta_file(&laptop.0)).unwrap();
+        download_new(&cloud, "1", &laptop.0, 2048, &|_| {}).await.unwrap();
+        assert_eq!(laptop.read("config/a").unwrap(), "1");
+        assert!(!laptop.0.join("mods").exists());
+        assert!(is_pack_missing(&laptop.0).unwrap());
+
+        // A download of something else does not bring the pack.
+        desktop.write("saves/a", "22");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert!(is_pack_missing(&laptop.0).unwrap());
+        pack_arrived(&laptop.0).unwrap();
+        assert!(!is_pack_missing(&laptop.0).unwrap());
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+
+        desktop.set_meta(version(2));
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert!(is_pack_missing(&laptop.0).unwrap(), "upgraded elsewhere");
+
+        // Unless the mods are synced after all.
+        save_settings(&desktop.0, None, Some(vec!["saves".into(), "mods".into()])).unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("mods/a.jar").unwrap(), "1");
+        assert!(!is_pack_missing(&laptop.0).unwrap());
     }
 
     #[tokio::test]

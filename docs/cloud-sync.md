@@ -102,6 +102,13 @@ launcher that does not know the `format` stops, and asks for an update.
 | Off | everything else, such as `shaderpacks`, `options.txt` and a modpack's `kubejs` |
 | Never | `logs`, `crash-reports`, caches, links |
 
+An instance installed from a modpack also leaves out `mods` and `resourcepacks` at
+first. Each computer gets them from CurseForge or Modrinth instead: after a download
+that brings another version of the pack, the launcher installs that version over the
+instance, as an upgrade does. What is synced, such as `config`, stays as it arrived.
+Until that worked, the instance does not launch, as worlds lose the items of missing
+mods. Mods that the user added by hand are not carried over then.
+
 Settings → Cloud Sync has a list of folders to leave out at first as well. It counts
 until the user chooses an instance's folders, or it was synced. What is left out stays
 as it is on each computer.
@@ -225,7 +232,6 @@ table. Before the release, by hand: two computers and one real world.
 - Merging two changed worlds. One of them is kept, the other is a backup.
 - Uploading only the changed parts of a world. A changed world uploads its whole
   `saves` archive again.
-- Leaving out mods that can be downloaded again from their site.
 
 ## Good to know
 

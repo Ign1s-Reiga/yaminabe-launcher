@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::super::pack_files::{
-    align_states, disabled_path, installed_entries, override_paths, pack_files_file, path_key,
+    align_states, disabled_path, installed_entries, is_kept, override_paths, pack_files_file, path_key,
     remove_dropped, safe_destination, settle_entry, untracked_files, write_untracked_files,
     ModStates,
 };
@@ -293,11 +293,12 @@ fn keep_overrides_off(instance_path: &Path, states: &ModStates) -> Result<(), Er
 
 /// Extract the modpack's `overrides/` tree into `instance_path`, overwriting
 /// any file the pack ships and leaving everything else (user saves, configs,
-/// manually-added mods) untouched.
+/// manually-added mods) untouched, and so all in `keep`.
 fn extract_overrides<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     overrides_prefix: &str,
     instance_path: &Path,
+    keep: &[String],
 ) -> Result<(), Error> {
     for i in 0..archive.len() {
         let mut file = archive
@@ -308,7 +309,7 @@ fn extract_overrides<R: std::io::Read + std::io::Seek>(
         let Some(rel) = entry_name.strip_prefix(overrides_prefix) else {
             continue;
         };
-        if rel.is_empty() {
+        if rel.is_empty() || is_kept(rel, keep) {
             continue;
         }
         // Entry names come from an untrusted zip: refuse one that climbs out
@@ -357,6 +358,7 @@ async fn prepare_modpack(
     instance_path: &Path,
     file_id: u32,
     api_key: &str,
+    keep: &[String],
     state: &State<'_, AppState>,
 ) -> Result<PreparedModpack, Error> {
     let http_client = &state.http_client;
@@ -399,6 +401,7 @@ async fn prepare_modpack(
         instance_name,
         instance_path,
         &cache_path,
+        keep,
         state,
     )
     .await;
@@ -418,6 +421,7 @@ async fn prepare_from_cached_zip(
     instance_name: &str,
     instance_path: &Path,
     cache_path: &Path,
+    keep: &[String],
     state: &State<'_, AppState>,
 ) -> Result<PreparedModpack, Error> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(cache_path)?)
@@ -449,7 +453,7 @@ async fn prepare_from_cached_zip(
     let overrides_prefix = format!("{}/", manifest.overrides.trim_end_matches('/'));
     let shipped_overrides = override_paths(&mut archive, &[&overrides_prefix], instance_path)?;
     record_overrides(instance_path, &shipped_overrides)?;
-    extract_overrides(&mut archive, &overrides_prefix, instance_path)?;
+    extract_overrides(&mut archive, &overrides_prefix, instance_path, keep)?;
 
     Ok(PreparedModpack {
         manifest,
@@ -574,6 +578,7 @@ async fn install_by_id(
         instance_path,
         file_id,
         api_key,
+        &[],
         state,
     ).await?;
 
@@ -608,13 +613,15 @@ async fn install_by_id(
 /// the (possibly changed) game + loader, overlay the new `overrides/`, diff the
 /// mod list against the instance's recorded manifest — downloading only new
 /// mods and removing only mods the pack dropped — then update instance metadata.
-/// User-added files (saves, screenshots, manual mods) are never touched.
+/// User-added files (saves, screenshots, manual mods) are never touched, and the
+/// overrides leave all in `keep` alone.
 pub async fn upgrade_modpack(
     app_handle: &tauri::AppHandle,
     id: &str,
     instance_name: &str,
     instance_path: PathBuf,
     source: DownloadSource,
+    keep: &[String],
     state: &State<'_, AppState>,
 ) -> Result<(), Error> {
     let file_id = source
@@ -648,6 +655,7 @@ pub async fn upgrade_modpack(
         &instance_path,
         file_id,
         &api_key,
+        keep,
         state,
     )
     .await;
@@ -810,6 +818,7 @@ async fn install_from_zip(
         instance_name,
         instance_path,
         zip_path,
+        &[],
         state,
     )
     .await?;

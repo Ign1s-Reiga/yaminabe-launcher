@@ -92,21 +92,24 @@ pub async fn install_modpack(
     }
 }
 
+/// Install another version of an instance's modpack over it, or the same one
+/// again. The pack's own files are not written to the files and folders `keep`.
 pub async fn upgrade_modpack(
     app_handle: &tauri::AppHandle,
     id: &str,
     instance_name: &str,
     instance_path: PathBuf,
     source: DownloadSource,
+    keep: &[String],
     state: &State<'_, AppState>,
 ) -> Result<(), Error> {
     match source {
         DownloadSource::CurseForge { .. } => {
-            curseforge::upgrade_modpack(app_handle, id, instance_name, instance_path, source, state)
+            curseforge::upgrade_modpack(app_handle, id, instance_name, instance_path, source, keep, state)
                 .await
         }
         DownloadSource::Modrinth { .. } => {
-            modrinth::upgrade_modpack(app_handle, id, instance_name, instance_path, source, state)
+            modrinth::upgrade_modpack(app_handle, id, instance_name, instance_path, source, keep, state)
                 .await
         }
         DownloadSource::Manual => Err(Error::Unsupported(
