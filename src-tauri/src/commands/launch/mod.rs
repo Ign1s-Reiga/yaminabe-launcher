@@ -74,7 +74,7 @@ pub async fn launch_instance(
     };
     let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
     // A second copy would share the first one's worlds.
-    refuse_while_game_runs(&find_instance_dir(Path::new(&install_dir), &instance_id)?).await?;
+    refuse_while_game_runs(&find_instance_dir(Path::new(&install_dir), &instance_id)?, true).await?;
     let launched = run_launch(app_handle.clone(), instance_id.clone(), launch_mode, launch_anyway, state).await;
     // In the background, as the page need not wait for the upload. It keeps the
     // claim, so nothing else gets at the instance before.

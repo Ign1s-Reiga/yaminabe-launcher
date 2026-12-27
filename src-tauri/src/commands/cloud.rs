@@ -314,7 +314,7 @@ async fn run_sync(
     launching: bool,
 ) -> Result<SyncOutcome, Error> {
     let name = read_json::<InstanceMeta>(instance_meta_file(dir))?.name;
-    refuse_while_game_runs(dir).await?;
+    refuse_while_game_runs(dir, false).await?;
     // The activity dock only hears of a sync that has something to do.
     let reported = AtomicBool::new(false);
     let report = |step: &str| {
