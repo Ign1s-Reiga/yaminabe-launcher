@@ -112,7 +112,7 @@ The choice is stored in the registry, so it is the same on every computer.
 `.launcher/sync.json` remembers the revision this computer last had, and a
 fingerprint (paths, sizes and times) of each folder. For the launcher's own few
 files the content counts instead. The Java path and memory stay as each computer
-has them.
+has them. When it was last played is no change by itself, and the later time is kept.
 
 | Changed here | Newer in the cloud | What happens |
 |---|---|---|
