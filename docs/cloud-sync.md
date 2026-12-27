@@ -155,7 +155,8 @@ has them. When it was last played is no change by itself, and the later time is 
   here wait until the game ends, so that an upload does not hold it up.
 - **After the game ends:** upload what changed.
 - **"Sync now":** the same check by hand, but not while the game runs, also if the
-  launcher was restarted meanwhile. Then it also does not launch a second copy.
+  launcher was restarted meanwhile. Then it also does not launch a second copy. If it
+  cannot be told whether the game runs, nothing is synced, but the game can be launched.
 - **Offline:** the game launches anyway, after waiting at most 10 seconds for each
   answer, and at most 30 for a sync after the last game that finds no connection (without a launch
   that waits, that sync goes on trying for about 3 minutes), with a notice in its log. If both sides changed meanwhile, the next sync

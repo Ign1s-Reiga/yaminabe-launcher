@@ -124,21 +124,28 @@ pub fn clear_own_markers(root: &Path) {
 }
 
 /// Whether the instance's game runs on this computer without this launcher
-/// having started it, as after the launcher crashed. Asking takes a moment. Not
-/// if it cannot be told, which would keep the instance from being played for good.
-fn outlived_launcher(instance_dir: &Path) -> bool {
+/// having started it, as after the launcher crashed, or `None` if that cannot be
+/// told. Asking takes a moment.
+fn outlived_launcher(instance_dir: &Path) -> Option<bool> {
     let marker = marker_file(instance_dir, &crate::computer_name());
-    marker.exists() && game_runs(&marker) == Some(true)
+    if marker.exists() { game_runs(&marker) } else { Some(false) }
 }
 
 /// Refuse to go on while the instance's game runs without this launcher, as it
-/// would be writing its world meanwhile.
-pub async fn refuse_while_game_runs(instance_dir: &Path) -> Result<(), Error> {
+/// would be writing its world meanwhile. `launching` goes on if that cannot be
+/// told, or the instance could never be played again. The launch then replaces
+/// the marker in question, so that a sync works again after the game.
+pub async fn refuse_while_game_runs(instance_dir: &Path, launching: bool) -> Result<(), Error> {
     let dir = instance_dir.to_path_buf();
-    if tokio::task::spawn_blocking(move || outlived_launcher(&dir)).await.map_err(std::io::Error::other)? {
-        return Err(Error::Busy("the game is still running on this computer. Close it, then try again".into()));
-    }
-    Ok(())
+    let why = match tokio::task::spawn_blocking(move || outlived_launcher(&dir)).await.map_err(std::io::Error::other)? {
+        Some(true) => "the game is still running on this computer. Close it, then try again",
+        None if !launching => {
+            "it cannot be told whether the game still runs on this computer, so it is not synced. \
+             Make sure that it is closed, then launch it once and close it again"
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::Busy(why.into()))
 }
 
 /// Whether the game that `marker` names still runs, or `None` if that cannot be told.
@@ -272,8 +279,8 @@ mod tests {
 
     /// The launcher's start clears what a crash left of this computer's, not
     /// the marker of another one, nor one whose game runs or cannot be checked.
-    #[test]
-    fn a_start_clears_only_the_markers_of_ended_games() {
+    #[tokio::test]
+    async fn a_start_clears_only_the_markers_of_ended_games() {
         let root = std::env::temp_dir().join(format!("yaminabe-own-markers-{}", std::process::id()));
         let here = crate::computer_name();
         let there = marker(&format!("not-{here}"), now_ms());
@@ -296,9 +303,14 @@ mod tests {
         let unreadable = left("unreadable", None, None);
         std::fs::write(&unreadable, "{").expect("write");
 
-        assert!(outlived_launcher(&root.join("playing")));
-        for name in ["ended", "none", "nameless", "unreadable"] {
-            assert!(!outlived_launcher(&root.join(name)), "{name}");
+        let expected = [
+            ("playing", Some(true)), ("ended", Some(false)), ("none", Some(false)), ("nameless", None), ("unreadable", None),
+        ];
+        for (name, runs) in expected {
+            assert_eq!(outlived_launcher(&root.join(name)), runs, "{name}");
+            // Only a sync, which would swap or pack the world, needs to be sure.
+            assert_eq!(refuse_while_game_runs(&root.join(name), true).await.is_err(), runs == Some(true), "{name}");
+            assert_eq!(refuse_while_game_runs(&root.join(name), false).await.is_err(), runs != Some(false), "{name}");
         }
         clear_own_markers(&root);
 
