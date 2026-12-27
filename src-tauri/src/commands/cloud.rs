@@ -334,8 +334,8 @@ impl InstanceSync<'_> {
         if done && SyncState::load(self.dir)?.is_pack_missing() {
             reported.store(true, Ordering::Relaxed);
             if let Err(e) = self.restore_pack().await {
-                // The launch is then refused.
-                launches = false;
+                // Without its mods the launch is then refused.
+                launches = launching && !SyncState::load(self.dir)?.are_mods_missing();
                 outcome = Err(e);
             }
         }

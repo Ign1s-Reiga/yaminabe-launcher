@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, installed_entries, owned_names, pack_files_file, path_key, recorded_entry,
+    align_states, installed_entries, is_kept, owned_names, pack_files_file, path_key, recorded_entry,
     relative_path, remove_dropped, safe_destination, settle_entry, target_for, toggle_twin,
     ModStates,
 };
@@ -119,7 +119,8 @@ impl PackSite for Modrinth {
         // Read before anything is written: this is the record of what the instance
         // had, and it is only replaced once the new files are on disk.
         let previous = installed_entries(dir);
-        let installed_before = installed_before(dir, &previous)?;
+        let mut installed_before = installed_before(dir, &previous)?;
+        installed_before.retain(|path| !task.keeps(path));
         let states = ModStates::read(dir, &previous, &installed_before);
         let pack_paths = pack.paths(dir);
         let claimed = pack.claimed(dir);
@@ -147,7 +148,9 @@ impl PackSite for Modrinth {
         // the old instance intact rather than stripped of mods it still lists.
         // Before the overrides, which may put a folder where a dropped file was.
         let installed_paths = with_overrides(synced.paths, &pack.shipped_overrides);
-        let recorded = remove_dropped(dir, &installed_before, installed_paths, &claimed, &synced.kept);
+        let mut recorded = remove_dropped(dir, &installed_before, installed_paths, &claimed, &synced.kept);
+        // They are the pack's too, for an upgrade after they are no longer synced.
+        recorded.append(&mut pack.kept);
 
         job.step("Extracting files");
         let extracted = pack.overrides().extract(dir, task.keep);
@@ -176,8 +179,10 @@ impl PackSite for Modrinth {
         resolved.name(&mut entries);
         // The new pack defines the mod set outright, so the list is replaced rather
         // than merged — a merge would keep rows for jars just deleted.
-        replace_modlist_entries(dir, entries)?;
-        write_json(pack_files_file(dir), &recorded)?;
+        if !task.keeps_mods() {
+            replace_modlist_entries(dir, entries)?;
+            write_json(pack_files_file(dir), &recorded)?;
+        }
 
         let mut meta: InstanceMeta = read_json(instance_meta_file(dir))?;
         meta.description = pack.description();
@@ -203,12 +208,15 @@ struct Pack {
     /// downloads, as it is part of what this version claims, which is what tells a
     /// `.disabled` file of the pack's own from a mod's twin.
     shipped_overrides: Vec<String>,
+    /// What the pack ships but the instance keeps its own of. Neither the index
+    /// nor the overrides above still name it.
+    kept: Vec<String>,
 }
 
 impl Pack {
     async fn open(task: &PackTask<'_>, zip: &Path) -> Result<Self, Error> {
         let mut archive = open_zip(zip)?;
-        let index = read_index(&mut archive)?;
+        let mut index = read_index(&mut archive)?;
         let mc_version = index
             .dependencies
             .get("minecraft")
@@ -216,8 +224,9 @@ impl Pack {
             .ok_or_else(|| Error::Invalid(format!("{INDEX_NAME} names no Minecraft version")))?;
         let (mod_loader, loader_version) = resolve_loader(&index.dependencies);
         let game = task.ensure_game(mc_version, mod_loader, loader_version).await?;
-        let shipped_overrides = Overrides::new(&mut archive, &OVERRIDE_TREES).paths(task.dir)?;
-        Ok(Self { archive, index, game, shipped_overrides })
+        let mut shipped_overrides = Overrides::new(&mut archive, &OVERRIDE_TREES).paths(task.dir)?;
+        let kept = leave_out_kept(&mut index, &mut shipped_overrides, task.dir, task.keep);
+        Ok(Self { archive, index, game, shipped_overrides, kept })
     }
 
     fn overrides(&mut self) -> Overrides<'_, std::fs::File> {
@@ -238,6 +247,20 @@ impl Pack {
         let MrpackIndex { name, summary, .. } = &self.index;
         if summary.is_empty() { name.clone() } else { summary.clone() }
     }
+}
+
+/// Take what the instance keeps out of what the pack ships, and return its paths.
+fn leave_out_kept(
+    index: &mut MrpackIndex,
+    overrides: &mut Vec<String>,
+    instance_path: &Path,
+    keep: &[String],
+) -> Vec<String> {
+    let mut kept = pack_paths(index, instance_path, overrides);
+    kept.retain(|path| is_kept(path, keep));
+    index.files.retain(|file| !is_kept(&file.path, keep));
+    overrides.retain(|path| !is_kept(path, keep));
+    kept
 }
 
 /// What this version installs through its index or its overrides. The index is
@@ -610,6 +633,24 @@ mod upgrade_tests {
             downloads: vec![],
             file_size: 0,
         }
+    }
+
+    /// Neither fetched nor cleared, not even where the pack has no way to fetch it.
+    #[tokio::test]
+    async fn a_file_in_a_synced_folder_is_left_alone() {
+        let dir = temp_dir("synced");
+        std::fs::write(dir.join("mods/a.jar"), "synced").unwrap();
+        let mut index = index_with(indexed("abc"));
+        index.files.push(MrpackFile { path: "resourcepacks/a.zip".to_string(), ..indexed("abc") });
+        let mut overrides = vec!["mods/core.jar".to_string(), "shaderpacks/a.zip".to_string()];
+        let kept = super::leave_out_kept(&mut index, &mut overrides, &dir, &["Mods".to_string()]);
+        assert_eq!(kept, ["mods/a.jar", "mods/core.jar"]);
+        assert_eq!(overrides, ["shaderpacks/a.zip"]);
+
+        let synced = sync(&index, &dir, &HashMap::new(), &ModStates::default(), &HashSet::new()).await.unwrap();
+        assert_eq!(synced.paths, ["resourcepacks/a.zip"]);
+        assert_eq!(std::fs::read_to_string(dir.join("mods/a.jar")).unwrap(), "synced");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

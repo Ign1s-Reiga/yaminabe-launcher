@@ -27,7 +27,7 @@ pub struct SyncState {
     /// it, as after a crash in between.
     pub(super) publishing: Option<Revision>,
     /// Whether this computer still has to download the modpack's version that
-    /// the instance came with, as its mods are not synced.
+    /// the instance came with, for what of it is not synced.
     #[serde(default)]
     pub(super) pack_missing: bool,
 }
@@ -89,10 +89,15 @@ impl SyncState {
         self.synced.as_ref().is_none_or(|synced| synced.manifest.instance.revision < cloud.revision)
     }
 
-    /// Whether the instance's modpack is still to be downloaded. Its worlds would
-    /// lose what the missing mods brought.
+    /// Whether the instance's modpack is still to be downloaded.
     pub fn is_pack_missing(&self) -> bool {
         self.pack_missing
+    }
+
+    /// Whether that download also has to bring the mods, without which the
+    /// instance's worlds would lose what these had added.
+    pub fn are_mods_missing(&self) -> bool {
+        self.pack_missing && !self.folders.as_ref().is_some_and(|folders| folders.has("mods"))
     }
 
     /// Note that the modpack of the instance in `dir` is downloaded.
