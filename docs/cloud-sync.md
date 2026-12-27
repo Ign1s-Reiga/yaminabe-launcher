@@ -155,6 +155,8 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
   and the next sync asks again.
 - A folder the other computer added to the sync never replaces one that exists
   here without asking.
+- With "Other files and folders" synced, those that the chosen version does not have
+  are set aside too. Otherwise the next sync would bring them to every computer.
 - The replaced folders are kept as one backup per instance, in
   `.launcher/sync-backup/`, until the next download.
 - Archives with absolute paths, `..` or links are refused.

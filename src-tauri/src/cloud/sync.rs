@@ -534,6 +534,12 @@ async fn download(
     fs::create_dir_all(&new)?;
     let mut fingerprints = Fingerprints::new();
     let (mut replaced, mut removed) = (Vec::new(), Vec::new());
+    let folders = &manifest.instance.folders;
+    if folders.iter().any(|f| f == OTHER_FOLDERS) {
+        // The next sync would upload what is only here, although not chosen.
+        let only_here = |path: &&String| is_other(path) && !folders.iter().any(|f| f.eq_ignore_ascii_case(path));
+        removed.extend(current.keys().filter(only_here).cloned());
+    }
     for path in synced_paths(&manifest.instance.folders) {
         let Some(archive) = archive_of(manifest, &path) else {
             if current.contains_key(&path) {
@@ -1249,6 +1255,15 @@ mod tests {
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
         assert!(!desktop.0.join("kubejs").exists());
+
+        // One that only the version not chosen has goes to the backup.
+        laptop.write("scripts/a.zs", "laptop");
+        desktop.write("saves/World/level.dat", "day 2");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert!(!laptop.0.join("scripts").exists());
+        assert_eq!(laptop.backup("scripts/a.zs").unwrap(), "laptop");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
 
         // Not chosen any more, they stay on every computer as they are.
         save_settings(&desktop.0, None, Some(vec!["saves".into()])).unwrap();
