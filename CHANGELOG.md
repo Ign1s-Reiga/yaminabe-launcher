@@ -3,6 +3,25 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.7.2 — 2026-12-27
+
+- Cloud Sync now includes worlds, mods, config, resource packs, shader packs,
+  screenshots, `options.txt` and the other files directly in an instance's
+  folder. Other folders, such as `kubejs`, are left out until you tick them.
+  Instances that were synced before keep their folders.
+- Settings → Cloud Sync has a list of folders to leave out at first.
+- An instance from a modpack leaves its mods and resource packs out of the sync
+  at first. Another computer downloads them from CurseForge or Modrinth.
+- The launcher warns before a launch if another computer has not finished
+  uploading the instance.
+- The sync after a game no longer gives up after one slow answer.
+- A folder that is a link to another place is left out of the sync for every
+  computer.
+- Fix: a sync could go ahead while the game was still running after the
+  launcher closed unexpectedly.
+- Fix: renaming a folder only in upper and lower case made every sync see a
+  change.
+
 ## 1.7.1 — 2026-12-27
 
 - Fix: after the launcher closed unexpectedly, a synced instance could refuse to
