@@ -606,7 +606,8 @@ fn records(dir: &Path) -> Result<BTreeSet<String>, Error> {
     Ok(names)
 }
 
-/// Another computer's Java path and memory may not fit this one.
+/// Another computer's Java path and memory may not fit this one, and it may have
+/// been played there earlier than here.
 fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
     let mut meta: InstanceMeta = read_json(instance_meta_file(new))?;
     if meta.id != own.id {
@@ -614,6 +615,7 @@ fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<(), Error> {
     }
     meta.jre_path = own.jre_path.clone();
     meta.ram_mb = own.ram_mb;
+    meta.last_played = meta.last_played.max(own.last_played);
     write_json(instance_meta_file(new), &meta)
 }
 
@@ -741,14 +743,15 @@ fn fingerprints(dir: &Path, paths: &BTreeSet<String>) -> Result<Fingerprints, Er
 /// A hash that changes with the file or folder `name`, or `None` without one.
 /// Reading whole worlds would take too long, so it goes by sizes and times. The
 /// launcher's records are few, and are often saved without a change, so there
-/// the content counts, without what belongs to this computer.
+/// the content counts, without what belongs to this computer and when it was
+/// last played, which also a launch that failed changes.
 fn fingerprint(dir: &Path, name: &str) -> Result<Option<String>, Error> {
     let mut listing = String::new();
     if name == LAUNCHER_DIR {
         for record in records(dir)? {
             let bytes = if record == "instance.json" {
                 let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
-                serde_json::to_vec(&InstanceMeta { jre_path: String::new(), ram_mb: 0, ..meta })?
+                serde_json::to_vec(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?
             } else {
                 fs::read(dir.join(LAUNCHER_DIR).join(&record))?
             };
@@ -1069,13 +1072,16 @@ mod tests {
         let (desktop, laptop) = in_step("own-settings", &fake).await;
         laptop.set_meta(|m| (m.ram_mb, m.jre_path) = (2048, "C:/laptop/java.exe".into()));
         laptop.write(".launcher/running-LAPTOP.json", "{}");
+        // As by a launch that failed before the game.
+        laptop.set_meta(|m| m.last_played = Some(5));
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
-        desktop.set_meta(|m| m.description = "new".into());
+        desktop.set_meta(|m| (m.description, m.last_played) = ("new".into(), Some(3)));
         desktop.write(".launcher/modlist.json", "[]");
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         let meta = laptop.meta();
         assert_eq!((meta.description.as_str(), meta.ram_mb, meta.jre_path.as_str()), ("new", 2048, "C:/laptop/java.exe"));
+        assert_eq!(meta.last_played, Some(5), "the later one");
         assert_eq!(laptop.read(".launcher/modlist.json").unwrap(), "[]");
         assert!(laptop.0.join(".launcher/running-LAPTOP.json").exists());
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
