@@ -106,9 +106,12 @@ launcher that does not know the `format` stops, and asks for an update.
 
 | At first | Folders |
 |---|---|
-| On | `saves`, `config`, `mods`, `resourcepacks`, `screenshots` |
-| Off | everything else, such as `shaderpacks`, `options.txt` and a modpack's `kubejs` |
-| Never | `logs`, `crash-reports`, caches, links |
+| On | `saves`, `mods`, `config`, `resourcepacks`, `shaderpacks`, `screenshots`, `options.txt`, and the other files directly in the instance's folder as one choice |
+| Off | every other folder, such as a modpack's `kubejs` |
+| Never | `logs`, `crash-reports`, `*.log`, caches, links |
+
+In the list of folders the other files stand as `*`, and also by name, as each has its
+own archive. A file that is new since the last sync is so included by itself.
 
 An instance installed from a modpack also leaves out `mods` and `resourcepacks` at
 first. Each computer gets them from CurseForge or Modrinth instead: after a download
@@ -126,8 +129,8 @@ files that are not the instance's. The first sync of a computer that has one tak
 folder out of the instance's list, for every computer. It is not taken for deleted: the
 others keep theirs. A link deeper inside a folder stops the upload with a message.
 
-Up to 1.7.1 all others were one choice, `*`, and also in the list by name. An instance
-synced then keeps the folders named there, and folders new since are left out.
+Up to 1.7.1 `*` also stood for all other folders. An instance synced then keeps the
+folders named in its list, and folders new since are left out.
 
 Without `mods`, each computer keeps its own mod list and record of the modpack's files.
 They then also are no change to sync.
@@ -182,7 +185,10 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
   one, so that nobody else has to choose. If that fails, the download still counts,
   and the next sync asks again.
 - A folder the other computer added to the sync never replaces one that exists
-  here without asking.
+  here without asking. If it added the other files, the launcher also asks about those
+  that only this computer has.
+- With the other files synced, those that the chosen version does not have are set aside
+  too. Otherwise the next sync would bring them to every computer.
 - The replaced folders are kept as one backup per instance, in
   `.launcher/sync-backup/`, until the next download.
 - Archives with absolute paths, `..` or links are refused.
