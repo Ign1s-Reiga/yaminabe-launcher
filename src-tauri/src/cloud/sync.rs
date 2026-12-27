@@ -78,6 +78,10 @@ struct Revision {
 
 type Fingerprints = BTreeMap<String, String>;
 
+/// The fingerprint of a synced folder that is a link here. It leads to files that
+/// are not the instance's, so it stays as it is, and so does the cloud's archive.
+const LINK: &str = "link";
+
 impl Revision {
     /// The archive of `path`, if `path` is still as it was in this revision.
     fn unchanged(&self, path: &str, current: &Fingerprints) -> Option<&ArchiveRef> {
@@ -451,6 +455,11 @@ async fn upload(
     let mut fingerprints = Fingerprints::new();
     for path in synced_paths(&state.folders) {
         let Some(fingerprint) = current.get(&path) else { continue };
+        if fingerprint == LINK {
+            archives.extend(newest.iter().find_map(|m| archive_of(m, &path)).cloned());
+            fingerprints.insert(path, fingerprint.clone());
+            continue;
+        }
         // Only the newest revision's archives are sure not to be cleaned away.
         let known = synced
             .and_then(|s| s.unchanged(&path, current))
@@ -542,9 +551,13 @@ async fn download(
     if folders.iter().any(|f| f == OTHER_FOLDERS) {
         // The next sync would upload what is only here, although not chosen.
         let only_here = |path: &&String| is_other(path) && !folders.iter().any(|f| f.eq_ignore_ascii_case(path));
-        removed.extend(current.keys().filter(only_here).cloned());
+        removed.extend(current.keys().filter(only_here).filter(|path| current[*path] != LINK).cloned());
     }
     for path in synced_paths(&manifest.instance.folders) {
+        if current.get(&path).is_some_and(|f| f == LINK) {
+            fingerprints.insert(path, LINK.to_string());
+            continue;
+        }
         let Some(archive) = archive_of(manifest, &path) else {
             if current.contains_key(&path) {
                 removed.push(path);
@@ -770,6 +783,7 @@ fn fingerprint(dir: &Path, name: &str) -> Result<Option<String>, Error> {
     } else {
         match fs::symlink_metadata(dir.join(name)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_symlink() => return Ok(Some(LINK.to_string())),
             meta => list(&dir.join(name), name, &meta?, &mut listing)?,
         }
     }
@@ -1284,6 +1298,42 @@ mod tests {
         assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
         assert!(!laptop.0.join("scripts").exists());
         assert_eq!(laptop.backup("scripts/b.zs").unwrap(), "laptop");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+
+    /// A link needs no rights as a junction on Windows.
+    fn link(to: &Path, at: &Path) {
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_linked_folder_stays_and_does_not_stop_the_sync() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("link", &fake).await;
+        let shared = Computer::new("link", "shared");
+        shared.write("a.jar", "shared");
+        fs::remove_dir_all(laptop.0.join("mods")).unwrap();
+        link(&shared.0, &laptop.0.join("mods"));
+        laptop.write("saves/World/level.dat", "day 2");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(desktop.read("saves/World/level.dat").unwrap(), "day 2");
+        assert_eq!(desktop.read("mods/a.jar").unwrap(), "a", "the cloud's mods stay");
+
+        desktop.write("mods/a.jar", "newer");
+        desktop.write("saves/World/level.dat", "day 3");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 3");
+        assert_eq!(laptop.read("mods/a.jar").unwrap(), "shared");
+        assert_eq!(shared.read("a.jar").unwrap(), "shared");
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
     }
 

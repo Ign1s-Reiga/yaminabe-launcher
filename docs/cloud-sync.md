@@ -102,6 +102,9 @@ launcher that does not know the `format` stops, and asks for an update.
 | Off | `screenshots`, `backups` |
 | Never | `logs`, `crash-reports`, caches, links in the instance's top folder |
 
+A link stays as it is, and the cloud keeps the archive that another computer uploaded
+for that folder. A link deeper inside a folder still stops the upload with a message.
+
 The others are what a modpack brings beside the usual folders, such as `kubejs` and
 `defaultconfigs`. Without them a world can lose its items. In the list of folders
 they stand as `*`, and also by name, as each still has its own archive.
