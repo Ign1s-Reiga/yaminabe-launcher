@@ -20,9 +20,9 @@ pub struct DriveAccount {
     pub limit: Option<u64>,
 }
 
-/// Stands in a list of synced folders for all those that have no entry of their
-/// own to choose, such as a modpack's `kubejs`. No file can have this name.
-pub const OTHER_FOLDERS: &str = "*";
+/// Stands in a list of synced folders for all files directly in the instance's
+/// folder that have no entry of their own to choose. No file can have this name.
+pub const OTHER_FILES: &str = "*";
 
 /// An instance in the launcher's cloud folder, as the registry lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ pub struct CloudInstance {
     pub game_version: String,
     pub mod_loader: ModLoader,
     /// The files and folders of the instance that are synced. With
-    /// [`OTHER_FOLDERS`] the others are also named one by one.
+    /// [`OTHER_FILES`] those files are also named one by one.
     pub folders: Vec<String>,
     /// Raised by one with each upload.
     pub revision: u64,
@@ -52,11 +52,13 @@ pub struct SyncSettings {
     pub last: Option<CloudInstance>,
 }
 
-/// A file or folder of an instance that can be synced, or [`OTHER_FOLDERS`].
+/// A file or folder of an instance that can be synced, or [`OTHER_FILES`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncFolder {
     pub name: String,
     pub chosen: bool,
+    /// Whether it leads to files outside the instance, so it is never synced.
+    pub link: bool,
     /// In bytes, or `None` while the instance has none.
     pub size: Option<u64>,
 }

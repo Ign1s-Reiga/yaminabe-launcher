@@ -106,11 +106,9 @@ pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccou
 
 #[tauri::command(async)]
 pub fn get_sync_settings(id: String, state: State<'_, AppState>) -> Result<SyncSettings, Error> {
-    let (install_dir, sync_all) = {
-        let settings = state.settings.read().unwrap();
-        (settings.instance_install_dir.clone(), settings.sync_all)
-    };
-    sync::settings(&find_instance_dir(Path::new(&install_dir), &id)?, sync_all)
+    let settings = state.settings.read().unwrap().clone();
+    let dir = find_instance_dir(Path::new(&settings.instance_install_dir), &id)?;
+    sync::settings(&dir, settings.sync_all, &settings.sync_excluded)
 }
 
 /// Change whether an instance is synced, or which of its folders.
@@ -131,6 +129,18 @@ pub fn save_sync_settings(
 pub fn set_sync_all(on: bool, state: State<'_, AppState>) -> Result<(), Error> {
     let mut current = state.settings.write().unwrap();
     let settings = AppSettings { sync_all: on, ..current.clone() };
+    write_json(settings_path(), &settings)?;
+    *current = settings;
+    Ok(())
+}
+
+/// Set which folders an instance leaves out of its sync until the user chooses
+/// others in its own settings.
+#[tauri::command(async)]
+pub fn set_sync_excluded(folders: Vec<String>, state: State<'_, AppState>) -> Result<(), Error> {
+    sync::check_folders(&folders)?;
+    let mut current = state.settings.write().unwrap();
+    let settings = AppSettings { sync_excluded: folders, ..current.clone() };
     write_json(settings_path(), &settings)?;
     *current = settings;
     Ok(())
@@ -286,7 +296,8 @@ async fn run_sync(
         reported.store(true, Ordering::Relaxed);
         emit_progress(app, id, &name, step, false, None);
     };
-    let outcome = sync::sync(cloud, dir, keep, launching, &report).await;
+    let excluded = app.state::<AppState>().settings.read().unwrap().sync_excluded.clone();
+    let outcome = sync::sync(cloud, dir, &excluded, keep, launching, &report).await;
     // After a sync that failed the mark stays: this computer may have something
     // that the others do not.
     if matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_))) {

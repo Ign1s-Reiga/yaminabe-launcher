@@ -98,18 +98,27 @@ launcher that does not know the `format` stops, and asks for an update.
 
 | At first | Folders |
 |---|---|
-| On | `saves`, `config`, `mods`, `resourcepacks`, `shaderpacks`, `options.txt`, and all others as one choice, "Other files and folders" |
-| Off | `screenshots`, `backups` |
-| Never | `logs`, `crash-reports`, caches, links in the instance's top folder |
+| On | `saves`, `mods`, `config`, `resourcepacks`, `shaderpacks`, `screenshots`, `options.txt`, and the other files directly in the instance's folder as one choice |
+| Off | every other folder, such as a modpack's `kubejs` |
+| Never | `logs`, `crash-reports`, `*.log`, caches, links |
 
-A link stays as it is, and the cloud keeps the archive that another computer uploaded
-for that folder. A link deeper inside a folder still stops the upload with a message.
+In the list of folders the other files stand as `*`, and also by name, as each has its
+own archive. A file that is new since the last sync is so included by itself.
 
-The others are what a modpack brings beside the usual folders, such as `kubejs` and
-`defaultconfigs`. Without them a world can lose its items. In the list of folders
-they stand as `*`, and also by name, as each still has its own archive.
+Settings → Cloud Sync has a list of folders to leave out at first as well. It counts
+until the user chooses an instance's folders, or it was synced. What is left out stays
+as it is on each computer.
+
+A folder that is a link (a shortcut that acts as a folder, such as a junction) leads to
+files that are not the instance's. The first sync of a computer that has one takes the
+folder out of the instance's list, for every computer. It is not taken for deleted: the
+others keep theirs. A link deeper inside a folder stops the upload with a message.
+
+Up to 1.7.1 `*` also stood for all other folders. An instance synced then keeps the
+folders named in its list, and folders new since are left out.
 
 Without `mods`, each computer keeps its own mod list and record of the modpack's files.
+They then also are no change to sync.
 
 The choice is stored in the registry, so it is the same on every computer.
 
@@ -160,10 +169,10 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
   one, so that nobody else has to choose. If that fails, the download still counts,
   and the next sync asks again.
 - A folder the other computer added to the sync never replaces one that exists
-  here without asking. If it added "Other files and folders", the launcher also asks
-  about those that only this computer has.
-- With "Other files and folders" synced, those that the chosen version does not have
-  are set aside too. Otherwise the next sync would bring them to every computer.
+  here without asking. If it added the other files, the launcher also asks about those
+  that only this computer has.
+- With the other files synced, those that the chosen version does not have are set aside
+  too. Otherwise the next sync would bring them to every computer.
 - The replaced folders are kept as one backup per instance, in
   `.launcher/sync-backup/`, until the next download.
 - Archives with absolute paths, `..` or links are refused.

@@ -116,6 +116,9 @@ pub struct AppSettings {
     /// Whether an instance is synced that has no choice of its own.
     #[serde(default)]
     pub sync_all: bool,
+    /// Folders that an instance leaves out of its sync until the user chooses.
+    #[serde(default)]
+    pub sync_excluded: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -129,6 +132,7 @@ impl Default for AppSettings {
             window_height: 0,
             last_played_instance_id: String::new(),
             sync_all: false,
+            sync_excluded: Vec::new(),
         }
     }
 }

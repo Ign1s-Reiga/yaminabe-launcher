@@ -47,6 +47,7 @@ pub fn SettingsPage() -> impl IntoView {
             // Not editable here: the backend keeps the saved ones.
             last_played_instance_id: String::new(),
             sync_all: false,
+            sync_excluded: Vec::new(),
         };
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
