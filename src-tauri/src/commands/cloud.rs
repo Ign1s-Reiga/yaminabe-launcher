@@ -16,7 +16,7 @@ use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
 use crate::cloud::google::{self, GoogleClient};
 use crate::cloud::registry::CloudFolder;
-use crate::cloud::sync;
+use crate::cloud::sync::{self, LAUNCH_ANSWER_TIMEOUT, answer_within};
 use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name,
 };
@@ -29,9 +29,9 @@ const REFRESH_ENTRY: &str = "google_drive:refresh";
 /// How long the browser's sign-in page may stay unanswered.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// How long a launch waits to hear what Google Drive has. A download it then
-/// starts may take longer.
-const LAUNCH_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the sync after a game waits for a connection. The next launch of the
+/// instance waits for it.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A stored entry, or `None` where there is none.
 fn read_optional(entry: &str) -> Result<Option<String>, Error> {
@@ -182,9 +182,7 @@ pub async fn prepare_launch(
         Ok::<_, Error>((cloud, markers))
     };
     // Without a connection the game must not wait for all the repeats.
-    let (cloud, markers) = tokio::time::timeout(LAUNCH_CHECK_TIMEOUT, check)
-        .await
-        .map_err(|_| Error::Cloud("it did not answer in time.".into()))??;
+    let (cloud, markers) = answer_within(LAUNCH_ANSWER_TIMEOUT, check).await?;
     if let Some(marker) = last_elsewhere(markers) {
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
@@ -235,7 +233,7 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
     emit_progress(&app, &id, &name, "Checking for changes", false, None);
     let outcome = async {
         let drive = drive(&state)?;
-        let cloud = CloudFolder::open(&drive).await?;
+        let cloud = answer_within(CONNECT_TIMEOUT, CloudFolder::open(&drive)).await?;
         run_sync(&app, &cloud, &dir, &id, None, false).await
     }
     .await;
@@ -252,12 +250,10 @@ async fn unmark_running(state: &AppState, ids: &[String]) {
             cloud.set_running(id, &crate::computer_name(), false).await?;
             state.marked_running.lock().unwrap().remove(id);
         }
-        Ok::<_, Error>(())
+        Ok(())
     };
-    match tokio::time::timeout(LAUNCH_CHECK_TIMEOUT, unmark).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => warn!("cannot tell other computers that nothing runs here: {e}"),
-        Err(_) => warn!("cannot tell other computers that nothing runs here: no answer in time"),
+    if let Err(e) = answer_within(LAUNCH_ANSWER_TIMEOUT, unmark).await {
+        warn!("cannot tell other computers that nothing runs here: {e}");
     }
 }
 
@@ -299,7 +295,9 @@ async fn run_sync(
         if launching {
             marked.lock().unwrap().insert(id.to_string());
         }
-        match cloud.set_running(id, &crate::computer_name(), launching).await {
+        let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
+        let computer = crate::computer_name();
+        match answer_within(limit, cloud.set_running(id, &computer, launching)).await {
             Ok(()) if !launching => { marked.lock().unwrap().remove(id); }
             Ok(()) => {}
             Err(e) => warn!("cannot tell other computers whether '{name}' runs here: {e}"),
