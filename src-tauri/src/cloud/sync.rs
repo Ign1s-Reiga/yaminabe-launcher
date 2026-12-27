@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{
-    CloudInstance, InstanceMeta, SyncChoice, SyncFolder, SyncOutcome, SyncSettings,
+    CloudInstance, InstanceMeta, OTHER_FILES, SyncChoice, SyncFolder, SyncOutcome, SyncSettings,
 };
 use yaminabe_launcher_shared::error::Error;
 use super::drive::Target;
@@ -18,15 +18,17 @@ use crate::commands::launch::now_ms;
 use crate::http_utils::sha1_hex;
 use crate::json::{read_json, read_json_or_default, replace_file, write_json};
 
-/// What an instance syncs until the user chooses otherwise. All else is left out.
-const DEFAULT_FOLDERS: [&str; 5] = ["saves", "config", "mods", "resourcepacks", "screenshots"];
+/// What an instance syncs until the user chooses otherwise: the folders that
+/// Minecraft and its mod loaders know by name, and the files beside them.
+const DEFAULT_FOLDERS: [&str; 8] =
+    ["saves", "mods", "config", "resourcepacks", "shaderpacks", "screenshots", "options.txt", OTHER_FILES];
 
 /// Of these, what a modpack's own download brings to each computer.
 const FROM_PACK: [&str; 2] = ["mods", "resourcepacks"];
 
-/// Up to 1.7.1 this stood in a list of folders for "all others", which the list
-/// then also named one by one. Now only the names count.
-const ALL_OTHERS: &str = "*";
+/// The same up to 1.7.1, where [`OTHER_FILES`] also stood for all other folders.
+const OLD_DEFAULT_FOLDERS: [&str; 7] =
+    ["saves", "config", "mods", "resourcepacks", "shaderpacks", "options.txt", OTHER_FILES];
 
 /// What no other computer has a use for, so it is not offered. The launcher
 /// itself moves an `instance.json` away.
@@ -61,7 +63,9 @@ struct SyncState {
     /// Whether the user switched this instance's sync on or off. Without a choice
     /// the launcher's setting for all instances counts.
     enabled: Option<bool>,
-    /// The files and folders to sync, once the user chose them or they were synced.
+    /// The files and folders to sync, once the user chose them or they were
+    /// synced. With [`OTHER_FILES`] also the names of those files at the last
+    /// sync, so that one deleted since is known.
     folders: Option<Vec<String>>,
     /// The revision this computer last had in common with the cloud.
     synced: Option<Revision>,
@@ -249,19 +253,32 @@ async fn sync_instance(
         }
     }
 
-    let folders = without_links(dir, state.folders(&meta, excluded));
+    let mut folders = without_links(dir, state.folders(&meta, excluded));
+    if has(&folders, OTHER_FILES) {
+        folders.extend(other_files(dir)?);
+        let mut seen = HashSet::new();
+        folders.retain(|name| seen.insert(name.to_lowercase()));
+        in_order(&mut folders);
+    }
     let mut paths = synced_paths(&folders);
     for manifest in &newest {
         check_manifest(manifest, &meta.id)?;
-        paths.extend(synced_paths(&without_links(dir, named(&manifest.instance.folders))));
+        paths.extend(synced_paths(&without_links(dir, manifest.instance.folders.clone())));
+        // Also those that only this computer has, or a download would mix them in unasked.
+        if has(&manifest.instance.folders, OTHER_FILES) {
+            let mut there = other_files(dir)?;
+            there.retain(|name| !paths.iter().any(|path| path.eq_ignore_ascii_case(name)));
+            paths.extend(there);
+        }
     }
     let current = {
-        let (dir, paths, with_mods) = (dir.to_path_buf(), paths.clone(), has_mods(&folders));
+        let (dir, paths, with_mods) = (dir.to_path_buf(), paths.clone(), has(&folders, "mods"));
         blocking(move || fingerprints(&dir, &paths, with_mods)).await?
     };
     // A folder new in the cloud also counts as changed if this computer has one.
     let changed = state.synced.as_ref().is_none_or(|synced| {
-        named(&synced.manifest.instance.folders) != folders
+        synced_paths(&synced.manifest.instance.folders) != synced_paths(&folders)
+            || has(&synced.manifest.instance.folders, OTHER_FILES) != has(&folders, OTHER_FILES)
             || paths.iter().any(|path| current.get(path) != synced.fingerprints.get(path))
     });
     state.folders = Some(folders);
@@ -322,12 +339,10 @@ fn state_file(dir: &Path) -> std::path::PathBuf {
 
 fn load_state(dir: &Path) -> Result<SyncState, Error> {
     let state = read_json_or_default(state_file(dir)).and_then(|mut state: SyncState| {
-        if let Some(folders) = &mut state.folders {
-            let had_others = folders.iter().any(|f| f == ALL_OTHERS);
-            folders.retain(|f| f != ALL_OTHERS);
+        if let Some(folders) = &state.folders {
             check_folders(folders)?;
-            // Never synced, so these were only what 1.7.1 began with.
-            if had_others && state.synced.is_none() && state.publishing.is_none() {
+            // Never synced, so this is only what 1.7.1 began with.
+            if *folders == OLD_DEFAULT_FOLDERS && state.synced.is_none() && state.publishing.is_none() {
                 state.folders = None;
             }
         }
@@ -354,16 +369,28 @@ pub fn settings(dir: &Path, sync_all: bool, excluded: &[String]) -> Result<SyncS
     let chosen = state.folders(&read_json(instance_meta_file(dir))?, excluded);
     let mut names = chosen.clone();
     names.extend(DEFAULT_FOLDERS.map(String::from));
-    names.extend(offered(dir)?);
+    names.extend(folders_in(dir)?);
+    let others = other_files(dir)?;
+    names.retain(|name| !others.contains(name));
     // The chosen names come first, so a folder in another case is not a second one.
     let mut seen = HashSet::new();
     names.retain(|name| seen.insert(name.to_lowercase()));
     in_order(&mut names);
+    // For the user the rest comes last.
+    names.sort_by_key(|name| name == OTHER_FILES);
+    let mut others_size = None;
+    for name in &others {
+        *others_size.get_or_insert(0) += size(&dir.join(name))?.unwrap_or(0);
+    }
     let folders = names
         .into_iter()
         .map(|name| {
             let link = is_link(&dir.join(&name));
-            let size = if link { None } else { size(&dir.join(&name))? };
+            let size = match name.as_str() {
+                OTHER_FILES => others_size,
+                _ if link => None,
+                name => size(&dir.join(name))?,
+            };
             Ok(SyncFolder { chosen: !link && chosen.contains(&name), link, size, name })
         })
         .collect::<Result<_, Error>>()?;
@@ -402,16 +429,33 @@ pub fn save_settings(dir: &Path, enabled: Option<bool>, folders: Option<Vec<Stri
     save_state(dir, &state)
 }
 
-/// The files and folders in `dir` that the user can choose to sync.
-fn offered(dir: &Path) -> Result<Vec<String>, Error> {
+/// The names in `dir` of the kind that `wanted` says, without what is never synced.
+fn names_in(dir: &Path, wanted: impl Fn(fs::FileType) -> bool) -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
         let never = NEVER_SYNCED.iter().any(|never| never.eq_ignore_ascii_case(&name));
-        if !never && is_plain_name(&name) && !is_launcher_dir(&name) {
+        if !never && is_plain_name(&name) && !is_launcher_dir(&name) && wanted(entry.file_type()?) {
             names.push(name);
         }
     }
+    Ok(names)
+}
+
+/// The folders in `dir` that the user can choose to sync, and the links.
+fn folders_in(dir: &Path) -> Result<Vec<String>, Error> {
+    names_in(dir, |kind| !kind.is_file())
+}
+
+/// The names of the instance's [`OTHER_FILES`]. Logs, as Java writes one when it
+/// crashes, are of no use elsewhere.
+fn other_files(dir: &Path) -> Result<Vec<String>, Error> {
+    let mut names = names_in(dir, |kind| kind.is_file())?;
+    names.retain(|name| {
+        let is_known = DEFAULT_FOLDERS.iter().any(|known| known.eq_ignore_ascii_case(name));
+        !is_known && !name.to_ascii_lowercase().ends_with(".log")
+    });
     Ok(names)
 }
 
@@ -427,13 +471,8 @@ fn without_links(dir: &Path, mut folders: Vec<String>) -> Vec<String> {
     folders
 }
 
-/// The folders that a manifest's list names.
-fn named(folders: &[String]) -> Vec<String> {
-    folders.iter().filter(|f| *f != ALL_OTHERS).cloned().collect()
-}
-
-fn has_mods(folders: &[String]) -> bool {
-    folders.iter().any(|f| f == "mods")
+fn has(folders: &[String], name: &str) -> bool {
+    folders.iter().any(|f| f == name)
 }
 
 /// The usual folders first, then by name. Always the same order, as another one
@@ -460,7 +499,7 @@ fn size(path: &Path) -> Result<Option<u64>, Error> {
 
 /// The folders to sync, and always the launcher's record of the instance.
 fn synced_paths(folders: &[String]) -> BTreeSet<String> {
-    folders.iter().cloned().chain([LAUNCHER_DIR.to_string()]).collect()
+    folders.iter().filter(|f| *f != OTHER_FILES).cloned().chain([LAUNCHER_DIR.to_string()]).collect()
 }
 
 /// Refuse a manifest that is not about the instance `id`.
@@ -468,14 +507,14 @@ fn check_manifest(manifest: &Manifest, id: &str) -> Result<(), Error> {
     if manifest.instance.id != id {
         return Err(Error::Invalid(format!("the cloud's copy belongs to another instance, '{}'", manifest.instance.name)));
     }
-    check_folders(&named(&manifest.instance.folders))
+    check_folders(&manifest.instance.folders)
 }
 
 /// Refuse folders that would lead out of the instance, into the
 /// launcher's own folder, or to the same place twice.
 pub fn check_folders(folders: &[String]) -> Result<(), Error> {
     let mut seen = HashSet::new();
-    let is_bad = |f: &str| !is_plain_name(f) || is_launcher_dir(f);
+    let is_bad = |f: &str| f != OTHER_FILES && (!is_plain_name(f) || is_launcher_dir(f));
     match folders.iter().find(|f| is_bad(f) || !seen.insert(f.to_lowercase())) {
         Some(folder) => Err(Error::Invalid(format!("the list of folders to sync holds '{folder}'"))),
         None => Ok(()),
@@ -597,7 +636,12 @@ async fn download(
     fs::create_dir_all(&new)?;
     let mut fingerprints = Fingerprints::new();
     let (mut replaced, mut removed) = (Vec::new(), Vec::new());
-    let folders = without_links(dir, named(&manifest.instance.folders));
+    let folders = without_links(dir, manifest.instance.folders.clone());
+    if has(&folders, OTHER_FILES) {
+        // The next sync would upload what is only here, although not chosen.
+        let only_here = |name: &String| current.contains_key(name) && !folders.iter().any(|f| f.eq_ignore_ascii_case(name));
+        removed.extend(other_files(dir)?.into_iter().filter(only_here));
+    }
     let mut pack_missing = state.pack_missing;
     for path in synced_paths(&folders) {
         let Some(archive) = archive_of(manifest, &path) else {
@@ -635,16 +679,16 @@ async fn download(
         // The folder itself stays, as it also holds what is this computer's own.
         let meta = keep_own_settings(own, &staging.join("new"))?;
         pack_missing |= meta.origin.is_managed() && meta.origin != own.origin;
-        if !has_mods(&folders) {
+        if !has(&folders, "mods") {
             keep_own_mod_records(dir, &staging.join("new"))?;
         }
-        fingerprints.insert(path, records_fingerprint(&staging.join("new"), has_mods(&folders))?);
+        fingerprints.insert(path, records_fingerprint(&staging.join("new"), has(&folders, "mods"))?);
         let arrived = records(&staging.join("new"))?;
         let outdated = records(dir)?.into_iter().filter(|name| !arrived.contains(name));
         removed.extend(outdated.map(|name| format!("{LAUNCHER_DIR}/{name}")));
         replaced.extend(arrived.iter().map(|name| format!("{LAUNCHER_DIR}/{name}")));
     }
-    pack_missing &= !has_mods(&folders);
+    pack_missing &= !has(&folders, "mods");
     let state = SyncState {
         enabled: state.enabled,
         folders: Some(folders),
@@ -1309,7 +1353,7 @@ mod tests {
         assert_eq!(names(&desktop, true), DEFAULT_FOLDERS);
         assert!(names(&desktop, false).is_empty(), "neither the logs nor the launcher's folder");
         let sizes: Vec<Option<u64>> = settings(&desktop.0, false, &[]).unwrap().folders.iter().map(|f| f.size).collect();
-        assert_eq!(sizes, [Some(5), None, Some(1), None, Some(5)]);
+        assert_eq!(sizes, [Some(5), Some(1), None, None, None, Some(5), None, None]);
 
         // On without a choice only through the setting for all instances.
         let enabled = |all| settings(&desktop.0, all, &[]).unwrap().enabled;
@@ -1337,18 +1381,17 @@ mod tests {
     async fn only_chosen_folders_are_synced() {
         let fake = FakeDrive::start().await;
         let (desktop, laptop) = in_step("others", &fake).await;
-        for path in ["kubejs/a.js", "options.txt", "Logs/x.log", "instance.json"] {
+        for path in ["kubejs/a.js", "Logs/x.log", "instance.json", "hs_err_pid1.log"] {
             desktop.write(path, "12345");
         }
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
         let offered: Vec<String> = settings(&desktop.0, false, &[]).unwrap().folders.into_iter().map(|f| f.name).collect();
-        assert_eq!(offered, ["saves", "config", "mods", "resourcepacks", "screenshots", "kubejs", "options.txt"]);
+        assert_eq!(offered, [&DEFAULT_FOLDERS[..7], &["kubejs", OTHER_FILES]].concat());
 
         save_settings(&desktop.0, None, Some(vec!["saves".into(), "kubejs".into()])).unwrap();
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(laptop.read("kubejs/a.js").unwrap(), "12345");
-        assert_eq!(laptop.read("options.txt"), None);
 
         // Another case is no change on a system that ignores it.
         if cfg!(windows) {
@@ -1367,7 +1410,7 @@ mod tests {
             folders.into_iter().filter(|f| f.chosen).map(|f| f.name).collect()
         };
         save_settings(&computer.0, Some(true), None).unwrap();
-        assert_eq!(chosen(), ["saves", "config", "resourcepacks"]);
+        assert_eq!(chosen(), ["saves", "config", "resourcepacks", "shaderpacks", "options.txt", OTHER_FILES]);
         save_settings(&computer.0, None, Some(vec!["mods".into()])).unwrap();
         assert_eq!(chosen(), ["mods"]);
     }
@@ -1382,7 +1425,7 @@ mod tests {
             desktop.write(path, "1");
         }
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
-        assert_eq!(synced_folders(&desktop.0).unwrap(), ["saves", "config", "screenshots"]);
+        assert_eq!(synced_folders(&desktop.0).unwrap(), [&DEFAULT_FOLDERS[..1], &DEFAULT_FOLDERS[2..3], &DEFAULT_FOLDERS[4..]].concat());
         assert!(!is_pack_missing(&desktop.0).unwrap());
 
         let laptop = Computer::new("managed", "laptop");
@@ -1416,17 +1459,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn files_beside_the_folders_are_synced_without_choosing_them() {
+        let fake = FakeDrive::start().await;
+        let (desktop, laptop) = in_step("files", &fake).await;
+        desktop.write("servers.dat", "12345");
+        desktop.write("options.txt", "123");
+        let others = settings(&desktop.0, false, &[]).unwrap().folders.pop().unwrap();
+        assert_eq!(others, SyncFolder { name: OTHER_FILES.into(), chosen: true, link: false, size: Some(5) });
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("servers.dat").unwrap(), "12345");
+        assert_eq!(laptop.read("options.txt").unwrap(), "123");
+        let rows = settings(&laptop.0, false, &[]).unwrap().folders;
+        assert!(!rows.iter().any(|f| f.name == "servers.dat"), "it has no row of its own");
+
+        if cfg!(windows) {
+            fs::rename(laptop.0.join("servers.dat"), laptop.0.join("Servers.dat")).unwrap();
+            assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate, "only in another case");
+        }
+
+        // Deleted on one computer, it goes from the other as well.
+        fs::remove_file(laptop.0.join("servers.dat")).unwrap();
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(desktop.read("servers.dat"), None);
+        assert_eq!(desktop.backup("servers.dat").unwrap(), "12345");
+
+        // One that only the version not chosen has goes to the backup.
+        laptop.write("notes.txt", "laptop");
+        desktop.write("saves/World/level.dat", "day 2");
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("notes.txt"), None);
+        assert_eq!(laptop.backup("notes.txt").unwrap(), "laptop");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+
+        // Not chosen any more, they stay on every computer as they are.
+        laptop.write("notes.txt", "mine");
+        save_settings(&desktop.0, None, Some(vec!["saves".into()])).unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert_eq!(laptop.read("notes.txt").unwrap(), "mine");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+
+        // Nor do they mix in unasked once they are chosen again elsewhere.
+        save_settings(&desktop.0, None, Some(vec!["saves".into(), OTHER_FILES.into()])).unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert!(matches!(laptop.sync(&fake).await, SyncOutcome::Conflict(_)));
+    }
+
+    #[tokio::test]
     async fn what_1_7_1_synced_goes_on() {
         let fake = FakeDrive::start().await;
         let desktop = Computer::new("old-list", "desktop");
-        let old = || Some(["saves", "kubejs", "options.txt", ALL_OTHERS].map(String::from).to_vec());
+        // In the order that 1.7.1 had.
+        let old = || Some(["saves", "config", "mods", OTHER_FILES, "kubejs", "servers.dat"].map(String::from).to_vec());
         desktop.write("saves/a", "a");
         desktop.write("kubejs/a.js", "a");
+        desktop.write("servers.dat", "a");
         // Only switched on, so the list was not the user's choice.
-        save_state(&desktop.0, &SyncState { folders: old(), ..Default::default() }).unwrap();
+        let folders = Some(OLD_DEFAULT_FOLDERS.map(String::from).to_vec());
+        save_state(&desktop.0, &SyncState { folders, ..Default::default() }).unwrap();
         assert_eq!(load_state(&desktop.0).unwrap().folders, None);
+        // The same without the screenshots is a choice.
+        let folders = DEFAULT_FOLDERS.iter().filter(|f| **f != "screenshots").map(|f| f.to_string()).collect();
+        save_settings(&desktop.0, None, Some(folders)).unwrap();
+        assert_eq!(load_state(&desktop.0).unwrap().folders.unwrap().len(), 7);
 
-        save_settings(&desktop.0, None, Some(vec!["saves".into(), "options.txt".into(), "kubejs".into()])).unwrap();
+        save_settings(&desktop.0, None, old()).unwrap();
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
         let mut state = load_state(&desktop.0).unwrap();
         state.folders = old();
@@ -1437,7 +1537,7 @@ mod tests {
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
         desktop.write("kubejs/b.js", "b");
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
-        assert_eq!(load_state(&desktop.0).unwrap().folders.unwrap(), ["saves", "kubejs", "options.txt"]);
+        assert_eq!(load_state(&desktop.0).unwrap().folders.unwrap(), ["saves", "mods", "config", OTHER_FILES, "kubejs", "servers.dat"]);
     }
 
     #[tokio::test]
