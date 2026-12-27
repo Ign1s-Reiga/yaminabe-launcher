@@ -12,6 +12,11 @@ struct SyncAllArgs {
     on: bool,
 }
 
+#[derive(Serialize)]
+struct ExcludedArgs {
+    folders: Vec<String>,
+}
+
 /// Connects the user's Google Drive: the sign-in, and whose Drive it is after that.
 #[component]
 pub fn GoogleDriveSection() -> impl IntoView {
@@ -99,11 +104,28 @@ pub fn GoogleDriveSection() -> impl IntoView {
 
     // `None` until it is loaded.
     let sync_all: RwSignal<Option<bool>> = RwSignal::new(None);
+    // As typed, with commas in between.
+    let excluded = RwSignal::new(String::new());
+    let excluded_saved = RwSignal::new(false);
     leptos::task::spawn_local(async move {
         if let Ok(settings) = ipc::call_noargs::<AppSettings>("get_settings").await {
             sync_all.try_set(Some(settings.sync_all));
+            excluded.try_set(settings.sync_excluded.join(", "));
         }
     });
+    let save_excluded = move |_| {
+        error.set(None);
+        excluded_saved.set(false);
+        let folders = excluded.with_untracked(|text| {
+            text.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()
+        });
+        leptos::task::spawn_local(async move {
+            match ipc::call::<_, ()>("set_sync_excluded", ExcludedArgs { folders }).await {
+                Ok(()) => { excluded_saved.try_set(true); }
+                Err(e) => { error.try_set(Some(e)); }
+            }
+        });
+    };
     let set_sync_all = Callback::new(move |on: bool| {
         error.set(None);
         leptos::task::spawn_local(async move {
@@ -119,6 +141,15 @@ pub fn GoogleDriveSection() -> impl IntoView {
         gap: 12px;
         font-size: 0.88rem;
         margin-top: 20px;
+    };
+
+    let excluded_label = css! {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-width: 420px;
+        font-size: 0.88rem;
+        margin: 20px 0 10px 0;
     };
 
     view! {
@@ -161,7 +192,36 @@ pub fn GoogleDriveSection() -> impl IntoView {
                     <span>"Sync all instances, also new ones, except those switched off in their own settings"</span>
                 </div>
                 <p class=hint>
-                    "An instance syncs before each launch and after the game ends. Choose its folders in its own Settings tab."
+                    "An instance syncs before each launch and after the game ends. At first it includes saves, config, mods, resourcepacks and screenshots. Choose others in its own Settings tab."
+                </p>
+                <label class=excluded_label>
+                    "Folders to leave out at first"
+                    <input
+                        class=input_class()
+                        type="text"
+                        placeholder="screenshots, resourcepacks"
+                        prop:value=move || excluded.get()
+                        on:input=move |ev| {
+                            excluded_saved.set(false);
+                            excluded.set(event_target_value(&ev));
+                        }
+                    />
+                </label>
+                <div class=buttons>
+                    <Button
+                        variant=ButtonVariant::Secondary
+                        disabled=Signal::derive(move || sync_all.get().is_none())
+                        on_click=Callback::new(save_excluded)
+                    >
+                        "Save"
+                    </Button>
+                </div>
+                <p class=hint role="status">
+                    {move || if excluded_saved.get() {
+                        "Saved."
+                    } else {
+                        "Separate them with commas. This counts for instances that were never synced and have no choice of their own."
+                    }}
                 </p>
             }.into_any(),
         }}
