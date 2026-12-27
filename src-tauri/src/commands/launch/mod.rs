@@ -98,6 +98,12 @@ async fn run_launch(
     };
     // A sync that broke off may have left it without its worlds.
     crate::cloud::sync::finish_swap(Path::new(&instance_location))?;
+    if crate::cloud::sync::is_pack_missing(Path::new(&instance_location))? {
+        return Err(Error::Invalid(
+            "the synced version of this modpack is not downloaded yet, and its worlds could lose items without it. \
+             Connect to the internet and launch it again, or upgrade the modpack to another version".into()
+        ));
+    }
     // Before the preparation, which can take minutes, so that other computers
     // see this launch from its start.
     let running_here = RunningHere::mark(Path::new(&instance_location));

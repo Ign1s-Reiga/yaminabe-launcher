@@ -46,6 +46,13 @@ pub fn safe_destination(instance_path: &Path, relative: &str) -> Option<PathBuf>
     )
 }
 
+/// Whether the pack's path is in one of the instance's files and folders `keep`,
+/// which it must not write to.
+pub fn is_kept(relative: &str, keep: &[String]) -> bool {
+    let first = relative.split(['/', '\\']).find(|part| !is_current_dir(part));
+    first.is_some_and(|first| keep.iter().any(|name| name.eq_ignore_ascii_case(first)))
+}
+
 /// Which tracked kind a path belongs to, so a failed download can be linked by
 /// hand into the right place. `None` for a path the modlist does not model.
 pub fn target_for(relative: &str) -> Option<ProjectFileTarget> {
@@ -455,7 +462,7 @@ pub fn remove_dropped(
 #[cfg(test)]
 mod pack_files_tests {
     use super::{
-        align_states, disabled_path, is_turned_off, path_key, safe_destination, target_for, ModStates,
+        align_states, disabled_path, is_kept, is_turned_off, path_key, safe_destination, target_for, ModStates,
     };
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
@@ -492,6 +499,17 @@ mod pack_files_tests {
                 version_id: String::new(),
             },
             ..entry
+        }
+    }
+
+    #[test]
+    fn a_synced_folder_is_kept_from_the_pack() {
+        let keep = ["config".to_string(), "options.txt".into()];
+        for kept in ["config/a.toml", "./config/a.toml", "Config\\a.toml", "options.txt", "config/"] {
+            assert!(is_kept(kept, &keep), "{kept}");
+        }
+        for written in ["kubejs/config/a.js", "configs/a", "mods/a.jar"] {
+            assert!(!is_kept(written, &keep), "{written}");
         }
     }
 

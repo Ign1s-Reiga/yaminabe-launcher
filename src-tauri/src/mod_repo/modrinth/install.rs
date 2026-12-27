@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::super::pack_files::{
-    align_states, installed_entries, override_paths, owned_names, pack_files_file, path_key,
+    align_states, installed_entries, is_kept, override_paths, owned_names, pack_files_file, path_key,
     recorded_entry, relative_path, remove_dropped, safe_destination, settle_entry, target_for,
     toggle_twin, ModStates,
 };
@@ -132,9 +132,11 @@ const OVERRIDE_TREES: [&str; 2] = ["overrides/", "client-overrides/"];
 
 /// Extract every `overrides/` tree the pack ships. `client-overrides/` is
 /// applied after `overrides/`, since it exists precisely to win on a client.
+/// Nothing in `keep` is written.
 fn extract_overrides<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     instance_path: &Path,
+    keep: &[String],
 ) -> Result<(), Error> {
     for prefix in OVERRIDE_TREES {
         for i in 0..archive.len() {
@@ -145,7 +147,7 @@ fn extract_overrides<R: std::io::Read + std::io::Seek>(
             let Some(relative) = name.strip_prefix(prefix) else {
                 continue;
             };
-            if relative.is_empty() {
+            if relative.is_empty() || is_kept(relative, keep) {
                 continue;
             }
             let Some(dest) = safe_destination(instance_path, relative) else {
@@ -531,7 +533,7 @@ async fn install_into(
             installed_paths.push(path);
         }
     }
-    extract_overrides(&mut prepared.archive, instance_path)?;
+    extract_overrides(&mut prepared.archive, instance_path, &[])?;
 
     emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
     name_entries_by_project(&mut modlist_entries, &state.http_client).await;
@@ -638,13 +640,14 @@ async fn install_by_version(
 /// The new `.mrpack` is staged and installed over the instance: files it still
 /// ships are downloaded (unchanged ones are skipped by their hash), files it no
 /// longer ships are deleted, and the user's saves, configs and screenshots are
-/// left untouched.
+/// left untouched, and so is all in `keep` by the overrides.
 pub async fn upgrade_modpack(
     app_handle: &tauri::AppHandle,
     id: &str,
     instance_name: &str,
     instance_path: PathBuf,
     source: DownloadSource,
+    keep: &[String],
     state: &State<'_, AppState>,
 ) -> Result<(), Error> {
     let DownloadSource::Modrinth { version_id, .. } = &source else {
@@ -662,6 +665,7 @@ pub async fn upgrade_modpack(
         &instance_path,
         &cache_path,
         &source,
+        keep,
         state,
     )
     .await;
@@ -677,6 +681,7 @@ async fn upgrade_into(
     instance_path: &Path,
     zip_path: &Path,
     source: &DownloadSource,
+    keep: &[String],
     state: &State<'_, AppState>,
 ) -> Result<(), Error> {
     let mut prepared = prepare_pack(app_handle, id, instance_name, zip_path, state).await?;
@@ -756,7 +761,7 @@ async fn upgrade_into(
     );
 
     emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    let extracted = extract_overrides(&mut prepared.archive, instance_path);
+    let extracted = extract_overrides(&mut prepared.archive, instance_path, keep);
     keep_off();
     extracted?;
 
