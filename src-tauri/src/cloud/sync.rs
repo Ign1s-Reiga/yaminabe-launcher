@@ -233,6 +233,10 @@ async fn sync_instance(
     for manifest in &newest {
         check_manifest(manifest, &meta.id)?;
         paths.extend(synced_paths(&manifest.instance.folders));
+        // Also those that only this computer has, or a download would mix them in unasked.
+        if manifest.instance.folders.iter().any(|f| f == OTHER_FOLDERS) {
+            paths.extend(other_folders(dir)?);
+        }
     }
     let current = {
         let (dir, paths) = (dir.to_path_buf(), paths.clone());
@@ -1271,6 +1275,16 @@ mod tests {
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(load_state(&laptop.0).unwrap().folders, ["saves"]);
         assert!(laptop.0.join("defaultconfigs/a.toml").exists());
+
+        // Chosen again elsewhere, one that only this computer has is not mixed in unasked.
+        laptop.write("scripts/b.zs", "laptop");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
+        save_settings(&desktop.0, None, Some(vec!["saves".into(), OTHER_FOLDERS.into()])).unwrap();
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+        assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
+        assert!(!laptop.0.join("scripts").exists());
+        assert_eq!(laptop.backup("scripts/b.zs").unwrap(), "laptop");
+        assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
     }
 
     #[tokio::test]
