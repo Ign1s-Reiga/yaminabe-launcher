@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,10 @@ const SWAP_FILE: &str = "swap.json";
 
 /// The launcher's records of the files that the mods and the modpack brought.
 const MOD_RECORDS: [&str; 3] = ["modlist.json", "pack_files.json", "untracked_files.json"];
+
+/// How long a launch waits for each answer of the cloud. A download it then
+/// starts may take longer.
+pub const LAUNCH_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Gets each step of a sync, in words for the user.
 pub type Report<'a> = dyn Fn(&str) + Send + Sync + 'a;
@@ -174,6 +178,12 @@ pub async fn sync(
     outcome
 }
 
+/// Do `work` in the cloud, but give up after `limit`, before all the repeats.
+pub async fn answer_within<T>(limit: Duration, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    let answer = tokio::time::timeout(limit, work).await;
+    answer.unwrap_or_else(|_| Err(Error::Cloud("it did not answer in time.".into())))
+}
+
 /// Download an instance this computer does not have into its new folder `dir`,
 /// and keep it synced. `ram_mb` is the memory it gets here.
 pub async fn download_new(
@@ -215,15 +225,16 @@ async fn sync_instance(
 ) -> Result<SyncOutcome, Error> {
     let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
     let mut state = load_state(dir)?;
-    let newest = cloud.newest(&meta.id).await?;
+    let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
+    let newest = answer_within(limit, cloud.newest(&meta.id)).await?;
     // Another computer may have uploaded a later one since.
     if let Some(p) = &state.publishing
-        && (newest.contains(&p.manifest) || cloud.has(&p.manifest).await?)
+        && (newest.contains(&p.manifest) || answer_within(limit, cloud.has(&p.manifest)).await?)
     {
         state.synced = state.publishing.take();
         save_state(dir, &state)?;
         if let [only] = &newest[..] {
-            cloud.save_entry(&only.instance).await?;
+            answer_within(limit, cloud.save_entry(&only.instance)).await?;
         }
     }
 
@@ -924,6 +935,17 @@ mod tests {
             let [theirs] = &cloud[..] else { panic!("{} choices", cloud.len()) };
             self.try_sync(fake, Some(SyncChoice::Cloud(theirs.clone()))).await.unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_not_awaited_for_ever() {
+        let never = std::future::pending::<Result<(), Error>>();
+        assert!(matches!(answer_within(Duration::from_millis(1), never).await, Err(Error::Cloud(_))));
+        let soon = async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Ok(())
+        };
+        assert!(answer_within(Duration::MAX, soon).await.is_ok());
     }
 
     /// Two computers that have the same revision.

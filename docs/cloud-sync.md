@@ -132,8 +132,8 @@ has them. When it was last played is no change by itself, and the later time is 
 - **After the game ends:** upload what changed.
 - **"Sync now":** the same check by hand, but not while the game runs, also if the
   launcher was restarted meanwhile. Then it also does not launch a second copy.
-- **Offline:** the game launches anyway, after waiting at most 10 seconds for an
-  answer, with a notice in its log. If both sides changed meanwhile, the next sync
+- **Offline:** the game launches anyway, after waiting at most 10 seconds for each
+  answer, and at most 30 for a sync after the last game that finds no connection, with a notice in its log. If both sides changed meanwhile, the next sync
   asks.
 - **Running on another computer:** each computer puts a `running-<computer>.json`
   into the instance's cloud folder at a launch, and deletes it once the changes are
