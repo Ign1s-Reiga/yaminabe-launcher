@@ -131,8 +131,8 @@ has them. When it was last played is no change by itself, and the later time is 
   asks.
 - **Running on another computer:** each computer puts a `running-<computer>.json`
   into the instance's cloud folder at a launch, and deletes it once the changes are
-  uploaded. Others then warn as for the marker file in a synced folder, for up to a
-  day. It is not in the registry, where two computers could overwrite each other's.
+  uploaded, or once the game ends with the sync switched off, or at a sign-out.
+  Others then warn as for the marker file in a synced folder, for up to a day. It is not in the registry, where two computers could overwrite each other's.
 
 A sync takes the instance's activity slot, like an upgrade. It cannot be
 launched, changed or deleted meanwhile, and closing the window minimizes it.

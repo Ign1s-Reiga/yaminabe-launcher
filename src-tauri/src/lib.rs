@@ -42,7 +42,7 @@ use crate::commands::update::{
 };
 use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
 use log::warn;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -145,6 +145,9 @@ pub struct AppState {
     pub ms_login_cancel: Arc<AtomicBool>,
     /// Wakes a Google Drive sign-in that waits for the browser, to cancel it.
     pub google_sign_in_cancel: tokio::sync::Notify,
+    /// The instances that Google Drive says run on this computer, to take that
+    /// back also if their sync is switched off meanwhile.
+    pub marked_running: Mutex<HashSet<String>>,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
 }
@@ -365,6 +368,7 @@ pub fn run() {
                 account_store: Mutex::new(account_store),
                 ms_login_cancel: Arc::new(AtomicBool::new(false)),
                 google_sign_in_cancel: tokio::sync::Notify::new(),
+                marked_running: Mutex::default(),
                 bookmarks: Mutex::new(load_bookmarks()),
             });
 
