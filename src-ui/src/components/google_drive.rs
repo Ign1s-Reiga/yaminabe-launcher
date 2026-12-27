@@ -192,14 +192,14 @@ pub fn GoogleDriveSection() -> impl IntoView {
                     <span>"Sync all instances, also new ones, except those switched off in their own settings"</span>
                 </div>
                 <p class=hint>
-                    "An instance syncs before each launch and after the game ends. At first it includes saves, config, mods, resourcepacks and screenshots. Choose others in its own Settings tab."
+                    "An instance syncs before each launch and after the game ends. At first it includes saves, mods, config, resourcepacks, shaderpacks, screenshots, options.txt and the other files beside them. Choose others in its own Settings tab."
                 </p>
                 <label class=excluded_label>
                     "Folders to leave out at first"
                     <input
                         class=input_class()
                         type="text"
-                        placeholder="screenshots, resourcepacks"
+                        placeholder="screenshots, shaderpacks"
                         prop:value=move || excluded.get()
                         on:input=move |ev| {
                             excluded_saved.set(false);

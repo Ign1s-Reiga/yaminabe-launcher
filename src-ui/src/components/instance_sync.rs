@@ -4,7 +4,7 @@ use leptos::{component, view, IntoView};
 use leptos_router::components::A;
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{
-    CloudInstance, GoogleDriveStatus, SyncChoice, SyncOutcome, SyncSettings,
+    CloudInstance, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncOutcome, SyncSettings,
 };
 
 use crate::components::activity_dock::ago;
@@ -167,6 +167,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
 
     let folders = move || settings.get().map(|s| s.folders).unwrap_or_default().into_iter().map(|folder| {
         let name = folder.name.clone();
+        let label = if name == OTHER_FILES { "Other files in the instance's folder".to_string() } else { folder.name };
         let detail = if folder.link {
             "a link, not synced".to_string()
         } else {
@@ -180,7 +181,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
                     prop:disabled=move || busy.get() || folder.link
                     on:change=move |ev| choose(name.clone(), event_target_checked(&ev))
                 />
-                <span>{folder.name}</span>
+                <span>{label}</span>
                 <span class=folder_size>{detail}</span>
             </label>
         }
@@ -228,7 +229,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
                 fallback=move || view! { <p class=hint>"Switching it off leaves the copy in Google Drive as it is."</p> }
             >
                 <p class=hint>
-                    "The launcher downloads a newer version before each launch, and uploads what changed after the game ends. Its settings are always included. What is not ticked is left out, and stays as it is on each computer. Do not use this for an instance in a folder that a sync app already syncs."
+                    "The launcher downloads a newer version before each launch, and uploads what changed after the game ends. Its settings are always included. \"Other files\" are those beside the folders, such as the server list, but no logs. What is not ticked is left out, and stays as it is on each computer. Do not use this for an instance in a folder that a sync app already syncs."
                 </p>
                 <fieldset class=folder_list>
                     <legend class=legend>"What to sync"</legend>
