@@ -80,7 +80,8 @@ must not lose data:
   only the list of them.
 - After saving the registry, a launcher reads it again, and redoes its entry if
   that is gone.
-- An entry that is still missing is made again from the manifests.
+- An entry that is still missing is made again from the manifests, and so is a
+  damaged registry.
 - While a computer uploads an instance, its `uploading-<computer>.json` locks it:
   another computer that wants to upload gets told to try again later. Of two that
   lock at once, the later one gives way. The lock is renewed every 2 minutes and

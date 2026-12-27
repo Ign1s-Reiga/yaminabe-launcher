@@ -282,7 +282,11 @@ impl<'a> CloudFolder<'a> {
     /// old registry, so this looks again after each one whether the entry stayed.
     pub(super) async fn save_entry(&self, instance: &CloudInstance) -> Result<(), Error> {
         for _ in 0..MAX_SAVES {
-            let mut registry = self.registry().await?;
+            let mut registry = match self.registry().await {
+                // Damaged, but it can be made again from the manifests.
+                Err(Error::ParseJson(_)) => self.repair().await?,
+                registry => registry?,
+            };
             match registry.instances.iter_mut().find(|i| i.id == instance.id) {
                 Some(entry) if entry == instance || entry.revision > instance.revision => return Ok(()),
                 Some(entry) => *entry = instance.clone(),
@@ -472,9 +476,13 @@ mod tests {
             assert_eq!(cloud.repair().await.unwrap().instances, [instance("1", 2), instance("2", 1)]);
             assert_eq!(cloud.registry().await.unwrap().instances.len(), 2);
         }
+        // A save makes a damaged one again too.
+        fake.overwrite(REGISTRY_FILE, b"cut off");
+        assert!(cloud.publish(&Manifest::new(instance("2", 2), vec![])).await.unwrap());
+        assert_eq!(cloud.registry().await.unwrap().instances, [instance("1", 2), instance("2", 2)]);
         // The user deleted the folder in Google Drive.
         fake.drive.delete(&cloud.instance_folder("1").await.unwrap()).await.unwrap();
-        assert_eq!(cloud.repair().await.unwrap().instances, [instance("2", 1)]);
+        assert_eq!(cloud.repair().await.unwrap().instances, [instance("2", 2)]);
         let before = fake.uploads();
         cloud.repair().await.unwrap();
         assert_eq!(fake.uploads(), before, "a registry that is right is not written again");
