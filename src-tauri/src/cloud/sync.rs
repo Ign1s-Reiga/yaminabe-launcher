@@ -272,8 +272,11 @@ async fn sync_instance(
                     ..manifest.instance.clone()
                 };
                 let work = publish(cloud, dir, &mut state, revision);
-                if !cloud.locked(&meta.id, &crate::computer_name(), work).await? {
-                    return Ok(conflict(&cloud.newest(&meta.id).await?, &state));
+                // The files are swapped in already, so this is no failure. The next sync asks again.
+                match cloud.locked(&meta.id, &crate::computer_name(), work).await {
+                    Ok(true) => {}
+                    Ok(false) => warn!("another computer has uploaded '{}' meanwhile", meta.name),
+                    Err(e) => warn!("cannot make the chosen version of '{}' the only one: {e}", meta.name),
                 }
             }
             Ok(SyncOutcome::Downloaded)
@@ -1001,8 +1004,13 @@ mod tests {
 
         assert_eq!(laptop.sync(&fake).await, SyncOutcome::Conflict(vec![theirs.instance]));
         assert!(matches!(desktop.sync(&fake).await, SyncOutcome::Conflict(cloud) if cloud.len() == 1));
+        // The download counts, also if the choice does not reach the cloud.
+        fake.refuse_uploads_after(0);
         assert_eq!(laptop.take_cloud(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "desktop");
+        assert_eq!(cloud.newest("1").await.unwrap().len(), 2);
+        fake.refuse_uploads_after(u32::MAX);
+        assert_eq!(laptop.keep_here(&fake, false).await, SyncOutcome::Uploaded);
         assert_eq!(cloud.newest("1").await.unwrap().len(), 1);
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::Downloaded);
         assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
