@@ -25,6 +25,9 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most of a browser's request that is read, far above what Google sends.
 const MAX_REQUEST: usize = 16 * 1024;
 
+/// What the browser shows at the end of a sign-in.
+const PAGE: &str = include_str!("sign_in_page.html");
+
 /// The launcher's OAuth client, its secret masked by `build.rs`. Both are `None` or
 /// empty in a build made without them.
 const CLIENT_ID: Option<&str> = option_env!("YAMINABE_GOOGLE_CLIENT_ID");
@@ -111,16 +114,26 @@ pub(crate) async fn sign_in(
     let verifier = random_token()?;
     open_browser(sign_in_url(client.id, &redirect_uri, &state, &verifier)?.as_str())?;
 
-    let code = wait_for_code(&listener, &state).await?;
-    let token = request_token(http, &[
-        ("grant_type", "authorization_code"),
-        ("client_id", client.id),
-        ("client_secret", &client.secret),
-        ("code", &code),
-        ("code_verifier", &verifier),
-        ("redirect_uri", &redirect_uri),
-    ])
-    .await?;
+    let (answer, mut browser) = wait_for_answer(&listener, &state).await?;
+    let result = async {
+        let code = answer?;
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("client_id", client.id),
+            ("client_secret", &client.secret),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", &redirect_uri),
+        ];
+        lasting_sign_in(request_token(http, &form).await?)
+    }
+    .await;
+    // Only now is it known whether it worked, so the browser had to wait.
+    reply(&mut browser, "200 OK", &result_page(result.is_ok())).await;
+    result
+}
+
+fn lasting_sign_in(token: TokenResponse) -> Result<String, Error> {
     if !token.scope.split(' ').any(|s| s == SCOPE) {
         return Err(Error::Auth("Google Drive access was not allowed. Sign in again and allow it.".into()));
     }
@@ -146,28 +159,41 @@ fn read_answer(request: &str, state: &str) -> Option<Result<String, Error>> {
     }
 }
 
-async fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, Error> {
+fn result_page(connected: bool) -> String {
+    let (state, title, text) = if connected {
+        ("connected", "Google Drive is connected", "You can close this page. Go back to Yaminabe Launcher to choose what to sync.")
+    } else {
+        (
+            "failed",
+            "Google Drive is not connected",
+            "Go back to Yaminabe Launcher to see why, then sign in again. When Google asks, allow access to Google Drive.",
+        )
+    };
+    PAGE.replace("{{state}}", state).replace("{{title}}", title).replace("{{text}}", text)
+}
+
+/// Wait for Google's answer, and return it with the browser that still waits for
+/// a page.
+async fn wait_for_answer(listener: &TcpListener, state: &str) -> Result<(Result<String, Error>, TcpStream), Error> {
     loop {
         let (mut stream, _) = listener.accept().await?;
         let Ok(Ok(request)) = timeout(CONNECTION_TIMEOUT, read_request(&mut stream)).await else {
             continue;
         };
-        let answer = read_answer(&request, state);
-        let (status, text) = match &answer {
-            Some(Ok(_)) => ("200 OK", "Google has answered. You can close this page and go back to Yaminabe Launcher."),
-            Some(Err(_)) => ("200 OK", "The sign-in did not work. Go back to Yaminabe Launcher to try again."),
-            None => ("404 Not Found", "Not found."),
-        };
-        let reply = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-            text.len()
-        );
-        // The browser's page is a courtesy; the sign-in goes on without it.
-        timeout(CONNECTION_TIMEOUT, stream.write_all(reply.as_bytes())).await.ok();
-        if let Some(answer) = answer {
-            return answer;
+        match read_answer(&request, state) {
+            Some(answer) => return Ok((answer, stream)),
+            None => reply(&mut stream, "404 Not Found", "Not found.").await,
         }
     }
+}
+
+/// Send the browser a page. It is a courtesy; the sign-in goes on without it.
+async fn reply(stream: &mut TcpStream, status: &str, page: &str) {
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+        page.len()
+    );
+    timeout(CONNECTION_TIMEOUT, stream.write_all(reply.as_bytes())).await.ok();
 }
 
 /// Read a request up to the end of its headers.
@@ -270,7 +296,21 @@ mod tests {
                 assert_eq!(reply.starts_with("HTTP/1.1 200"), target.ends_with("yes"), "{reply}");
             }
         };
-        let (code, ()) = tokio::join!(wait_for_code(&listener, "st"), browser);
-        assert_eq!(code.unwrap(), "yes");
+        let launcher = async {
+            let (answer, mut stream) = wait_for_answer(&listener, "st").await.unwrap();
+            reply(&mut stream, "200 OK", &result_page(true)).await;
+            answer.unwrap()
+        };
+        let (code, ()) = tokio::join!(launcher, browser);
+        assert_eq!(code, "yes");
+    }
+
+    #[test]
+    fn the_result_page_is_filled_in() {
+        for connected in [true, false] {
+            let page = result_page(connected);
+            assert!(!page.contains("{{"), "{page}");
+            assert_eq!(page.contains("<h1>Google Drive is connected</h1>"), connected);
+        }
     }
 }

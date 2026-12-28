@@ -225,6 +225,8 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 - The launcher opens the normal browser at Google's sign-in page, and Google sends
   the answer back to the launcher on this computer (`http://127.0.0.1:<port>`,
   with PKCE). Google does not allow a sign-in page inside the app.
+- The browser waits until the launcher has traded that answer for a sign-in, so its
+  last page says whether it really worked.
 - The refresh token is kept in the system's credential store.
 - Signing out deletes it on this computer only. Revoking the token at Google would
   sign the user out on all their computers.

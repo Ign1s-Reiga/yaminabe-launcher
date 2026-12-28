@@ -47,7 +47,8 @@ src-tauri/src/
 │   ├── drive.rs             # Google Drive files: list, folders, upload in parts, download
 │   ├── fake.rs              # Tests only: a Google Drive in memory
 │   ├── google.rs            # Google Drive sign-in with the built-in OAuth client:
-│   │                        # browser + loopback listener
+│   │                        # browser + loopback listener, which answers with
+│   │                        # sign_in_page.html
 │   ├── registry.rs          # Cloud folder: registry.json, revisions' manifests, cleaning
 │   └── sync/                # Sync of one instance
 │       ├── mod.rs           # `SyncRun`: decides between upload, download and asking
