@@ -147,8 +147,8 @@ src-ui/src/
 │   │                        # and which local ones are there too
 │   ├── google_drive.rs      # Settings' Google Drive section: sign-in, account and
 │   │                        # storage, what syncs unless an instance chooses itself
-│   ├── instance_sync.rs     # An instance's Cloud Sync settings: switch, folders, "Sync now",
-│   │                        # which side to keep
+│   ├── instance_sync.rs     # An instance's Cloud Sync: "Sync now" with which side to keep,
+│   │                        # and the settings: switch, folders
 │   ├── log_viewer.rs        # Dark sticky-tail log box used by `play.rs`. Tail mode
 │   │                        # only disengages on *upward* scrolls (downward events
 │   │                        # during log bursts are racey); text selection pauses

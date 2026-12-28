@@ -11,12 +11,15 @@ tried and works, see the end, and can follow later.
 
 - **Settings → Cloud Sync:** sign in to or out of Google Drive, and a switch to sync
   all instances, also new ones.
+- **Instance page:** a "Sync now" button left of the play button, while the instance
+  is synced. If both sides have changed, a dialog asks which one to keep.
 - **Instance → Settings:** a sync switch, a checkbox with its size for each
-  folder, a "Sync now" button, and when it was last synced.
+  folder, and when it was last synced.
 - **Library → Cloud:** instances that are only in the cloud, each with a "Sync"
   button that brings it to this computer and keeps it synced.
 - **Library:** a small sync state on each card.
-- **Activity dock:** upload and download progress, like an install.
+- **Activity dock:** upload and download progress, like an install, and how a sync
+  ended.
 
 ## The cloud folder
 

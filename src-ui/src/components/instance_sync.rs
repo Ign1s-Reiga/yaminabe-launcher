@@ -2,9 +2,10 @@ use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use leptos_router::components::A;
+use phosphor_leptos::WARNING;
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{
-    CloudInstance, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncOutcome, SyncSettings,
+    CloudInstance, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncSettings,
 };
 
 use crate::components::activity_dock::ago;
@@ -34,79 +35,169 @@ pub fn sync_folder_label(name: &str) -> &str {
     if name == OTHER_FILES { "Other files in the instance's folder" } else { name }
 }
 
-/// An instance's sync with the user's Google Drive: whether and which folders,
-/// a sync by hand, and which side to keep if both have changed. Every change is
-/// saved at once.
-#[component]
-pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
-    let id = StoredValue::new(instance_id);
-    let signed_in: RwSignal<Option<bool>> = RwSignal::new(None);
-    let settings: RwSignal<Option<SyncSettings>> = RwSignal::new(None);
-    let error: RwSignal<Option<String>> = RwSignal::new(None);
-    // While a change is saved or a sync runs, nothing else can be changed.
-    let busy = RwSignal::new(false);
-    let syncing = RwSignal::new(false);
-    let result: RwSignal<Option<&'static str>> = RwSignal::new(None);
-    let conflict: RwSignal<Vec<CloudInstance>> = RwSignal::new(Vec::new());
+/// An instance's sync with the user's Google Drive, shared by the page's button and
+/// its settings.
+#[derive(Clone, Copy)]
+pub struct InstanceSync {
+    id: StoredValue<String>,
+    signed_in: RwSignal<Option<bool>>,
+    settings: RwSignal<Option<SyncSettings>>,
+    error: RwSignal<Option<String>>,
+    /// While a change is saved or a sync runs, nothing else can be changed.
+    busy: RwSignal<bool>,
+}
 
-    // An answer can arrive after the page was left, hence the `try_set`s.
-    let load = move || async move {
-        let Some(id) = id.try_get_value() else { return };
-        match ipc::call::<_, SyncSettings>("get_sync_settings", InstanceArgs { id }).await {
-            Ok(loaded) => { settings.try_set(Some(loaded)); }
-            Err(e) => { error.try_set(Some(e)); }
-        }
-    };
-    leptos::task::spawn_local(async move {
-        match ipc::call_noargs::<GoogleDriveStatus>("get_google_drive_status").await {
-            Ok(status) => {
-                signed_in.try_set(Some(status == GoogleDriveStatus::SignedIn));
-                load().await;
+// An answer can arrive after the page was left, hence the `try_set`s.
+impl InstanceSync {
+    pub fn new(instance_id: String) -> Self {
+        let sync = Self {
+            id: StoredValue::new(instance_id),
+            signed_in: RwSignal::new(None),
+            settings: RwSignal::new(None),
+            error: RwSignal::new(None),
+            busy: RwSignal::new(false),
+        };
+        leptos::task::spawn_local(async move {
+            match ipc::call_noargs::<GoogleDriveStatus>("get_google_drive_status").await {
+                Ok(status) => {
+                    sync.signed_in.try_set(Some(status == GoogleDriveStatus::SignedIn));
+                    sync.load().await;
+                }
+                Err(e) => { sync.error.try_set(Some(e)); }
             }
-            Err(e) => { error.try_set(Some(e)); }
-        }
-    });
+        });
+        sync
+    }
 
-    let save = move |enabled: Option<bool>, folders: Option<Vec<String>>| {
-        error.set(None);
-        result.set(None);
-        busy.set(true);
-        let args = SaveArgs { id: id.get_value(), enabled, folders };
+    async fn load(self) {
+        let Some(id) = self.id.try_get_value() else { return };
+        match ipc::call::<_, SyncSettings>("get_sync_settings", InstanceArgs { id }).await {
+            Ok(loaded) => { self.settings.try_set(Some(loaded)); }
+            Err(e) => { self.error.try_set(Some(e)); }
+        }
+    }
+
+    fn save(self, enabled: Option<bool>, folders: Option<Vec<String>>) {
+        self.error.set(None);
+        self.busy.set(true);
+        let args = SaveArgs { id: self.id.get_value(), enabled, folders };
         leptos::task::spawn_local(async move {
             if let Err(e) = ipc::call::<_, ()>("save_sync_settings", args).await {
-                error.try_set(Some(e));
+                self.error.try_set(Some(e));
             }
             // Also after an error, to show what is really saved.
-            load().await;
-            busy.try_set(false);
+            self.load().await;
+            self.busy.try_set(false);
+        });
+    }
+
+    fn is_enabled(self) -> bool {
+        self.signed_in.get() == Some(true) && self.settings.with(|s| s.as_ref().is_some_and(|s| s.enabled))
+    }
+}
+
+/// Syncs a synced instance by hand, and asks which version to keep if both sides have
+/// changed. The activity dock shows how it goes. Not while the game is `running`.
+#[component]
+pub fn SyncNowButton(sync: InstanceSync, running: Signal<bool>) -> impl IntoView {
+    let toasts = use_context::<Toasts>().expect("toasts");
+    let syncing = RwSignal::new(false);
+    let conflict: RwSignal<Vec<CloudInstance>> = RwSignal::new(Vec::new());
+    let start = move |keep: Option<SyncChoice>| {
+        conflict.set(Vec::new());
+        sync.busy.set(true);
+        syncing.set(true);
+        let args = SyncArgs { id: sync.id.get_value(), keep };
+        leptos::task::spawn_local(async move {
+            match ipc::call::<_, Vec<CloudInstance>>("sync_instance", args).await {
+                Ok(cloud) => { conflict.try_set(cloud); }
+                Err(e) => toasts.push(WARNING, "Not synced".to_string(), vec![e]),
+            }
+            sync.load().await;
+            syncing.try_set(false);
+            sync.busy.try_set(false);
         });
     };
+
+    let title = css! {
+        margin: 0 0 8px 0;
+        font-size: 1.1rem;
+        font-weight: 600;
+    };
+    let text = css! {
+        margin: 0;
+        font-size: 0.9rem;
+        opacity: 0.7;
+        line-height: 1.5;
+    };
+    let versions = css! {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    };
+    let cloud_buttons = move || conflict.get().into_iter().map(|cloud| {
+        let label = format!("Keep the one from {}, {}", cloud.synced_by, ago(cloud.synced_at));
+        view! {
+            <Button
+                variant=ButtonVariant::Secondary
+                on_click=Callback::new(move |_| start(Some(SyncChoice::Cloud(cloud.clone()))))
+            >
+                {label}
+            </Button>
+        }
+    }).collect_view();
+
+    view! {
+        <Show when=move || sync.is_enabled()>
+            <Button
+                variant=ButtonVariant::Secondary
+                size=ButtonSize::Big
+                disabled=Signal::derive(move || sync.busy.get() || running.get())
+                on_click=Callback::new(move |_| start(None))
+            >
+                {move || if syncing.get() { "Syncing…" } else { "Sync now" }}
+            </Button>
+        </Show>
+        <Show when=move || !conflict.with(Vec::is_empty)>
+            <DialogOverlay>
+                <DialogBox>
+                    <div role="alert">
+                        <p class=title>"Which version do you want to keep?"</p>
+                        <p class=text>
+                            "This instance has changed both here and on another computer. If you keep the other one, this computer's is saved in .launcher/sync-backup until the next download. If you keep this one, Google Drive holds the other until the next upload."
+                        </p>
+                    </div>
+                    <div class=versions>
+                        <Button
+                            variant=ButtonVariant::Secondary
+                            on_click=Callback::new(move |_| start(Some(SyncChoice::Here(conflict.get_untracked()))))
+                        >
+                            "Keep this computer's"
+                        </Button>
+                        {cloud_buttons}
+                    </div>
+                    <DialogFooter>
+                        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| conflict.set(Vec::new()))>
+                            "Cancel"
+                        </Button>
+                    </DialogFooter>
+                </DialogBox>
+            </DialogOverlay>
+        </Show>
+    }
+}
+
+/// Whether an instance is synced, and which of its folders. Every change is saved at
+/// once.
+#[component]
+pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
+    let InstanceSync { signed_in, settings, error, busy, .. } = sync;
     let choose = move |name: String, chosen: bool| {
         let folders = settings.with_untracked(|s| {
             let folders = s.iter().flat_map(|s| &s.folders);
             folders.filter(|f| if f.name == name { chosen } else { f.chosen }).map(|f| f.name.clone()).collect()
         });
-        save(None, Some(folders));
-    };
-    let sync = move |keep: Option<SyncChoice>| {
-        error.set(None);
-        result.set(None);
-        conflict.set(Vec::new());
-        busy.set(true);
-        syncing.set(true);
-        let args = SyncArgs { id: id.get_value(), keep };
-        leptos::task::spawn_local(async move {
-            match ipc::call::<_, SyncOutcome>("sync_instance", args).await {
-                Ok(SyncOutcome::UpToDate) => { result.try_set(Some("Everything is up to date.")); }
-                Ok(SyncOutcome::Uploaded) => { result.try_set(Some("Your changes are uploaded.")); }
-                Ok(SyncOutcome::Downloaded) => { result.try_set(Some("The newer version is downloaded.")); }
-                Ok(SyncOutcome::Conflict(cloud)) => { conflict.try_set(cloud); }
-                Err(e) => { error.try_set(Some(e)); }
-            }
-            load().await;
-            syncing.try_set(false);
-            busy.try_set(false);
-        });
+        sync.save(None, Some(folders));
     };
 
     let text = css! {
@@ -158,17 +249,6 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
         margin-left: auto;
         opacity: 0.55;
     };
-    let question = css! {
-        border: 1px solid var(--secondary-color);
-        border-radius: 8px;
-        padding: 14px;
-        margin-bottom: 16px;
-    };
-    let buttons = css! {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    };
 
     let folders = move || settings.get().map(|s| s.folders).unwrap_or_default().into_iter().map(|folder| {
         let name = folder.name.clone();
@@ -192,18 +272,6 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
         }
     }).collect_view();
 
-    let cloud_buttons = move || conflict.get().into_iter().map(|cloud| {
-        let label = format!("Keep the one from {}, {}", cloud.synced_by, ago(cloud.synced_at));
-        view! {
-            <Button
-                variant=ButtonVariant::Secondary
-                on_click=Callback::new(move |_| sync(Some(SyncChoice::Cloud(cloud.clone()))))
-            >
-                {label}
-            </Button>
-        }
-    }).collect_view();
-
     let enabled = Signal::derive(move || settings.with(|s| s.as_ref().is_some_and(|s| s.enabled)));
     let last = move || settings.with(|s| s.as_ref().and_then(|s| s.last.as_ref()).map_or(
         "Not synced yet.".to_string(),
@@ -224,7 +292,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
                 <Switch
                     checked=enabled
                     disabled=busy
-                    on_change=Callback::new(move |on| save(Some(on), None))
+                    on_change=Callback::new(move |on| sync.save(Some(on), None))
                     label="Sync this instance"
                 />
                 <span>"Sync this instance with your Google Drive"</span>
@@ -240,30 +308,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
                     <legend class=legend>"What to sync"</legend>
                     {folders}
                 </fieldset>
-                <Show when=move || !conflict.with(Vec::is_empty)>
-                    <div class=question role="alert">
-                        <p class=text>
-                            "This instance has changed both here and on another computer. Which version do you want to keep? If you keep the other one, this computer's is saved in .launcher/sync-backup until the next download. If you keep this one, Google Drive holds the other until the next upload."
-                        </p>
-                        <div class=buttons>
-                            <Button
-                                variant=ButtonVariant::Secondary
-                                on_click=Callback::new(move |_| sync(Some(SyncChoice::Here(conflict.get_untracked()))))
-                            >
-                                "Keep this computer's"
-                            </Button>
-                            {cloud_buttons}
-                        </div>
-                    </div>
-                </Show>
-                <p class=text role="status">{move || result.get().map(str::to_string).unwrap_or_else(last)}</p>
-                <Button
-                    variant=ButtonVariant::Primary
-                    disabled=busy
-                    on_click=Callback::new(move |_| sync(None))
-                >
-                    {move || if syncing.get() { "Syncing…" } else { "Sync now" }}
-                </Button>
+                <p class=text>{last}</p>
             </Show>
         </Show>
     }

@@ -35,8 +35,9 @@ impl ButtonVariant {
                 font-size: 0.9rem;
                 font-family: inherit;
                 cursor: pointer;
-                transition: background-color 0.15s ease;
+                transition: background-color 0.15s ease, opacity 0.15s ease;
                 &:hover { background-color: var(--secondary-color); }
+                &:disabled { opacity: 0.35; cursor: not-allowed; }
             },
             ButtonVariant::Danger => css! {
                 background-color: #c0392b;
