@@ -211,8 +211,12 @@ pub async fn prepare_launch(
     if let Ok(Some(_)) = prepared {
         return prepared;
     }
+    // Not in place of the version that the user chose.
+    if prepared.is_err() && matches!(answers.keep, Some(SyncChoice::Cloud(_))) {
+        return prepared;
+    }
     // Also after an error, as then what is here already is launched.
-    match ask_about_mods(&dir, answers.without_mods)? {
+    match ask_about_pack(&dir, &answers)? {
         None => prepared,
         question => Ok(question),
     }
@@ -282,7 +286,7 @@ impl InstanceSync<'_> {
         let transfer = Transfer { cloud, dir: self.dir, report: &report };
         let mut outcome = SyncRun { transfer, excluded: &excluded, keep, launching }.run().await;
         let done = matches!(&outcome, Ok(outcome) if !matches!(outcome, SyncOutcome::Conflict(_)));
-        if done && SyncState::load(self.dir)?.pack() == PackState::Missing {
+        if done && lacks_pack(self.dir, launch)? {
             reported.store(true, Ordering::Relaxed);
             if let Err(e) = self.restore_pack().await {
                 outcome = Err(e);
@@ -294,7 +298,7 @@ impl InstanceSync<'_> {
             // Without its mods the launch is refused, or first asks the user.
             let launches = match launch {
                 Some(answers) => {
-                    !SyncState::load(self.dir)?.are_mods_missing() && ask_about_mods(self.dir, answers.without_mods)?.is_none()
+                    !SyncState::load(self.dir)?.are_mods_missing() && ask_about_pack(self.dir, answers)?.is_none()
                 }
                 None => false,
             };
@@ -313,8 +317,12 @@ impl InstanceSync<'_> {
         let Job { app, id, .. } = self.job;
         if !self.state.is_synced(self.dir)? {
             // Left by a sync before it was switched off.
-            if SyncState::load(self.dir)?.pack() == PackState::Missing {
+            if lacks_pack(self.dir, Some(answers))? {
                 let _activity = self.claim_after_sync().await?;
+                if asks_about_last_game(self.dir, answers.game_ended).await? {
+                    return Ok(Some(LaunchQuestion::MaybeRunning));
+                }
+                refuse_while_game_runs(self.dir, false).await?;
                 let restored = self.restore_pack().await.map(|()| SyncOutcome::Downloaded);
                 self.end(&restored);
                 restored?;
@@ -393,8 +401,8 @@ impl InstanceSync<'_> {
     /// have changed since it installed that version.
     async fn restore_pack(&self) -> Result<(), Error> {
         let meta: InstanceMeta = read_json(instance_meta_file(self.dir))?;
-        let state = SyncState::load(self.dir)?;
-        let task = PackTask { job: self.job, dir: self.dir, keep: state.synced_folders(), state: self.state };
+        let keep = SyncState::load(self.dir)?.kept_from_pack();
+        let task = PackTask { job: self.job, dir: self.dir, keep: &keep, state: self.state };
         let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
         write_json(instance_meta_file(self.dir), &meta)?;
         restored?;
@@ -415,14 +423,31 @@ impl InstanceSync<'_> {
     }
 }
 
-/// Ask about the mods that the download of the modpack in `dir` could not bring,
-/// until they are added or the user has chosen to play `without` them.
-fn ask_about_mods(dir: &Path, without: bool) -> Result<Option<LaunchQuestion>, Error> {
-    if SyncState::load(dir)?.pack() != PackState::Incomplete {
-        return Ok(None);
+/// Whether to download the modpack in `dir`, again if some of its mods did not
+/// arrive, as the connection may have been lost. Not if the user plays without it.
+fn lacks_pack(dir: &Path, launch: Option<&LaunchAnswers>) -> Result<bool, Error> {
+    Ok(match SyncState::load(dir)?.pack() {
+        PackState::Complete => false,
+        PackState::Missing => !launch.is_some_and(|answers| answers.without_pack),
+        PackState::Incomplete => !launch.is_some_and(|answers| answers.without_mods) && !missing_mods(dir)?.is_empty(),
+    })
+}
+
+/// Ask about what the download of the modpack in `dir` could not bring, until it is
+/// here or the user has chosen to play without it. Without any mods there is no
+/// such choice: the launch is refused.
+fn ask_about_pack(dir: &Path, answers: &LaunchAnswers) -> Result<Option<LaunchQuestion>, Error> {
+    let state = SyncState::load(dir)?;
+    match state.pack() {
+        PackState::Complete => return Ok(None),
+        PackState::Missing => {
+            let asks = !state.are_mods_missing() && !answers.without_pack;
+            return Ok(asks.then_some(LaunchQuestion::PackMissing));
+        }
+        PackState::Incomplete => {}
     }
     let missing = missing_mods(dir)?;
-    if !without && !missing.is_empty() {
+    if !answers.without_mods && !missing.is_empty() {
         return Ok(Some(LaunchQuestion::ModsMissing(missing)));
     }
     SyncState::set_pack(dir, PackState::Complete)?;
@@ -563,7 +588,12 @@ mod tests {
             };
             write_json(modlist_file(&dir), &[entry]).unwrap();
         };
-        let ask = |without| ask_about_mods(&dir, without).unwrap();
+        let ask = |without_mods| {
+            let answers = LaunchAnswers { without_mods, ..Default::default() };
+            let question = ask_about_pack(&dir, &answers).unwrap();
+            assert_eq!(lacks_pack(&dir, Some(&answers)).unwrap(), question.is_some(), "downloaded again before it asks");
+            question
+        };
         let question = Some(LaunchQuestion::ModsMissing(vec!["Mod A".into()]));
         list(ModState::DownloadFailed);
         assert_eq!(ask(false), None, "not a download of the sync");
@@ -576,6 +606,15 @@ mod tests {
         assert_eq!(ask(false), question, "asked again for the next version");
         list(ModState::Enabled);
         assert_eq!(ask(false), None);
+
+        // Only with the mods synced can the rest be done without.
+        SyncState::set_pack(&dir, PackState::Missing).unwrap();
+        let without_pack = LaunchAnswers { without_pack: true, ..Default::default() };
+        assert_eq!(ask_about_pack(&dir, &LaunchAnswers::default()).unwrap(), None, "refused at the launch");
+        SyncState::save_settings(&dir, None, Some(vec!["mods".into()])).unwrap();
+        assert_eq!(ask(false), Some(LaunchQuestion::PackMissing));
+        assert_eq!(ask_about_pack(&dir, &without_pack).unwrap(), None);
+        assert_eq!(ask(false), Some(LaunchQuestion::PackMissing), "asked until it is here");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

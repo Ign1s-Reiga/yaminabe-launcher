@@ -120,11 +120,14 @@ first. Each computer gets them from CurseForge or Modrinth instead:
 - **New on this computer:** the launcher first installs the modpack, and then puts what
   the cloud holds over it. If either fails, nothing stays, and it can be tried again.
 - **Another version of the pack later:** after the download, the launcher installs that
-  version over the instance, as an upgrade does. What is synced, such as `config`,
-  stays as it arrived.
+  version over the instance, as an upgrade does. What is synced stays as it arrived,
+  and so do the usual folders that are not synced, such as `config`, but not `mods`
+  and `resourcepacks`. Mods that could not be downloaded are tried again at the next
+  launch or sync.
 
 An instance without a modpack is only downloaded. Until another version is installed,
-the instance does not launch, as worlds lose the items of missing mods. Mods that the user added by hand are not carried over then.
+the instance does not launch, as worlds lose the items of missing mods. If the mods are
+synced and only the rest is missing, the launcher asks. Mods that the user added by hand are not carried over then.
 
 Settings → Cloud Sync has a list of folders to leave out at first as well. It counts
 until the user chooses an instance's folders, or it was synced. What is left out stays

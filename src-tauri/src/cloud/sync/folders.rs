@@ -15,7 +15,7 @@ pub(super) const DEFAULT_FOLDERS: [&str; 8] =
     ["saves", "mods", "config", "resourcepacks", "shaderpacks", "screenshots", "options.txt", OTHER_FILES];
 
 /// Of these, what a modpack's own download brings to each computer.
-const FROM_PACK: [&str; 2] = ["mods", "resourcepacks"];
+pub(super) const FROM_PACK: [&str; 2] = ["mods", "resourcepacks"];
 
 /// The same up to 1.7.1, where [`OTHER_FILES`] also stood for all other folders.
 pub(super) const OLD_DEFAULT_FOLDERS: [&str; 7] =

@@ -282,6 +282,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
             LaunchQuestion::ModsMissing(_) => {
                 "Not launched: mods are missing. You can add them in the instance's Mods tab.".to_string()
             }
+            LaunchQuestion::PackMissing => "Not launched: a part of the modpack is missing.".to_string(),
             LaunchQuestion::Conflict(_) => "Not launched: no version was chosen.".to_string(),
         });
         set_status(registry, &id, RunStatus::Stopped);
@@ -394,6 +395,15 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                     listed(&mods),
                 ),
                 cancel_or(id, "Play without them", LaunchAnswers { without_mods: true, ..answers }).into_any(),
+            ),
+            LaunchQuestion::PackMissing => (
+                "A part of the modpack is missing",
+                format!(
+                    "The mods of \"{name}\" are here, but the rest of its modpack could not be downloaded, such as \
+                     scripts that add items. Cancel and launch it again to retry. If you play now, its worlds can \
+                     lose what is missing."
+                ),
+                cancel_or(id, "Play anyway", LaunchAnswers { without_pack: true, ..answers }).into_any(),
             ),
         };
         view! {

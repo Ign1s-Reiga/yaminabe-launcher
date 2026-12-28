@@ -109,6 +109,8 @@ pub struct LaunchAnswers {
     pub game_ended: bool,
     /// To play without the mods of [`LaunchQuestion::ModsMissing`].
     pub without_mods: bool,
+    /// To play without what [`LaunchQuestion::PackMissing`] is about.
+    pub without_pack: bool,
 }
 
 /// What the user has to decide before a launch goes on.
@@ -123,6 +125,9 @@ pub enum LaunchQuestion {
     UploadingElsewhere(RunningMarker),
     /// These mods of the synced instance's modpack could not be downloaded.
     ModsMissing(Vec<String>),
+    /// The mods are synced and here, but the rest of the modpack's version, such as
+    /// its scripts, could not be downloaded.
+    PackMissing,
     /// As [`SyncOutcome::Conflict`].
     Conflict(Vec<CloudInstance>),
 }
