@@ -191,12 +191,14 @@ impl SyncRun<'_> {
             // Published again as the only newest one, so that no other
             // computer has to choose as well.
             let mut revision = state.synced.clone().expect("a download sets it");
-            revision.manifest.instance = CloudInstance {
+            let instance = CloudInstance {
                 revision: manifest.instance.revision + 1,
                 synced_at: now_ms(),
                 synced_by: computer.clone(),
                 ..manifest.instance.clone()
             };
+            // Not in the format of an older launcher that uploaded the chosen one.
+            revision.manifest = Manifest::new(instance, revision.manifest.archives);
             // The files are swapped in already, so this is no failure. The next sync asks again.
             match cloud.locked(id, &computer, self.transfer.publish(&mut state, revision)).await {
                 Ok(true) => {}
