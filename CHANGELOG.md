@@ -3,6 +3,32 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.7.5 — 2026-12-28
+
+- **Before you update:** let 1.7.4 finish its sync on every computer. Then update
+  all of them, as this version does not sync with older ones.
+- **Update first the computer that has your newest worlds.** The first one to
+  sync fills the new place in Google Drive.
+- Cloud Sync now keeps its files in a hidden folder of your Google Drive, so they
+  no longer show up between your own files. Sign out and in again for this in
+  Settings → Cloud Sync.
+- The old "Yaminabe Launcher" folder stays in your Google Drive. Delete it
+  yourself once all your computers sync with this version.
+- "Sync now" is now left of the play button. The Activity list shows how the sync
+  went.
+- The folders to sync are in groups that open and close. One click ticks or
+  clears a whole group, or everything.
+- The Description tab shows a modpack's page from CurseForge or Modrinth, below
+  your own description.
+- Fix: a failed modpack upgrade after you put your settings back could lose
+  them at the next upgrade.
+- Fix: trying missing mods again could replace or delete a mod that you had
+  added by hand or that the modpack had changed.
+- Fix: a file that a modpack changes itself could stay the original one on a
+  computer that got the modpack through the sync.
+- Fix: a modpack that was upgraded on another computer during its first sync
+  here could miss the new version's settings.
+
 ## 1.7.4 — 2026-12-28
 
 - Settings → Cloud Sync is easier to use. It shows your Google account and how
