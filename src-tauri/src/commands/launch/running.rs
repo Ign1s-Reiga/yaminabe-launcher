@@ -143,11 +143,25 @@ pub async fn refuse_while_game_runs(instance_dir: &Path, launching: bool) -> Res
         LastGame::Running => "the game is still running on this computer. Close it, then try again",
         LastGame::Unknown if !launching => {
             "it cannot be told whether the game still runs on this computer, so it is not synced. \
-             Make sure that it is closed, then launch it once and close it again"
+             Launch it, and the launcher asks you about that"
         }
         _ => return Ok(()),
     };
     Err(Error::Busy(why.into()))
+}
+
+/// Whether the user has to say if the instance's last game on this computer is
+/// over. If they did, and it `ended`, its marker goes.
+pub async fn asks_about_last_game(instance_dir: &Path, ended: bool) -> Result<bool, Error> {
+    let dir = instance_dir.to_path_buf();
+    let work = move || {
+        let unknown = LastGame::in_instance(&dir) == LastGame::Unknown;
+        if unknown && ended {
+            crate::json::remove_file(&marker_file(&dir, &crate::computer_name()))?;
+        }
+        Ok(unknown && !ended)
+    };
+    tokio::task::spawn_blocking(work).await.map_err(std::io::Error::other)?
 }
 
 impl LastGame {
@@ -328,10 +342,20 @@ mod tests {
             assert_eq!(refuse_while_game_runs(&root.join(name), true).await.is_err(), runs == LastGame::Running, "{name}");
             assert_eq!(refuse_while_game_runs(&root.join(name), false).await.is_err(), runs != LastGame::Ended, "{name}");
         }
+        for (name, runs) in expected {
+            assert_eq!(asks_about_last_game(&root.join(name), false).await.unwrap(), runs == LastGame::Unknown, "{name}");
+        }
         clear_own_markers(&root);
 
         let kept = [&preparing, &playing, &nameless, &reused, &ended, &unreadable].map(|path| path.exists());
         assert_eq!(kept, [false, true, true, false, false, true]);
+
+        // The user's word only counts where it cannot be told.
+        for name in ["playing", "nameless", "unreadable"] {
+            assert!(!asks_about_last_game(&root.join(name), true).await.unwrap(), "{name}");
+        }
+        assert_eq!([&playing, &nameless, &unreadable].map(|path| path.exists()), [true, false, false]);
+        refuse_while_game_runs(&root.join("nameless"), false).await.expect("can be synced again");
         assert_eq!(running_elsewhere(&root.join("preparing")), Some(there));
         std::fs::remove_dir_all(&root).ok();
     }

@@ -19,7 +19,7 @@ use crate::cloud::sync::{Folders, LAUNCH_ANSWER_TIMEOUT, PackState, SyncRun, Syn
 use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name, missing_mods,
 };
-use crate::commands::launch::{emit_log, last_elsewhere, refuse_while_game_runs, running_elsewhere};
+use crate::commands::launch::{asks_about_last_game, emit_log, last_elsewhere, refuse_while_game_runs, running_elsewhere};
 use crate::job::Job;
 use crate::json::{read_json, write_json};
 use crate::mod_repo::{self, PackTask};
@@ -322,6 +322,9 @@ impl InstanceSync<'_> {
             return Ok(None);
         }
         let _activity = self.claim_after_sync().await?;
+        if asks_about_last_game(self.dir, answers.game_ended).await? {
+            return Ok(Some(LaunchQuestion::MaybeRunning));
+        }
         emit_log(app, id, "Checking Google Drive for a newer version...");
         let drive = self.state.drive()?;
         let check = async {
