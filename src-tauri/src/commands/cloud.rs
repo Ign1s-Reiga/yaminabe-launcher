@@ -488,8 +488,8 @@ fn cloud_library(root: &Path, sync_all: bool, mut in_cloud: Vec<CloudInstance>) 
 }
 
 /// Download an instance that this computer does not have. One from a modpack is first
-/// installed from its site, and then gets what the cloud holds. If any of it fails,
-/// nothing stays here.
+/// installed from its site, and then gets what the cloud holds. If only the modpack
+/// fails, its next launch tries that again. If the cloud's part fails, nothing stays here.
 #[tauri::command]
 pub async fn download_cloud_instance(
     app: AppHandle,
@@ -512,22 +512,35 @@ pub async fn download_cloud_instance(
         }
         let drive = state.drive()?;
         let cloud = CloudFolder::open(&drive).await?;
-        let dir = create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name))?;
+        let new_dir = || create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name));
+        let mut dir = new_dir()?;
         let report = |step: &str| job.step(step);
         let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
-        let (manifest, InstanceMeta { category, origin, .. }) = transfer.find_new(&id).await?;
+        let (mut manifest, InstanceMeta { category, origin, .. }) = transfer.find_new(&id).await?;
         let mut pack = PackState::Complete;
         if origin.is_managed() {
             // What the cloud holds comes over it below, so that is not downloaded twice.
             let task = PackTask { job, dir: dir.path(), keep: &manifest.instance.folders, state: &state };
-            mod_repo::install_modpack_into(task, category, origin.clone()).await?;
-            // Until the worlds are here as well it is no instance yet, also after a crash.
-            std::fs::remove_file(instance_meta_file(dir.path()))?;
-            if !task.keeps_mods() && !missing_mods(dir.path())?.is_empty() {
+            if let Err(e) = mod_repo::install_modpack_into(task, category, origin.clone()).await {
+                warn!("cannot install the modpack of '{name}', so its launch tries it again: {e}");
+                pack = PackState::Missing;
+                // The next try must not take what this one has written for the user's.
+                drop(dir);
+                dir = new_dir()?;
+            } else if !task.keeps_mods() && !missing_mods(dir.path())?.is_empty() {
                 pack = PackState::Incomplete;
             }
+            // That can take long, and the cloud only keeps the last two revisions.
+            let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
+            let (newest, _) = transfer.find_new(&id).await?;
+            if newest.instance.folders != manifest.instance.folders {
+                pack = PackState::Missing;
+            }
+            manifest = newest;
         }
+        // Of another version by now, the download notes that the modpack is missing.
         let own = InstanceMeta { id: id.clone(), ram_mb, origin, ..Default::default() };
+        let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
         transfer.download_new(&manifest, own, pack).await?;
         dir.finish();
         Ok(())

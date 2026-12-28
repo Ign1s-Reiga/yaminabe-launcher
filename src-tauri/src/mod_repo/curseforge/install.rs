@@ -62,7 +62,7 @@ impl PackSite for CurseForge {
         zip: &Path,
         source: DownloadSource,
         category: String,
-    ) -> Result<(), Error> {
+    ) -> Result<InstanceMeta, Error> {
         let PackTask { job, dir, state, .. } = *task;
         let api_key = state.curseforge_api_key();
         let client = &state.http_client;
@@ -96,7 +96,6 @@ impl PackSite for CurseForge {
             ..InstanceMeta::default()
         };
         pack.game.record_in(&mut meta);
-        write_json(instance_meta_file(dir), &meta)?;
 
         info!(
             "Installed '{}' (MC {}, {}) → {}",
@@ -105,7 +104,7 @@ impl PackSite for CurseForge {
             pack.game.mod_loader,
             dir.display()
         );
-        Ok(())
+        Ok(meta)
     }
 
     /// Lay the new overrides over the instance and compare its mod list with the

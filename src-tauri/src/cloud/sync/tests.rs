@@ -564,10 +564,18 @@ async fn a_new_instance_gets_its_modpack_first_and_then_the_clouds_files_over_it
     for path in ["config/a", "config/b", "mods/a.jar", ".launcher/modlist.json"] {
         laptop.write(path, "pack");
     }
+    // Two uploads during that install, after which the first revision is cleaned away.
+    for text in ["newer", "newest"] {
+        desktop.write("saves/a", text);
+        assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    }
     let own = InstanceMeta { id: "1".into(), origin, ..Default::default() };
+    assert!(transfer.download_new(&manifest, own.clone(), PackState::Incomplete).await.is_err());
+    SwapFolders::of(&laptop.0).clear().unwrap();
+    let (manifest, _) = transfer.find_new("1").await.unwrap();
     transfer.download_new(&manifest, own, PackState::Incomplete).await.unwrap();
     let read = ["saves/a", "config/a", "mods/a.jar", ".launcher/modlist.json"].map(|path| laptop.read(path).unwrap());
-    assert_eq!(read, ["desktop", "desktop", "pack", "pack"]);
+    assert_eq!(read, ["newest", "desktop", "pack", "pack"]);
     assert_eq!(laptop.read("config/b"), None, "a synced folder is as in the cloud");
     assert_eq!(SyncState::load(&laptop.0).unwrap().pack(), PackState::Incomplete);
     assert!(!laptop.0.join(LAUNCHER_DIR).join(BACKUP_DIR).exists());
