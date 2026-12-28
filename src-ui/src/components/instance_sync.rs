@@ -8,7 +8,7 @@ use yaminabe_launcher_shared::datamodels::{
     CloudInstance, DEFAULT_FOLDERS, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncFolder, SyncSettings,
 };
 
-use crate::components::activity_dock::ago;
+use crate::components::activity_dock::{ago, InstallJob};
 use crate::components::ui::*;
 use crate::ipc;
 
@@ -65,6 +65,16 @@ impl InstanceSync {
                 }
                 Err(e) => { sync.error.try_set(Some(e)); }
             }
+        });
+        // Such as the sync after a game. One by hand loads them itself.
+        let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs context");
+        let is_idle = Memo::new(move |_| sync.id.with_value(|id| jobs.with(|jobs| jobs.iter().all(|j| j.id != *id || j.done))));
+        Effect::new(move |was_idle: Option<bool>| {
+            let is_idle = is_idle.get();
+            if is_idle && was_idle == Some(false) && !sync.busy.get_untracked() {
+                leptos::task::spawn_local(sync.load());
+            }
+            is_idle
         });
         sync
     }
@@ -297,6 +307,10 @@ fn FolderGroup(
 #[component]
 pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
     let InstanceSync { signed_in, settings, error, busy, .. } = sync;
+    // The folders can have changed since the page was opened.
+    if !busy.get_untracked() {
+        leptos::task::spawn_local(sync.load());
+    }
     // Kept here, as the list is built anew after each change.
     let (root_open, others_open) = (RwSignal::new(true), RwSignal::new(false));
     let choose = Callback::new(move |(names, chosen): (Vec<String>, bool)| {
