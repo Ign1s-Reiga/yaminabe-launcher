@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["src-shared", "src-tauri", "src-ui"]
+members = ["src-sandbox-agent", "src-shared", "src-tauri", "src-ui"]
 
 [workspace.package]
 edition = "2024"
