@@ -89,6 +89,16 @@ pub async fn install_modpack(job: Job<'_>, category: String, source: DownloadSou
     }
 }
 
+/// The same into a new instance's folder that the caller made, but without what the
+/// task keeps.
+pub async fn install_modpack_into(task: PackTask<'_>, category: String, source: DownloadSource) -> Result<(), Error> {
+    match source {
+        DownloadSource::CurseForge { .. } => CurseForge::install_into(task, category, source).await,
+        DownloadSource::Modrinth { .. } => Modrinth::install_into(task, category, source).await,
+        DownloadSource::Manual => Err(no_site()),
+    }
+}
+
 /// Install another version of an instance's modpack over it, or the same one again.
 pub async fn upgrade_modpack(task: PackTask<'_>, source: DownloadSource) -> Result<(), Error> {
     match source {

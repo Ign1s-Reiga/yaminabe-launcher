@@ -209,20 +209,26 @@ impl SyncRun<'_> {
 }
 
 impl Transfer<'_> {
-    /// Download an instance this computer does not have into its new folder, and
-    /// keep it synced. `ram_mb` is the memory it gets here.
-    pub async fn download_new(&self, id: &str, ram_mb: u32) -> Result<(), Error> {
+    /// The revision to download of an instance this computer does not have, and its
+    /// settings, which say what modpack to install first. Its new folder stays empty.
+    pub async fn find_new(&self, id: &str) -> Result<(Manifest, InstanceMeta), Error> {
         // Of several after uploads at once, the next sync asks which to keep.
         let manifest = self.cloud.newest(id).await?.into_iter().max_by_key(|m| m.instance.synced_at);
         let manifest = manifest.ok_or_else(|| Error::Cloud("this instance is not there any more.".into()))?;
         folders_in(&manifest, id)?;
-        let local = Local {
-            meta: InstanceMeta { id: id.to_string(), ram_mb, ..Default::default() },
-            state: SyncState { enabled: Some(true), ..Default::default() },
-            current: Fingerprints::default(),
-        };
-        self.download(&local, &manifest).await?;
-        Ok(())
+        let meta = self.settings_in(&manifest).await?;
+        Ok((manifest, meta))
+    }
+
+    /// Download the revision `manifest` over what its modpack put into the new folder,
+    /// and keep the instance synced. `own` is what this computer decides itself, with
+    /// the origin of that modpack, and `pack` how much of it arrived.
+    pub async fn download_new(&self, manifest: &Manifest, own: InstanceMeta, pack: PackState) -> Result<(), Error> {
+        let state = SyncState { enabled: Some(true), pack, ..Default::default() };
+        self.download(&Local { meta: own, state, current: Fingerprints::default() }, manifest).await?;
+        // Only what the modpack had just brought, and nothing of the user.
+        let dir = self.dir.to_path_buf();
+        blocking(move || SwapFolders::of(&dir).drop_backup()).await
     }
 }
 

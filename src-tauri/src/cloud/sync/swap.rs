@@ -55,6 +55,14 @@ impl<'a> SwapFolders<'a> {
         self.finish()
     }
 
+    /// Delete what the last download replaced.
+    pub fn drop_backup(&self) -> Result<(), Error> {
+        match fs::remove_dir_all(self.launcher.join(BACKUP_DIR)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Swap a complete download with the instance's files, and keep those as the
     /// backup. Does nothing without one. If a step fails, as while a program has a
     /// file open, the instance gets its files back and the download is dropped. Each

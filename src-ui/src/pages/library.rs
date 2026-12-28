@@ -10,7 +10,7 @@ use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use phosphor_leptos::{
-    Icon, IconData, IconWeight, BOOKMARK_SIMPLE, BOOKS, DOWNLOAD_SIMPLE, PLUS, ROWS, SQUARES_FOUR,
+    Icon, IconData, IconWeight, BOOKMARK_SIMPLE, BOOKS, CLOUD, DOWNLOAD_SIMPLE, PLUS, ROWS, SQUARES_FOUR,
 };
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, ModProjectInfo};
 use crate::components::card::instance_card::InstanceCard;
@@ -36,15 +36,17 @@ trait SwitchOption: Copy + PartialEq + Send + Sync + 'static {
 enum LibraryView {
     Instances,
     Bookmarks,
+    Cloud,
 }
 
 impl SwitchOption for LibraryView {
-    const ALL: &'static [Self] = &[LibraryView::Instances, LibraryView::Bookmarks];
+    const ALL: &'static [Self] = &[LibraryView::Instances, LibraryView::Bookmarks, LibraryView::Cloud];
 
     fn label(self) -> &'static str {
         match self {
             LibraryView::Instances => "Library",
             LibraryView::Bookmarks => "Bookmarks",
+            LibraryView::Cloud => "Cloud",
         }
     }
 
@@ -52,6 +54,7 @@ impl SwitchOption for LibraryView {
         match self {
             LibraryView::Instances => BOOKS,
             LibraryView::Bookmarks => BOOKMARK_SIMPLE,
+            LibraryView::Cloud => CLOUD,
         }
     }
 }
@@ -222,10 +225,13 @@ pub fn LibraryPage() -> impl IntoView {
         <div class=page_grid>
             <div>
                 <h1>{title}</h1>
-                <Show
-                    when=move || view_mode.get() == LibraryView::Instances
-                    fallback=move || view! { <BookmarkList bookmarks=bookmarks layout=bookmark_layout /> }
-                >
+                <Show when=move || view_mode.get() == LibraryView::Bookmarks>
+                    <BookmarkList bookmarks=bookmarks layout=bookmark_layout />
+                </Show>
+                <Show when=move || view_mode.get() == LibraryView::Cloud>
+                    <CloudInstances shelf=cloud />
+                </Show>
+                <Show when=move || view_mode.get() == LibraryView::Instances>
                     <BadgeIconButton
                         icon=PLUS
                         label="Create New Instance"
@@ -244,7 +250,6 @@ pub fn LibraryPage() -> impl IntoView {
                     </div>
 
                     {instance_list}
-                    <CloudInstances shelf=cloud />
                 </Show>
             </div>
             <div class=switch_rail>

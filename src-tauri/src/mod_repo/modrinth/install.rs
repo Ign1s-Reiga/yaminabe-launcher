@@ -87,7 +87,9 @@ impl PackSite for Modrinth {
         let mut entries: Vec<ModListEntry> = synced.entries.into_iter().map(|(_, entry)| entry).collect();
         name_entries_by_project(&mut entries, &state.http_client).await;
         upsert_modlist_entries(dir, entries)?;
-        write_json(pack_files_file(dir), &with_overrides(synced.paths, &pack.shipped_overrides))?;
+        // Also the kept ones, for an upgrade after they are no longer synced.
+        let installed_paths = [with_overrides(synced.paths, &pack.shipped_overrides), pack.kept.clone()].concat();
+        write_json(pack_files_file(dir), &installed_paths)?;
 
         let mut meta = InstanceMeta {
             id: job.id.to_string(),

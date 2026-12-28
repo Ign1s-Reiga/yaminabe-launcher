@@ -109,7 +109,7 @@ src-ui/src/
 ├── pages.rs / pages/
 │   ├── home.rs              # `/`
 │   ├── library.rs           # `/library` — instances (Cards / List layouts) + category
-│   │                        # tabs; side switch to Bookmarks (List / Cards layouts)
+│   │                        # tabs; side switch to Bookmarks (List / Cards layouts) and Cloud
 │   ├── instance_detail.rs   # `/library/:id` — Description / Mods / Settings tabs
 │   ├── play.rs              # `/library/:id/play` — runs the launcher, shows logs
 │   ├── search.rs            # `/search` — CurseForge modpack search
@@ -142,7 +142,7 @@ src-ui/src/
 │   │   │                             # opens it via `ModpackInstaller`
 │   │   ├── login_modal.rs   # Microsoft device-code login dialog
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
-│   ├── cloud_library.rs     # Library: instances only in Google Drive, with their download,
+│   ├── cloud_library.rs     # Library's Cloud view: instances only in Google Drive, with their sync,
 │   │                        # and which local ones are there too
 │   ├── google_drive.rs      # Settings' Google Drive section: sign-in,
 │   │                        # switch to sync all instances

@@ -112,12 +112,22 @@ pub trait PackSite {
         async move {
             let dir = create_instance_dir(&state.install_dir(), job.name)?;
             let task = PackTask { job, dir: dir.path(), keep: &[], state };
-            job.step("Downloading modpack");
-            let zip = StagedZip(Self::download_zip(&task, &source).await?);
-            Self::install_zip(&task, &zip.0, source, category).await?;
-            drop(zip);
+            Self::install_into(task, category, source).await?;
             dir.finish();
             Ok(())
+        }
+    }
+
+    /// Install the version `source` into a new instance's folder that the caller made.
+    fn install_into(
+        task: PackTask<'_>,
+        category: String,
+        source: DownloadSource,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        async move {
+            task.job.step("Downloading modpack");
+            let zip = StagedZip(Self::download_zip(&task, &source).await?);
+            Self::install_zip(&task, &zip.0, source, category).await
         }
     }
 

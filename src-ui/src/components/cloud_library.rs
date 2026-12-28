@@ -1,6 +1,7 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
+use phosphor_leptos::{Icon, CLOUD};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{CloudInstance, CloudLibrary};
 
@@ -18,6 +19,8 @@ struct DownloadArgs {
 pub struct CloudShelf {
     library: RwSignal<CloudLibrary>,
     error: RwSignal<Option<String>>,
+    /// Whether an answer has come at all.
+    checked: RwSignal<bool>,
     /// Raised to ask Google again.
     attempt: RwSignal<u32>,
 }
@@ -28,6 +31,7 @@ impl CloudShelf {
         let shelf = CloudShelf {
             library: RwSignal::new(CloudLibrary::default()),
             error: RwSignal::new(None),
+            checked: RwSignal::new(false),
             attempt: RwSignal::new(0),
         };
         Effect::new(move |_| {
@@ -40,6 +44,7 @@ impl CloudShelf {
                 if now != Some(asked) {
                     return;
                 }
+                shelf.checked.set(true);
                 match answer {
                     Ok(library) => {
                         shelf.library.set(library);
@@ -60,19 +65,22 @@ impl CloudShelf {
     }
 }
 
-/// The instances that are only in Google Drive, each with its download. Shows
-/// nothing without any.
+/// The instances that are only in Google Drive, each with a button that starts its
+/// sync here.
 #[component]
 pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
     let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs context");
 
-    let section = css! {
-        margin-top: 40px;
-    };
-    let heading = css! {
-        font-size: 1.05rem;
-        font-weight: 700;
-        margin: 0 0 14px 0;
+    let status_area = css! {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 80px 0;
+        gap: 10px;
+        opacity: 0.5;
+        font-size: 0.9rem;
+        text-align: center;
     };
     let rows = css! {
         display: flex;
@@ -106,7 +114,7 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
         display: flex;
         align-items: center;
         gap: 12px;
-        margin-top: 24px;
+        margin-bottom: 16px;
         font-size: 0.85rem;
         overflow-wrap: anywhere;
     };
@@ -118,7 +126,7 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
         let downloading = Signal::derive(move || {
             started.get() || jobs.with(|jobs| jobs.iter().any(|j| j.id == id && !j.done && j.error.is_none()))
         });
-        let label = format!("Download {}", instance.name);
+        let label = format!("Sync {}", instance.name);
         let name = instance.name.clone();
         let about = format!(
             "MC {} · {} · from {}, {}",
@@ -142,7 +150,7 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
                     <div class=details>{about}</div>
                 </div>
                 <Button variant=ButtonVariant::Primary disabled=downloading on_click=download attr:aria-label=label>
-                    {move || if downloading.get() { "Downloading…" } else { "Download" }}
+                    {move || if downloading.get() { "Syncing…" } else { "Sync" }}
                 </Button>
             </div>
         }
@@ -160,17 +168,29 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
                 </Button>
             </div>
         })}
-        <Show when=move || shelf.library.with(|l| !l.available.is_empty())>
-            <section class=section>
-                <h2 class=heading>"Only in Google Drive"</h2>
-                <div class=rows>
-                    <For
-                        each=move || shelf.library.with(|l| l.available.clone())
-                        key=|i| (i.id.clone(), i.revision)
-                        children=instance_row
-                    />
-                </div>
-            </section>
+        <Show
+            when=move || shelf.library.with(|l| !l.available.is_empty())
+            fallback=move || view! {
+                <Show when=move || shelf.error.with(Option::is_none)>
+                    <div class=status_area role="status">
+                        <Icon icon=CLOUD size="40px" />
+                        {move || if shelf.checked.get() {
+                            "Nothing to sync. Instances in your Google Drive that are not on this computer \
+                             show up here once you are signed in under Settings → Cloud Sync."
+                        } else {
+                            "Checking Google Drive…"
+                        }}
+                    </div>
+                </Show>
+            }
+        >
+            <div class=rows>
+                <For
+                    each=move || shelf.library.with(|l| l.available.clone())
+                    key=|i| (i.id.clone(), i.revision)
+                    children=instance_row
+                />
+            </div>
         </Show>
     }
 }

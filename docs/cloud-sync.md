@@ -13,8 +13,9 @@ tried and works, see the end, and can follow later.
   all instances, also new ones.
 - **Instance → Settings:** a sync switch, a checkbox with its size for each
   folder, a "Sync now" button, and when it was last synced.
-- **Library:** instances that are only in the cloud, with a "Download" button,
-  and a small sync state on each card.
+- **Library → Cloud:** instances that are only in the cloud, each with a "Sync"
+  button that brings it to this computer and keeps it synced.
+- **Library:** a small sync state on each card.
 - **Activity dock:** upload and download progress, like an install.
 
 ## The cloud folder
@@ -114,11 +115,16 @@ In the list of folders the other files stand as `*`, and also by name, as each h
 own archive. A file that is new since the last sync is so included by itself.
 
 An instance installed from a modpack also leaves out `mods` and `resourcepacks` at
-first. Each computer gets them from CurseForge or Modrinth instead: after a download
-that brings another version of the pack, the launcher installs that version over the
-instance, as an upgrade does. What is synced, such as `config`, stays as it arrived.
-Until that worked, the instance does not launch, as worlds lose the items of missing
-mods. Mods that the user added by hand are not carried over then.
+first. Each computer gets them from CurseForge or Modrinth instead:
+
+- **New on this computer:** the launcher first installs the modpack, and then puts what
+  the cloud holds over it. If either fails, nothing stays, and it can be tried again.
+- **Another version of the pack later:** after the download, the launcher installs that
+  version over the instance, as an upgrade does. What is synced, such as `config`,
+  stays as it arrived.
+
+An instance without a modpack is only downloaded. Until another version is installed,
+the instance does not launch, as worlds lose the items of missing mods. Mods that the user added by hand are not carried over then.
 
 Settings → Cloud Sync has a list of folders to leave out at first as well. It counts
 until the user chooses an instance's folders, or it was synced. What is left out stays
