@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::super::backup::PackBackup;
+use super::super::backup::{Checksum, PackBackup};
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
     align_states, installed_entries, is_kept, owned_names, pack_files_file, path_key, recorded_entry,
@@ -135,8 +135,8 @@ impl PackSite for Modrinth {
 
         // A pack can also list settings among its downloads.
         let backup = PackBackup::of(dir);
-        for file in &pack.index.files {
-            backup.save(&file.path, |own| sha1_hex(own).eq_ignore_ascii_case(&file.hashes.sha1))?;
+        for file in pack.index.files.iter().filter(|file| file.wanted_by_client()) {
+            backup.save(&file.path, Checksum::Sha1(file.hashes.sha1.clone()))?;
         }
 
         job.step("Updating mods");

@@ -1,17 +1,47 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
+use log::warn;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::PackBackupInfo;
 use yaminabe_launcher_shared::error::Error;
 
-use super::pack_files::{relative_path, safe_destination, target_for};
+use super::pack_files::{path_key, relative_path, safe_destination, target_for};
 use crate::commands::instance::LAUNCHER_DIR;
 use crate::commands::launch::now_ms;
-use crate::json::{read_json, write_file, write_json};
+use crate::http_utils::sha1_hex;
+use crate::json::{read_json, read_json_or_default, remove_file, write_file, write_json};
 
 const RECORD_FILE: &str = "backup.json";
+
+/// What an upgrade that did not finish has written. Beside the backup, as that
+/// stays for as long as nothing was replaced.
+const WRITTEN_FILE: &str = "pack-written.json";
+
+/// The content of a file, as the pack names it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Checksum {
+    Crc { size: u64, crc: u32 },
+    Sha1(String),
+}
+
+impl Checksum {
+    fn matches(&self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Crc { size, crc } => bytes.len() as u64 == *size && crc32(bytes) == *crc,
+            Self::Sha1(sha1) => sha1_hex(bytes).eq_ignore_ascii_case(sha1),
+        }
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
 
 /// The user's files that the last upgrade of a modpack put its own over, such as
 /// changed settings. Those of one upgrade are kept, until a later one replaces
@@ -19,6 +49,20 @@ const RECORD_FILE: &str = "backup.json";
 pub struct PackBackup<'a> {
     instance: &'a Path,
     root: PathBuf,
+    /// By [`path_key`], what the pack put or is about to put into the instance, in
+    /// this upgrade and in one before that did not finish. Read once needed.
+    written: Mutex<Option<BTreeMap<String, Checksum>>>,
+}
+
+/// An upgrade that fails leaves the list to the next one.
+impl Drop for PackBackup<'_> {
+    fn drop(&mut self) {
+        if let Ok(Some(written)) = self.written.get_mut()
+            && let Err(e) = write_json(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE), written)
+        {
+            warn!("cannot note what the modpack has written: {e}");
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,7 +77,7 @@ struct Record {
 
 impl<'a> PackBackup<'a> {
     pub fn of(instance: &'a Path) -> Self {
-        Self { instance, root: instance.join(LAUNCHER_DIR).join("pack-backup") }
+        Self { instance, root: instance.join(LAUNCHER_DIR).join("pack-backup"), written: Mutex::default() }
     }
 
     fn files(&self) -> PathBuf {
@@ -49,15 +93,26 @@ impl<'a> PackBackup<'a> {
         write_json(self.root.join(RECORD_FILE), record)
     }
 
-    /// Save the instance's file `relative` before the pack writes its own there,
-    /// unless `is_same` says that this has the same content.
-    pub fn save(&self, relative: &str, is_same: impl FnOnce(&[u8]) -> bool) -> Result<(), Error> {
-        let Some(from) = safe_destination(self.instance, relative).filter(|from| from.is_file()) else { return Ok(()) };
+    /// Save the instance's file `relative` before the pack writes its own `content`
+    /// there, unless that is the same or the file is one of the pack's already.
+    pub fn save(&self, relative: &str, content: Checksum) -> Result<(), Error> {
+        let Some(from) = safe_destination(self.instance, relative) else { return Ok(()) };
         let Some(path) = relative_path(self.instance, &from).filter(|path| target_for(path).is_none()) else {
             return Ok(());
         };
+        let before = {
+            let mut written = self.written.lock().unwrap();
+            // Without the list the first file saved counts, as below.
+            let written = written.get_or_insert_with(|| {
+                read_json_or_default(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE)).unwrap_or_default()
+            });
+            written.insert(path_key(&path), content.clone())
+        };
+        if !from.is_file() {
+            return Ok(());
+        }
         let bytes = fs::read(&from)?;
-        if is_same(&bytes) {
+        if content.matches(&bytes) || before.as_ref().is_some_and(|before| before.matches(&bytes)) {
             return Ok(());
         }
         // A damaged record is as good as none, and must not block every upgrade.
@@ -65,15 +120,18 @@ impl<'a> PackBackup<'a> {
             remove_dir(&self.root)?;
             self.write_record(&Record { saved_at: now_ms(), finished: false, restored: false })?;
         }
-        // The first one saved is the user's. Later it can be one of the pack's.
+        // The first one saved is the user's. A later one is as well if it is known not
+        // to be the pack's: they changed it after an upgrade that failed.
         let to = self.files().join(path);
-        if to.try_exists()? { Ok(()) } else { write_file(to, &bytes) }
+        if before.is_none() && to.try_exists()? { Ok(()) } else { write_file(to, &bytes) }
     }
 
     /// Note that the upgrade is done, so that the next one starts a new backup.
     pub fn finish(&self) -> Result<(), Error> {
-        match self.record()? {
-            Some(record) if !record.finished => self.write_record(&Record { finished: true, ..record }),
+        remove_file(&self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE))?;
+        // A damaged record is as good as none, as in `save`.
+        match self.record() {
+            Ok(Some(record)) if !record.finished => self.write_record(&Record { finished: true, ..record }),
             _ => Ok(()),
         }
     }
@@ -167,8 +225,9 @@ mod tests {
 
         /// What an upgrade does with each of the pack's files.
         fn upgrade(&self, files: &[(&str, &str)]) {
+            let backup = PackBackup::of(&self.0);
             for (path, text) in files {
-                PackBackup::of(&self.0).save(path, |own| own == text.as_bytes()).unwrap();
+                backup.save(path, Checksum::Sha1(sha1_hex(text.as_bytes()))).unwrap();
                 self.write(path, text);
             }
         }
@@ -226,6 +285,40 @@ mod tests {
         assert_eq!(instance.saved(), ["options.txt"], "one version only");
         backup.swap().unwrap();
         assert_eq!(instance.read("options.txt"), "mine");
+    }
+
+    #[test]
+    fn what_the_user_changed_after_a_failed_upgrade_is_saved_too() {
+        let instance = Instance::new("changed-after");
+        instance.write("config/a.toml", "mine");
+        instance.write("config/b.toml", "mine");
+        instance.upgrade(&[("config/a.toml", "half"), ("config/b.toml", "half"), ("config/new.toml", "half")]);
+        instance.write("config/a.toml", "mine, newer");
+        instance.upgrade(&[("config/a.toml", "pack"), ("config/b.toml", "pack"), ("config/new.toml", "pack")]);
+        let backup = PackBackup::of(&instance.0);
+        backup.finish().unwrap();
+        assert_eq!(instance.saved(), ["config/a.toml", "config/b.toml"], "not what only the pack wrote");
+        backup.swap().unwrap();
+        assert_eq!([instance.read("config/a.toml"), instance.read("config/b.toml")], ["mine, newer", "mine"]);
+    }
+
+    #[test]
+    fn a_file_that_the_pack_holds_twice_is_not_taken_for_the_users() {
+        let instance = Instance::new("twice");
+        let backup = PackBackup::of(&instance.0);
+        instance.write("config/a.toml", "mine");
+        instance.upgrade(&[("config/a.toml", "pack")]);
+        backup.finish().unwrap();
+        instance.upgrade(&[("config/new.toml", "one"), ("config/new.toml", "two")]);
+        backup.finish().unwrap();
+        assert_eq!(instance.saved(), ["config/a.toml"], "the backup before stays");
+    }
+
+    #[test]
+    fn a_damaged_record_does_not_fail_an_upgrade() {
+        let instance = Instance::new("damaged");
+        instance.write(".launcher/pack-backup/backup.json", "cut o");
+        PackBackup::of(&instance.0).finish().unwrap();
     }
 
     /// As when a program has one of the files open.
