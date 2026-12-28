@@ -8,6 +8,7 @@ use yaminabe_launcher_shared::error::Error;
 use zip::ZipArchive;
 use zip::read::ZipFile;
 
+use super::backup::PackBackup;
 use super::pack_files::{is_kept, relative_path, safe_destination, target_for};
 
 /// The files that a pack's zip holds itself, to be put over the instance's own.
@@ -52,8 +53,14 @@ impl<'a, R: Read + Seek> Overrides<'a, R> {
     }
 
     /// Write them into the instance over what is there, but nothing in `keep`.
-    /// All else, such as the user's saves and own mods, stays.
-    pub fn extract(&mut self, instance_path: &Path, keep: &[String]) -> Result<(), Error> {
+    /// All else, such as the user's saves and own mods, stays. The settings that
+    /// they replace go into `backup`.
+    pub fn extract(
+        &mut self,
+        instance_path: &Path,
+        keep: &[String],
+        backup: Option<&PackBackup<'_>>,
+    ) -> Result<(), Error> {
         for tree in self.trees {
             for i in 0..self.archive.len() {
                 let mut entry = entry_at(self.archive, i)?;
@@ -75,11 +82,21 @@ impl<'a, R: Read + Seek> Overrides<'a, R> {
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
+                if let Some(backup) = backup {
+                    let (size, crc) = (entry.size(), entry.crc32());
+                    backup.save(relative, |own| own.len() as u64 == size && crc32(own) == crc)?;
+                }
                 std::io::copy(&mut entry, &mut File::create(&dest)?)?;
             }
         }
         Ok(())
     }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
 }
 
 fn entry_at<R: Read + Seek>(archive: &mut ZipArchive<R>, index: usize) -> Result<ZipFile<'_, R>, Error> {

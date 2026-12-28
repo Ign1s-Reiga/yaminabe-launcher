@@ -535,3 +535,12 @@ mod tests {
         assert_eq!(entry.state, ModState::Enabled);
     }
 }
+
+/// The settings of the user that a modpack's last upgrade replaced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackBackupInfo {
+    pub saved_at: i64,
+    /// Whether they are back in place, with the pack's saved instead.
+    pub restored: bool,
+    pub files: Vec<String>,
+}

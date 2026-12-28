@@ -1,6 +1,7 @@
 use crate::components::instance_sync::InstanceSyncSection;
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
+use crate::components::pack_backup::PackBackupSection;
 use crate::components::activity_dock::RunningRegistry;
 use crate::components::card::managed_notice_card::ManagedNoticeCard;
 use crate::components::modal::upgrade_modal::UpgradeModpackModal;
@@ -330,6 +331,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                 </SettingsSection>
             </form>
             // Outside the form, as each change is saved at once.
+            <PackBackupSection instance_id=instance_id.get_value() />
             <SettingsSection id="cloud-sync" heading="Cloud Sync">
                 <InstanceSyncSection instance_id=instance_id.get_value() />
             </SettingsSection>

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::super::download_project_files;
+use super::super::backup::PackBackup;
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
     align_states, disabled_path, installed_entries, is_kept, pack_files_file, path_key, remove_dropped,
@@ -65,7 +66,7 @@ impl PackSite for CurseForge {
         let PackTask { job, dir, state, .. } = *task;
         let api_key = state.curseforge_api_key();
         let client = &state.http_client;
-        let pack = Pack::extract(task, zip).await?;
+        let pack = Pack::extract(task, zip, None).await?;
         // A manifest does not say which project the pack itself is, so for a zip
         // off disk the pack's own name is the best description there is.
         let description = match source.curseforge_ids() {
@@ -116,7 +117,7 @@ impl PackSite for CurseForge {
         // Read before the overrides are extracted over the instance: they and the
         // downloads both rewrite the files that say which mods are off.
         let before = Installed::read(dir, task.keep)?;
-        let pack = Pack::extract(task, zip).await;
+        let pack = Pack::extract(task, zip, Some(&PackBackup::of(dir))).await;
         // Also where that failed, which may have been halfway through extracting.
         if !task.keeps_mods() {
             keep_overrides_off(dir, &before.states)?;
@@ -199,7 +200,7 @@ struct Pack {
 }
 
 impl Pack {
-    async fn extract(task: &PackTask<'_>, zip: &Path) -> Result<Self, Error> {
+    async fn extract(task: &PackTask<'_>, zip: &Path, backup: Option<&PackBackup<'_>>) -> Result<Self, Error> {
         let mut archive = open_zip(zip)?;
         let manifest = read_manifest(&mut archive)?;
         let (mod_loader, loader_version) = resolve_loader(&manifest)?;
@@ -214,7 +215,7 @@ impl Pack {
         if !task.keeps_mods() {
             record_overrides(task.dir, &shipped_overrides)?;
         }
-        overrides.extract(task.dir, task.keep)?;
+        overrides.extract(task.dir, task.keep, backup)?;
         Ok(Self { manifest, shipped_overrides, kept_overrides, game })
     }
 }

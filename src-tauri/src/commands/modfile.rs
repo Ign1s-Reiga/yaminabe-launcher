@@ -6,7 +6,8 @@ use crate::http_utils::sha1_hex;
 use crate::json::{read_json, read_json_or_default, write_json};
 use crate::cloud::sync::{PackState, SyncState};
 use crate::job::Job;
-use crate::mod_repo::{self, PackTask};
+use crate::commands::launch::refuse_while_game_runs;
+use crate::mod_repo::{self, PackBackup, PackTask};
 use crate::{AppState, InstanceActivity};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -14,7 +15,7 @@ use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
     DownloadSource, InstanceMeta, LocalModpackInfo, ModListEntry, ModLoader,
-    ModProjectSearchResults, ModState, Platform, ProjectFileInfo, ProjectFileTarget,
+    ModProjectSearchResults, ModState, PackBackupInfo, Platform, ProjectFileInfo, ProjectFileTarget,
     ProjectId, ProjectSortField, SearchOptions,
 };
 use yaminabe_launcher_shared::error::Error;
@@ -105,6 +106,22 @@ pub async fn upgrade_modpack(
     .await;
     job.end(&result);
     result
+}
+
+/// The settings that the last upgrade of the instance's modpack replaced, if any.
+#[tauri::command(async)]
+pub fn get_pack_backup(id: String, state: State<'_, AppState>) -> Result<Option<PackBackupInfo>, Error> {
+    PackBackup::of(&state.instance_dir(&id)?).info()
+}
+
+/// Put those settings back, or if they are, the pack's.
+#[tauri::command]
+pub async fn swap_pack_backup(id: String, state: State<'_, AppState>) -> Result<(), Error> {
+    let _activity = state.claim(&id, InstanceActivity::Modifying)?;
+    let dir = state.instance_dir(&id)?;
+    // It would write its own settings over them when it ends.
+    refuse_while_game_runs(&dir, true).await?;
+    PackBackup::of(&dir).swap()
 }
 
 #[tauri::command]
