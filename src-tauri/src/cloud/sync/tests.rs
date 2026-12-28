@@ -519,12 +519,21 @@ async fn a_modpacks_mods_come_from_its_site() {
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     assert!(SyncState::load(&laptop.0).unwrap().is_pack_missing(), "upgraded elsewhere");
 
-    // Unless the mods are synced after all.
+    assert!(SyncState::load(&laptop.0).unwrap().are_mods_missing());
+
+    // With the mods synced after all, only the rest of the pack is missing.
     SyncState::save_settings(&desktop.0, None, Some(vec!["saves".into(), "mods".into()])).unwrap();
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     assert_eq!(laptop.read("mods/a.jar").unwrap(), "1");
-    assert!(!SyncState::load(&laptop.0).unwrap().is_pack_missing());
+    let state = SyncState::load(&laptop.0).unwrap();
+    assert!(state.is_pack_missing() && !state.are_mods_missing());
+    SyncState::pack_arrived(&laptop.0).unwrap();
+    desktop.set_meta(version(3));
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+    let state = SyncState::load(&laptop.0).unwrap();
+    assert!(state.is_pack_missing() && !state.are_mods_missing(), "upgraded with its mods synced");
 }
 
 #[tokio::test]

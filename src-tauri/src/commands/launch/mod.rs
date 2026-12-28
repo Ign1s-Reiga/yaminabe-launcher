@@ -89,7 +89,7 @@ async fn run_launch(
     let instance_location = state.instance_dir(&instance_id)?.to_string_lossy().into_owned();
     // A sync that broke off may have left it without its worlds.
     crate::cloud::sync::finish_swap(Path::new(&instance_location))?;
-    if crate::cloud::sync::SyncState::load(Path::new(&instance_location))?.is_pack_missing() {
+    if crate::cloud::sync::SyncState::load(Path::new(&instance_location))?.are_mods_missing() {
         return Err(Error::Invalid(
             "the synced version of this modpack is not downloaded yet, and its worlds could lose items without it. \
              Connect to the internet and launch it again, or upgrade the modpack to another version".into()

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::super::download_project_files;
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, disabled_path, installed_entries, pack_files_file, path_key, remove_dropped,
+    align_states, disabled_path, installed_entries, is_kept, pack_files_file, path_key, remove_dropped,
     safe_destination, settle_entry, untracked_files, write_untracked_files, ModStates,
 };
 use super::super::site::{PackGame, PackSite, PackTask};
@@ -115,10 +115,12 @@ impl PackSite for CurseForge {
 
         // Read before the overrides are extracted over the instance: they and the
         // downloads both rewrite the files that say which mods are off.
-        let before = Installed::read(dir)?;
+        let before = Installed::read(dir, task.keep)?;
         let pack = Pack::extract(task, zip).await;
         // Also where that failed, which may have been halfway through extracting.
-        keep_overrides_off(dir, &before.states)?;
+        if !task.keeps_mods() {
+            keep_overrides_off(dir, &before.states)?;
+        }
         let pack = pack?;
 
         job.step("Updating mods");
@@ -131,6 +133,7 @@ impl PackSite for CurseForge {
         let mut unserved = unserved_files(&pack.manifest, &new_files, &api_key, client).await;
         unserved.retain(|file| !before.holds(file) && !already_linked(dir, file));
         new_files.extend(unserved);
+        new_files.retain(|file| !task.keeps(&relative_of(file)));
         let added = new_files.iter().filter(|file| before.lacks(file)).cloned().collect();
         let downloaded = download_project_files(added, dir, client).await?;
 
@@ -146,7 +149,7 @@ impl PackSite for CurseForge {
             .chain(pack.shipped_overrides.iter().cloned())
             .map(|path| path_key(&path))
             .collect();
-        let overrides_after =
+        let mut overrides_after =
             remove_dropped(dir, &before.overrides, pack.shipped_overrides, &claimed, &arrived);
         let mut untracked = untracked_arrivals(&new_files, &downloaded);
         let still_held = before.untracked.into_iter().filter(|(file_id, _)| new_set.contains(file_id));
@@ -154,10 +157,14 @@ impl PackSite for CurseForge {
         let entries = settle_states(dir, &new_files, downloaded, &before.states, &overrides_after);
 
         job.step("Finalizing");
-        write_untracked_files(dir, &untracked)?;
-        let old_ids: Vec<u32> = before.files.keys().copied().collect();
-        replace_modlist_entries_for_file_ids(dir, &old_ids, &dropped, entries)?;
-        write_json(pack_files_file(dir), &overrides_after)?;
+        if !task.keeps_mods() {
+            write_untracked_files(dir, &untracked)?;
+            let old_ids: Vec<u32> = before.files.keys().copied().collect();
+            replace_modlist_entries_for_file_ids(dir, &old_ids, &dropped, entries)?;
+            // They are the pack's too, for an upgrade after they are no longer synced.
+            overrides_after.extend(pack.kept_overrides);
+            write_json(pack_files_file(dir), &overrides_after)?;
+        }
 
         let mut meta: InstanceMeta = read_json(instance_meta_file(dir))?;
         pack.game.record_in(&mut meta);
@@ -186,6 +193,8 @@ struct Pack {
     manifest: ModpackManifest,
     /// What the overrides wrote into the directories a pack owns.
     shipped_overrides: Vec<String>,
+    /// What they hold there but the instance keeps its own of.
+    kept_overrides: Vec<String>,
     game: PackGame,
 }
 
@@ -200,10 +209,13 @@ impl Pack {
         let tree = format!("{}/", manifest.overrides.trim_end_matches('/'));
         let trees = [tree.as_str()];
         let mut overrides = Overrides::new(&mut archive, &trees);
-        let shipped_overrides = overrides.paths(task.dir)?;
-        record_overrides(task.dir, &shipped_overrides)?;
+        let (kept_overrides, shipped_overrides): (Vec<String>, Vec<String>) =
+            overrides.paths(task.dir)?.into_iter().partition(|path| task.keeps(path));
+        if !task.keeps_mods() {
+            record_overrides(task.dir, &shipped_overrides)?;
+        }
         overrides.extract(task.dir, task.keep)?;
-        Ok(Self { manifest, shipped_overrides, game })
+        Ok(Self { manifest, shipped_overrides, kept_overrides, game })
     }
 }
 
@@ -231,16 +243,19 @@ struct InstalledFile {
 }
 
 impl Installed {
-    fn read(instance_path: &Path) -> Result<Self, Error> {
+    /// Without what the pack may not touch, being in `keep`.
+    fn read(instance_path: &Path, keep: &[String]) -> Result<Self, Error> {
         let modlist = installed_entries(instance_path);
         let files = modlist
             .values()
+            .filter(|entry| !is_kept(&format!("{}/{}", entry.target.directory(), entry.file_name), keep))
             .filter_map(|entry| {
                 let (_, file_id) = entry.source.curseforge_ids()?;
                 Some((file_id, InstalledFile { state: entry.state, file_name: entry.file_name.clone() }))
             })
             .collect();
-        let overrides: Vec<String> = read_json_or_default(pack_files_file(instance_path))?;
+        let mut overrides: Vec<String> = read_json_or_default(pack_files_file(instance_path))?;
+        overrides.retain(|path| !is_kept(path, keep));
         let states = ModStates::read(instance_path, &modlist, &overrides);
         Ok(Self { files, untracked: untracked_files(instance_path), states, overrides, modlist })
     }
@@ -555,6 +570,26 @@ mod upgrade_tests {
         super::record_overrides(&dir, &paths(&["core-1.1.jar", "lib.jar"])).expect("second record");
         let recorded: Vec<String> = super::read_json(super::pack_files_file(&dir)).expect("read record");
         assert_eq!(recorded, paths(&["core-1.0.jar", "lib.jar", "core-1.1.jar"]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Mods that the sync brings are not the pack's to delete, whatever its new
+    /// version ships, nor are overrides in a synced folder.
+    #[test]
+    fn synced_mods_are_not_taken_for_dropped() {
+        let dir = temp_dir("synced");
+        let (own, pack) = (mod_file("a.jar", 10, 100), "resourcepacks/a.zip".to_string());
+        super::write_json(crate::commands::instance::modlist_file(&dir), &[own.to_modlist_entry(ModState::Enabled)]).unwrap();
+        super::write_json(super::pack_files_file(&dir), &["mods/core.jar".to_string(), pack.clone()]).unwrap();
+        let read = |keep: &[&str]| {
+            super::Installed::read(&dir, &keep.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap()
+        };
+        let synced = read(&["mods", "saves"]);
+        assert!(synced.dropped(&HashSet::new()).is_empty());
+        assert_eq!(synced.overrides, [pack]);
+        for keep in [&["resourcepacks"][..], &["*"]] {
+            assert_eq!(read(keep).dropped(&HashSet::new()), ["a.jar"], "{keep:?}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

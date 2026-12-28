@@ -159,7 +159,6 @@ impl Transfer<'_> {
             swap.removed.extend(outdated.map(|name| format!("{LAUNCHER_DIR}/{name}")));
             swap.replaced.extend(arrived.iter().map(|name| format!("{LAUNCHER_DIR}/{name}")));
         }
-        pack_missing &= !folders.has("mods");
         let state = SyncState {
             enabled: state.enabled,
             folders: Some(folders),

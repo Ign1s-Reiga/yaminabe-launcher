@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use yaminabe_launcher_shared::datamodels::{DownloadSource, InstanceMeta, LocalModpackInfo, ModLoader};
 use yaminabe_launcher_shared::error::Error;
 
+use super::pack_files::is_kept;
 use crate::AppState;
 use crate::commands::instance::create_instance_dir;
 use crate::install_task::ensure_game_and_loader;
@@ -14,12 +15,24 @@ pub struct PackTask<'a> {
     pub job: Job<'a>,
     /// The instance's folder.
     pub dir: &'a Path,
-    /// The instance's files and folders that the pack's own are not written to.
+    /// The instance's files and folders that the pack neither writes to nor
+    /// deletes from, as the sync brings what is in them.
     pub keep: &'a [String],
     pub state: &'a AppState,
 }
 
 impl PackTask<'_> {
+    /// Whether the pack must leave its file `relative` alone.
+    pub fn keeps(&self, relative: &str) -> bool {
+        is_kept(relative, self.keep)
+    }
+
+    /// Whether the mods are kept. The launcher's records of what the pack installed
+    /// came along with them, so these are right already and stay too.
+    pub fn keeps_mods(&self) -> bool {
+        self.keeps("mods/")
+    }
+
     /// Install the game and mod loader that the pack is for.
     pub async fn ensure_game(
         &self,
