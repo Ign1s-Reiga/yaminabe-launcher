@@ -350,20 +350,56 @@ pub fn failed_entries(instance_path: &Path) -> HashMap<String, ModListEntry> {
     entries
 }
 
-/// After another try to download the file of the failed row `before`, give its new
-/// row the state that the user left the mod in: one that was off arrives off.
-pub fn settle_retried(instance_path: &Path, before: &ModListEntry, entry: &mut ModListEntry) -> Result<(), Error> {
+/// After another try to download the file of the failed row `before` to `relative`,
+/// give its new row the state that the user left the mod in: one that was off
+/// arrives off.
+pub fn settle_retried(instance_path: &Path, relative: &str, before: &ModListEntry, entry: &mut ModListEntry) {
     if entry.state == ModState::DownloadFailed {
         entry.disabled_when_linked = before.disabled_when_linked;
-    } else if before.disabled_when_linked && entry.target.tracks_modlist() {
-        let dest = instance_path.join(entry.target.directory()).join(&entry.file_name);
-        // Unless its pack ships that name.
-        if !disabled_path(&dest).exists() {
-            std::fs::rename(&dest, disabled_path(&dest))?;
-            entry.state = ModState::Disabled;
-        }
+        return;
     }
-    Ok(())
+    if !before.disabled_when_linked || !entry.target.tracks_modlist() {
+        return;
+    }
+    let Some(dest) = safe_destination(instance_path, relative) else { return };
+    // Unless its pack ships that name.
+    if disabled_path(&dest).exists() {
+        return;
+    }
+    match std::fs::rename(&dest, disabled_path(&dest)) {
+        Ok(()) => entry.state = ModState::Disabled,
+        // The mod is there, so its row must still be saved.
+        Err(e) => warn!("cannot turn {relative} off again: {e}"),
+    }
+}
+
+/// The new row for the failed one `before` if a file is at `relative` by now, which
+/// the user has put there or the pack's overrides have. It must not be replaced.
+pub fn settle_present(
+    instance_path: &Path,
+    relative: &str,
+    before: &ModListEntry,
+    claimed: &HashSet<String>,
+) -> Option<ModListEntry> {
+    let dest = safe_destination(instance_path, relative)?;
+    let twin = toggle_twin(&dest, relative, Some(before.target), claimed);
+    let (path, state) = if dest.is_file() {
+        (dest, ModState::Enabled)
+    } else {
+        (twin.filter(|twin| twin.is_file())?, ModState::Disabled)
+    };
+    let bytes = std::fs::read(path).ok()?;
+    let mut entry = ModListEntry {
+        sha1: sha1_hex(&bytes),
+        size: bytes.len() as u64,
+        state,
+        disabled_when_linked: false,
+        ..before.clone()
+    };
+    if state == ModState::Enabled {
+        settle_retried(instance_path, relative, before, &mut entry);
+    }
+    Some(entry)
 }
 
 /// The names a pack owns at `dest`: the file itself, and the twin it is
