@@ -226,7 +226,9 @@ fn settle_failed(task: &PackTask<'_>, failed: &mut HashMap<u32, ModListEntry>) -
         if task.keeps(&relative) {
             return true;
         }
-        let Some(entry) = settle_present(task.dir, &relative, row, &claimed) else { return true };
+        let present = settle_present(task.dir, &relative, row, &claimed);
+        let is_overridden = claimed.contains(&path_key(&relative));
+        let Some(entry) = present.filter(|entry| is_overridden || !is_old_version(row, entry)) else { return true };
         settled.ids.push(*id);
         if entry.target.tracks_modlist() {
             settled.entries.push(entry);
@@ -236,6 +238,12 @@ fn settle_failed(task: &PackTask<'_>, failed: &mut HashMap<u32, ModListEntry>) -
         false
     });
     Ok(settled)
+}
+
+/// Whether `present`, at the path of the `failed` file, can be its old version. An
+/// upgrade removes that of a mod, but not of a resource pack.
+fn is_old_version(failed: &ModListEntry, present: &ModListEntry) -> bool {
+    !failed.target.tracks_modlist() && !failed.sha1.is_empty() && !failed.sha1.eq_ignore_ascii_case(&present.sha1)
 }
 
 /// The pack's own blurb. It is cosmetic, so a failed lookup leaves it empty
@@ -755,6 +763,22 @@ mod upgrade_tests {
         let held = super::untracked_files(&dir);
         assert_eq!(held, HashMap::from([(200, "resourcepacks/kept.zip".to_string())]));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What is there counts as arrived when missing files are retried, unless it can
+    /// be the old version. A file without a hash is always the user's own.
+    #[test]
+    fn an_old_resource_pack_does_not_count_as_the_new_one() {
+        let row = |target, sha1: &str| ModListEntry {
+            target,
+            sha1: sha1.into(),
+            ..mod_file("a.zip", 20, 200).to_modlist_entry(ModState::DownloadFailed)
+        };
+        let (pack, present) = (ProjectFileTarget::ResourcePack, row(ProjectFileTarget::ResourcePack, "aa"));
+        assert!(super::is_old_version(&row(pack, "bb"), &present));
+        assert!(!super::is_old_version(&row(pack, "AA"), &present));
+        assert!(!super::is_old_version(&row(pack, ""), &present));
+        assert!(!super::is_old_version(&row(ProjectFileTarget::Mod, "bb"), &present), "one put there by hand");
     }
 
     /// A pack can move a mod between its manifest and its overrides, or ship a
