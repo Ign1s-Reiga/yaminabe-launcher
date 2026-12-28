@@ -147,7 +147,8 @@ impl<'a> PackBackup<'a> {
             return Ok(());
         }
         // A damaged record is as good as none, and must not block every upgrade.
-        if !self.record().is_ok_and(|record| record.is_some_and(|record| !record.finished)) {
+        // One put back holds the pack's files, so the user's need a new backup.
+        if !self.record().is_ok_and(|record| record.is_some_and(|record| !record.finished && !record.restored)) {
             remove_dir(&self.root)?;
             self.write_record(&Record { saved_at: now_ms(), finished: false, restored: false })?;
         }
@@ -181,12 +182,8 @@ impl<'a> PackBackup<'a> {
             return Err(Error::Invalid("there are no saved settings".to_string()));
         };
         let (files, replaced) = (self.files(), self.root.join("replaced"));
-        // Files of unknown content count as the pack's, which those put back are not.
         let mut written = self.read_written();
         for path in files_in(&files)? {
-            if let Some(contents) = written.get_mut(&path_key(&path)) {
-                contents.retain(|content| !content.is_unknown());
-            }
             // The instance's folder can be shared or copied, so its files are not trusted.
             let Some(to) = safe_destination(self.instance, &path) else {
                 return Err(Error::Invalid(format!("the saved settings hold the path '{path}'")));
@@ -194,7 +191,17 @@ impl<'a> PackBackup<'a> {
             // Already there after a swap that failed halfway and is tried again.
             let aside = replaced.join(&path);
             if to.is_file() && !aside.try_exists()? {
-                write_file(aside, &fs::read(&to)?)?;
+                write_file(&aside, &fs::read(&to)?)?;
+            }
+            // Files of unknown content count as the pack's, which those put back are
+            // not. So from now on only the content that they replace does.
+            if let Some(contents) = written.get_mut(&path_key(&path))
+                && contents.iter().any(Checksum::is_unknown)
+            {
+                contents.retain(|content| !content.is_unknown());
+                if aside.try_exists()? {
+                    contents.push(Checksum::Sha1(sha1_hex(&fs::read(&aside)?)));
+                }
             }
             write_file(to, &fs::read(files.join(&path))?)?;
         }
@@ -205,9 +212,7 @@ impl<'a> PackBackup<'a> {
         if !written.is_empty() {
             write_json(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE), &written)?;
         }
-        // Also of an upgrade that failed: when that is tried again, the files here
-        // are no longer the user's, so it needs a new backup.
-        self.write_record(&Record { finished: true, restored: !record.restored, ..record })
+        self.write_record(&Record { restored: !record.restored, ..record })
     }
 }
 
@@ -398,6 +403,34 @@ mod tests {
         upgrade();
         PackBackup::of(&instance.0).swap().unwrap();
         assert_eq!(instance.read("config/a.toml"), "mine");
+    }
+
+    #[test]
+    fn putting_files_back_and_undoing_it_does_not_lose_them_at_the_next_try() {
+        let instance = Instance::new("undone");
+        let backup = PackBackup::of(&instance.0);
+        for path in ["config/a.toml", "config/b.toml", "config/c.toml"] {
+            instance.write(path, "mine");
+        }
+        // The pack does not name the content of the first, and fails before the last.
+        let listed = || {
+            PackBackup::of(&instance.0).save("config/a.toml", Checksum::Sha1(String::new())).unwrap();
+            instance.write("config/a.toml", "listed");
+        };
+        listed();
+        instance.upgrade(&[("config/b.toml", "pack")]);
+        backup.swap().unwrap();
+        backup.swap().unwrap();
+        assert_eq!([instance.read("config/a.toml"), instance.read("config/b.toml")], ["listed", "pack"]);
+
+        listed();
+        instance.upgrade(&[("config/b.toml", "pack"), ("config/c.toml", "pack")]);
+        backup.finish().unwrap();
+        assert_eq!(instance.saved().len(), 3);
+        backup.swap().unwrap();
+        for path in ["config/a.toml", "config/b.toml", "config/c.toml"] {
+            assert_eq!(instance.read(path), "mine", "{path}");
+        }
     }
 
     #[test]
