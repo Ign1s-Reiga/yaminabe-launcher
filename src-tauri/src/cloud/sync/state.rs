@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, OTHER_FILES, SyncFolder, SyncSettings};
 use yaminabe_launcher_shared::error::Error;
 use super::fingerprints::{Fingerprints, of_records};
-use super::folders::{Folders, OLD_DEFAULT_FOLDERS, is_link, other_files, size};
+use super::folders::{DEFAULT_FOLDERS, FROM_PACK, Folders, OLD_DEFAULT_FOLDERS, is_link, other_files, size};
 use crate::cloud::registry::{ArchiveRef, Manifest};
 use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
 use crate::json::{read_json, read_json_or_default, write_json};
@@ -128,9 +128,11 @@ impl SyncState {
         if state.pack != pack { Self { pack, ..state }.save(dir) } else { Ok(()) }
     }
 
-    /// The files and folders that the instance had at its last sync.
-    pub fn synced_folders(&self) -> &[String] {
-        self.folders.as_deref().unwrap_or_default()
+    /// What the modpack's download for the sync leaves alone: what is synced, and of
+    /// the usual folders also those that are not, as these stay as each computer has them.
+    pub fn kept_from_pack(&self) -> Vec<String> {
+        let own = DEFAULT_FOLDERS.iter().filter(|name| !FROM_PACK.contains(name)).map(|name| name.to_string());
+        self.folders.iter().flat_map(|folders| folders.iter().cloned()).chain(own).collect()
     }
 
     /// The files and folders of the instance `meta` to sync. `excluded` is the
