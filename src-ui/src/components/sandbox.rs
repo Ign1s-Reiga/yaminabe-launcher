@@ -19,7 +19,7 @@ struct SaveArgs {
 const LEVELS: [(NetworkLevel, &str, &str, &str); 3] = [
     (
         NetworkLevel::Standard, "standard", "Standard",
-        "The game can connect to the whole internet. On a network that Windows treats as public, it can also reach other devices in your network.",
+        "The game can connect to the whole internet. On a network that Windows treats as public, it can also reach other devices in your network. Voice chat mods have not been tried yet, and may not be able to use the microphone.",
     ),
     (
         NetworkLevel::Strict, "strict", "Strict",

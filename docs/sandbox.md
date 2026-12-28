@@ -20,7 +20,7 @@ The network has three levels:
 
 | Level | Allows | Notes |
 |---|---|---|
-| Standard | the whole internet | On a network that Windows treats as public, also other devices in it. |
+| Standard | the whole internet | On a network that Windows treats as public, also other devices in it. Whether voice chat mods can use the microphone has not been tried. |
 | Strict | `STRICT_DOMAINS` | No UDP, no SRV records. |
 | Custom | `STRICT_DOMAINS` and the user's own | As Strict. A server in the own network has to be entered as an address. |
 
