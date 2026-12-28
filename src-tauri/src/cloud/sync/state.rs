@@ -23,6 +23,10 @@ pub struct SyncState {
     pub(super) folders: Option<Folders>,
     /// The revision this computer last had in common with the cloud.
     pub(super) synced: Option<Revision>,
+    /// The [`CloudFolder::id`] of the cloud that holds `synced`. Up to 1.7.4 none.
+    ///
+    /// [`CloudFolder::id`]: crate::cloud::registry::CloudFolder::id
+    pub(super) cloud: Option<String>,
     /// One being published. It becomes `synced` if the cloud turns out to have
     /// it, as after a crash in between.
     pub(super) publishing: Option<Revision>,
@@ -98,6 +102,18 @@ impl SyncState {
     /// for, as that takes long.
     pub fn is_behind(&self, cloud: &CloudInstance) -> bool {
         self.synced.as_ref().is_none_or(|synced| synced.manifest.instance.revision < cloud.revision)
+    }
+
+    /// Forget the common revision if it is from another cloud than `cloud`, whose
+    /// `newest` revisions are counted anew. An older world there could otherwise
+    /// have the higher number. Returns whether there is something to save.
+    pub(super) fn settle_cloud(&mut self, cloud: &str, newest: &[Manifest]) -> bool {
+        if self.cloud.as_deref() == Some(cloud) {
+            return false;
+        }
+        self.synced.take_if(|synced| !newest.contains(&synced.manifest));
+        self.cloud = Some(cloud.to_string());
+        self.synced.is_some()
     }
 
     /// 1.7.1 also compared the records of mods that it did not sync. Compare without
