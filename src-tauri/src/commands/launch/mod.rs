@@ -21,7 +21,7 @@ use crate::commands::instance::instance_meta_file;
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
 use crate::job::Job;
-use crate::sandbox::{Process, Sandbox, forget_links, remember_links, remove_new_links};
+use crate::sandbox::{Process, Sandbox, forget_links, remember_links, remove_new_links, spawn_unsandboxed};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -619,7 +619,7 @@ async fn spawn_and_drain(
 
     let started = match &sandbox {
         Some(sandbox) => spawn_sandboxed(sandbox, java, launch_args, game_dir, |line| emit_log(app, instance_id, line)),
-        None => spawn_unsandboxed(java, launch_args, game_dir),
+        None => spawn_free(java, launch_args, game_dir),
     };
     let process = match started {
         Ok(process) => process,
@@ -699,7 +699,7 @@ fn spawn_sandboxed(
     })
 }
 
-fn spawn_unsandboxed(java: &str, args: &[String], dir: &Path) -> Result<Process, Error> {
+fn spawn_free(java: &str, args: &[String], dir: &Path) -> Result<Process, Error> {
     let mut cmd = tokio::process::Command::new(java);
     cmd.args(args);
     cmd.current_dir(dir);
@@ -710,7 +710,7 @@ fn spawn_unsandboxed(java: &str, args: &[String], dir: &Path) -> Result<Process,
     // GUI parent. Redirected stdio still works, unlike javaw.
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    let mut child = cmd.spawn().map_err(|e| Error::ChildProcess(format!("spawning Java process: {e}")))?;
+    let mut child = spawn_unsandboxed(&mut cmd).map_err(|e| Error::ChildProcess(format!("spawning Java process: {e}")))?;
     Ok(Process {
         pid: child.id(),
         stdout: child.stdout.take().unwrap(),

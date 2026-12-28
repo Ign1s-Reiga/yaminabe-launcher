@@ -16,7 +16,7 @@ use crate::commands::java::download_java_runtime;
 use crate::commands::launch::kill_process_tree;
 use crate::commands::minecraft::minecraft_versions;
 use crate::job::Job;
-use crate::sandbox::Sandbox;
+use crate::sandbox::{Sandbox, spawn_unsandboxed};
 use crate::{libraries_dir, versions_dir, AppState};
 use crate::http_utils::download_resource;
 use crate::maven::MavenCoords;
@@ -84,7 +84,7 @@ const INSTALLER_TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// Run `cmd` to its end, or kill it once `limit` has passed. What it started is
 /// killed too, as a Java launcher can start the real one and wait for it.
 async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::io::Result<ExitStatus> {
-    let mut child = cmd.kill_on_drop(true).spawn()?;
+    let mut child = spawn_unsandboxed(cmd.kill_on_drop(true))?;
     if let Ok(status) = tokio::time::timeout(limit, child.wait()).await {
         return status;
     }

@@ -8,6 +8,7 @@ mod windows;
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Mutex;
 
 use yaminabe_launcher_shared::datamodels::{NetworkLevel, SandboxSettings};
 use yaminabe_launcher_shared::error::Error;
@@ -26,6 +27,17 @@ pub struct Process {
     pub stderr: tokio::process::ChildStderr,
     /// Its exit code, once it and all that it started has ended.
     pub exit: Pin<Box<dyn Future<Output = std::io::Result<i32>> + Send>>,
+}
+
+/// Held while a program that runs for long is started. Windows gives a new program all
+/// handles that can be inherited at that moment, and one that holds the end of another's
+/// output would keep that output from ending.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Start `command`, but not while a sandboxed program is being started.
+pub fn spawn_unsandboxed(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    let _starting = STARTING.lock().unwrap();
+    command.spawn()
 }
 
 /// A place that a program cannot get out of, enforced by the system.
