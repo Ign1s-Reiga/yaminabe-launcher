@@ -9,8 +9,11 @@ use crate::commands::instance::LAUNCHER_DIR;
 use crate::json::{read_json, write_json};
 
 /// Kept in the launcher's folder while a sandboxed game runs: the links that the
-/// instance had before.
-const RECORD: &str = "sandbox-links.json";
+/// instance had before. Each computer has its own, as the links of one that shares the
+/// instance through a synced folder are not those of another.
+fn record_file(dir: &Path, computer: &str) -> PathBuf {
+    dir.join(LAUNCHER_DIR).join(format!("sandbox-links-{computer}.json"))
+}
 
 /// The links in `dir`, relative to it, and where each leads.
 fn links(dir: &Path) -> std::io::Result<HashSet<(PathBuf, PathBuf)>> {
@@ -39,7 +42,7 @@ fn links(dir: &Path) -> std::io::Result<HashSet<(PathBuf, PathBuf)>> {
 /// their paths.
 pub fn remember(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let links = links(dir)?;
-    write_json(dir.join(LAUNCHER_DIR).join(RECORD), &links)?;
+    write_json(record_file(dir, &crate::computer_name()), &links)?;
     Ok(links.into_iter().map(|(path, _)| path).collect())
 }
 
@@ -47,7 +50,7 @@ pub fn remember(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// has the user's rights and would follow them to where the game may not write.
 /// Does nothing if none ran since the last time.
 pub fn remove_new(dir: &Path) -> Result<(), Error> {
-    let record = dir.join(LAUNCHER_DIR).join(RECORD);
+    let record = record_file(dir, &crate::computer_name());
     let before: HashSet<(PathBuf, PathBuf)> = match read_json(&record) {
         Ok(before) => before,
         Err(Error::IO(e)) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -93,10 +96,13 @@ mod tests {
         assert!(dir.join("saves/file").exists());
         assert!(!dir.join("config/deep/new").exists() && !dir.join("resourcepacks").exists());
         assert!(outside.join("file").exists() && other.exists());
-        // Without a game in between, new links are the user's.
+        // Without a game in between, new links are the user's, also while one runs on
+        // another computer.
+        let elsewhere = record_file(&dir, "another");
+        write_json(&elsewhere, &HashSet::<(PathBuf, PathBuf)>::new()).unwrap();
         link(&dir.join("mine"), &outside);
         remove_new(&dir).unwrap();
-        assert!(dir.join("mine/file").exists());
+        assert!(dir.join("mine/file").exists() && elsewhere.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
