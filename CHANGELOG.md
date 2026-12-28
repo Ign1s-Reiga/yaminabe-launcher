@@ -3,8 +3,14 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
-## 1.7.2 — 2026-12-28
+## 1.7.3 — 2026-12-28
 
+- **Update the launcher on all your computers.** Once this version has uploaded
+  an instance, 1.7.1 and older no longer sync it, and ask for an update.
+- Library → Cloud lists the instances in your Google Drive that are not on this
+  computer. "Sync" brings one here.
+- A modpack that is new on a computer is installed from CurseForge or Modrinth
+  first, and then gets what Google Drive holds.
 - Cloud Sync now includes worlds, mods, config, resource packs, shader packs,
   screenshots, `options.txt` and the other files directly in an instance's
   folder. Other folders, such as `kubejs`, are left out until you tick them.
@@ -13,7 +19,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 - An instance from a modpack leaves its mods and resource packs out of the sync
   at first. Another computer downloads them from CurseForge or Modrinth.
 - The launcher asks before it starts a synced modpack without mods that it could
-  not download, and names them.
+  not download, and names them. It tries to download them again first.
+- A modpack upgrade leaves your worlds alone, also one that came with the pack.
 - A modpack upgrade keeps your changed settings that it replaces. Put them back,
   or undo that, under "Modpack Settings" in the instance's settings.
 - The launcher warns before a launch if another computer has not finished
