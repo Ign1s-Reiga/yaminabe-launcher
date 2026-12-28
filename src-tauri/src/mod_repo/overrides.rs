@@ -8,7 +8,7 @@ use yaminabe_launcher_shared::error::Error;
 use zip::ZipArchive;
 use zip::read::ZipFile;
 
-use super::backup::PackBackup;
+use super::backup::{Checksum, PackBackup};
 use super::pack_files::{is_kept, relative_path, safe_destination, target_for};
 
 /// The files that a pack's zip holds itself, to be put over the instance's own.
@@ -83,20 +83,13 @@ impl<'a, R: Read + Seek> Overrides<'a, R> {
                     std::fs::create_dir_all(parent)?;
                 }
                 if let Some(backup) = backup {
-                    let (size, crc) = (entry.size(), entry.crc32());
-                    backup.save(relative, |own| own.len() as u64 == size && crc32(own) == crc)?;
+                    backup.save(relative, Checksum::Crc { size: entry.size(), crc: entry.crc32() })?;
                 }
                 std::io::copy(&mut entry, &mut File::create(&dest)?)?;
             }
         }
         Ok(())
     }
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = flate2::Crc::new();
-    crc.update(bytes);
-    crc.sum()
 }
 
 fn entry_at<R: Read + Seek>(archive: &mut ZipArchive<R>, index: usize) -> Result<ZipFile<'_, R>, Error> {

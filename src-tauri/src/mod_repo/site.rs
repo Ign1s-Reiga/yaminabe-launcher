@@ -148,9 +148,15 @@ pub trait PackSite {
         }
     }
 
-    /// Install the version `source` over the instance.
+    /// Install the version `source` over the instance. Its worlds stay as they are, as
+    /// one that the pack ships has been played since.
     fn upgrade(task: PackTask<'_>, source: DownloadSource) -> impl Future<Output = Result<(), Error>> + Send {
         async move {
+            let mut keep = task.keep.to_vec();
+            if task.dir.join("saves").exists() {
+                keep.push("saves".to_string());
+            }
+            let task = PackTask { keep: &keep, ..task };
             task.job.step("Downloading modpack");
             let zip = StagedZip(Self::download_zip(&task, &source).await?);
             Self::upgrade_zip(&task, &zip.0, source).await?;
