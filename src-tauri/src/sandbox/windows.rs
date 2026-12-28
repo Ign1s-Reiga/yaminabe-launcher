@@ -728,13 +728,19 @@ mod tests {
         fs::rename(dir.join(LAUNCHER_DIR).join("new"), dir.join("config")).unwrap();
         container.allow(&dir, Access::Instance).unwrap();
 
-        let sid = container.sid.to_text().unwrap();
-        let allows = |path: &Path| {
-            let shown = std::process::Command::new("icacls").arg(path).output().unwrap().stdout;
-            String::from_utf8_lossy(&shown).contains(&sid)
+        let inherited = windows_sys::Win32::Security::INHERITED_ACE;
+        let allows = |path: &Path| unsafe {
+            let (mut list, mut descriptor) = (null_mut(), null_mut());
+            check(GetNamedSecurityInfoW(
+                wide(path).as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut list,
+                null_mut(), &mut descriptor,
+            )).unwrap();
+            let _descriptor = Descriptor(descriptor);
+            has_permission(list, &container.sid, WRITE, if path.is_dir() { INHERITED | inherited } else { inherited })
         };
         for path in ["mods/mod.jar", "config", "config/a.toml"] {
-            assert!(allows(&dir.join(path)), "{path}");
+            let shown = std::process::Command::new("icacls").arg(dir.join(path)).output().unwrap().stdout;
+            assert!(allows(&dir.join(path)), "{path}: {}", String::from_utf8_lossy(&shown));
         }
         assert!(!allows(&linked) && !allows(&linked.join("file")) && !allows(&dir.join(LAUNCHER_DIR)));
         fs::remove_dir_all(&root).unwrap();
