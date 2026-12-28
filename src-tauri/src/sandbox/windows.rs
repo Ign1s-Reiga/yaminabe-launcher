@@ -22,7 +22,7 @@ use windows_sys::Win32::Security::Isolation::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, CopySid, DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName,
     EqualSid, FreeSid, GetAce, GetLengthSid, GetSecurityDescriptorDacl, GetTokenInformation, INHERIT_ONLY_ACE,
-    OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+    INHERITED_ACE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
     SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenIsAppContainer, TokenUser,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -171,7 +171,7 @@ impl Drop for Descriptor {
     }
 }
 
-/// Whether `list` has exactly this permission, set at the file itself.
+/// Whether `list` has exactly this permission, set at the file itself or inherited.
 unsafe fn has_permission(list: *const ACL, sid: &Sid, rights: u32, inherit: u32) -> bool {
     unsafe {
         !list.is_null() && (0..(*list).AceCount as u32).any(|i| {
@@ -181,7 +181,7 @@ unsafe fn has_permission(list: *const ACL, sid: &Sid, rights: u32, inherit: u32)
             }
             let entry = &*(entry as *const ACCESS_ALLOWED_ACE);
             // Type 0 allows. Only its layout has the SID at this place.
-            entry.Header.AceType == 0 && entry.Header.AceFlags as u32 == inherit && entry.Mask == rights
+            entry.Header.AceType == 0 && entry.Header.AceFlags as u32 & !INHERITED_ACE == inherit && entry.Mask == rights
                 && EqualSid((&raw const entry.SidStart) as PSID, sid.as_ptr()) != 0
         })
     }
@@ -190,11 +190,6 @@ unsafe fn has_permission(list: *const ACL, sid: &Sid, rights: u32, inherit: u32)
 /// Add permissions for `sid` to `path`, as `(rights, inherit)`, and with that to all
 /// in it. Quick if it has them already.
 fn permit(path: &Path, sid: &Sid, permissions: &[(u32, u32)]) -> io::Result<()> {
-    set_permissions(path, sid, permissions, false)
-}
-
-/// As [`permit`], but with `renew` also to what is in it without them.
-fn set_permissions(path: &Path, sid: &Sid, permissions: &[(u32, u32)], renew: bool) -> io::Result<()> {
     let path = wide(path);
     unsafe {
         let (mut list, mut descriptor) = (null_mut(), null_mut());
@@ -203,7 +198,7 @@ fn set_permissions(path: &Path, sid: &Sid, permissions: &[(u32, u32)], renew: bo
             &mut descriptor,
         ))?;
         let _descriptor = Descriptor(descriptor);
-        if !renew && permissions.iter().all(|(rights, inherit)| has_permission(list, sid, *rights, *inherit)) {
+        if permissions.iter().all(|(rights, inherit)| has_permission(list, sid, *rights, *inherit)) {
             return Ok(());
         }
         let entries: Vec<EXPLICIT_ACCESS_W> = permissions.iter().map(|(rights, inherit)| {
@@ -223,6 +218,35 @@ fn set_permissions(path: &Path, sid: &Sid, permissions: &[(u32, u32)], renew: bo
         LocalFree(changed.cast());
         result
     }
+}
+
+/// Let `sid` write to all in the instance `dir` that it cannot yet. What was moved
+/// there, such as a mod out of the downloads, kept the permissions of where it was,
+/// and not every Windows 11 passes on those of `dir` when they are set again.
+fn permit_moved(dir: &Path, sid: &Sid) -> io::Result<()> {
+    // The full form of the path, which can be longer than 260 characters.
+    let dir = dir.canonicalize()?;
+    // As it is spelled on the disk, so it is never taken for another folder.
+    let launcher_dir = dir.join(LAUNCHER_DIR).canonicalize()?;
+    let mut folders = vec![dir];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            // What a link leads to is not the instance's.
+            if kind.is_symlink() || path == launcher_dir {
+                continue;
+            }
+            // The game does without this one file, as it is refused.
+            if let Err(e) = permit(&path, sid, &[(WRITE, if kind.is_dir() { INHERITED } else { 0 })]) {
+                warn!("cannot let the sandbox use {}: {e}", path.display());
+            }
+            if kind.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Let only the user, the system and administrators at `dir`, whatever the folder
@@ -331,10 +355,9 @@ impl Container {
         let allowed = match access {
             Access::Read => permit(path, &self.sid, &[(READ, if path.is_dir() { INHERITED } else { 0 })]),
             Access::Write => permit(path, &self.sid, &[(WRITE, INHERITED)]),
-            // Renewed, as a file that was moved here, such as a mod out of the
-            // downloads, kept the permissions of where it was.
-            Access::Instance => set_permissions(path, &self.sid, &[(ADD, 0), (WRITE, INHERITED | INHERIT_ONLY_ACE)], true)
-                .and_then(|()| protect(&path.join(LAUNCHER_DIR))),
+            Access::Instance => permit(path, &self.sid, &[(ADD, 0), (WRITE, INHERITED | INHERIT_ONLY_ACE)])
+                .and_then(|()| protect(&path.join(LAUNCHER_DIR)))
+                .and_then(|()| permit_moved(path, &self.sid)),
         };
         allowed.map_err(|e| Error::Unsupported(format!("cannot set the sandbox's permissions of {}: {e}", path.display())))
     }
@@ -728,7 +751,6 @@ mod tests {
         fs::rename(dir.join(LAUNCHER_DIR).join("new"), dir.join("config")).unwrap();
         container.allow(&dir, Access::Instance).unwrap();
 
-        let inherited = windows_sys::Win32::Security::INHERITED_ACE;
         let allows = |path: &Path| unsafe {
             let (mut list, mut descriptor) = (null_mut(), null_mut());
             check(GetNamedSecurityInfoW(
@@ -736,7 +758,7 @@ mod tests {
                 null_mut(), &mut descriptor,
             )).unwrap();
             let _descriptor = Descriptor(descriptor);
-            has_permission(list, &container.sid, WRITE, if path.is_dir() { INHERITED | inherited } else { inherited })
+            has_permission(list, &container.sid, WRITE, if path.is_dir() { INHERITED } else { 0 })
         };
         for path in ["mods/mod.jar", "config", "config/a.toml"] {
             let shown = std::process::Command::new("icacls").arg(dir.join(path)).output().unwrap().stdout;
