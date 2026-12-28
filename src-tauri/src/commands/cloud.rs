@@ -541,13 +541,15 @@ pub async fn download_cloud_instance(
             }
             // That can take long, and the cloud only keeps the last two revisions.
             let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
-            let (newest, _) = transfer.find_new(&id).await?;
-            if newest.instance.folders != manifest.instance.folders {
+            let (newest, meta) = transfer.find_new(&id).await?;
+            if newest.instance.folders != manifest.instance.folders || meta.origin != origin {
                 pack = PackState::Missing;
+                // As above: that version's files would count as the user's.
+                drop(dir);
+                dir = new_dir()?;
             }
             manifest = newest;
         }
-        // Of another version by now, the download notes that the modpack is missing.
         let own = InstanceMeta { id: id.clone(), ram_mb, origin, ..Default::default() };
         let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
         transfer.download_new(&manifest, own, pack).await?;
