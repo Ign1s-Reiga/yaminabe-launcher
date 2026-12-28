@@ -80,7 +80,7 @@ pub struct SyncedInstance {
 }
 
 /// Which side to keep after both have changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SyncChoice {
     /// What this computer has, over these cloud revisions that the user was shown.
     Here(Vec<CloudInstance>),
@@ -99,6 +99,16 @@ pub enum SyncOutcome {
     Conflict(Vec<CloudInstance>),
 }
 
+/// What the user has decided about a launch so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LaunchAnswers {
+    pub keep: Option<SyncChoice>,
+    /// To play although another computer seems to run or upload the instance.
+    pub despite_others: bool,
+    /// To play without the mods of [`LaunchQuestion::ModsMissing`].
+    pub without_mods: bool,
+}
+
 /// What the user has to decide before a launch goes on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LaunchQuestion {
@@ -106,6 +116,8 @@ pub enum LaunchQuestion {
     RunningElsewhere(RunningMarker),
     /// Another computer has begun to upload what it changed, and is not done.
     UploadingElsewhere(RunningMarker),
+    /// These mods of the synced instance's modpack could not be downloaded.
+    ModsMissing(Vec<String>),
     /// As [`SyncOutcome::Conflict`].
     Conflict(Vec<CloudInstance>),
 }

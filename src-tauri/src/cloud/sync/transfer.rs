@@ -8,7 +8,7 @@ use yaminabe_launcher_shared::error::Error;
 use super::blocking;
 use super::fingerprints::{self, Fingerprints, MOD_RECORDS, records};
 use super::folders::{Folders, other_files};
-use super::state::{Revision, SyncState};
+use super::state::{PackState, Revision, SyncState};
 use super::swap::{Swap, SwapFolders};
 use crate::archive::{self, Archive};
 use crate::cloud::drive::Target;
@@ -127,7 +127,7 @@ impl Transfer<'_> {
             let only_here = |name: &String| current.has(name) && !folders.iter().any(|f| f.eq_ignore_ascii_case(name));
             swap.removed.extend(other_files(self.dir)?.into_iter().filter(only_here));
         }
-        let mut pack_missing = state.pack_missing;
+        let mut pack = state.pack;
         for path in folders.paths() {
             let Some(archive) = manifest.archive_of(&path) else {
                 if current.has(&path) {
@@ -149,7 +149,9 @@ impl Transfer<'_> {
             }
             // The folder itself stays, as it also holds what is this computer's own.
             let meta = keep_own_settings(own, &new)?;
-            pack_missing |= meta.origin.is_managed() && meta.origin != own.origin;
+            if meta.origin.is_managed() && meta.origin != own.origin {
+                pack = PackState::Missing;
+            }
             if !folders.has("mods") {
                 keep_own_mod_records(self.dir, &new)?;
             }
@@ -164,7 +166,7 @@ impl Transfer<'_> {
             folders: Some(folders),
             synced: Some(Revision { manifest: manifest.clone(), fingerprints }),
             publishing: None,
-            pack_missing,
+            pack,
         };
         write_json(SyncState::file(&new), &state)?;
         let dir = self.dir.to_path_buf();

@@ -495,7 +495,7 @@ async fn a_modpacks_mods_come_from_its_site() {
     }
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(SyncState::load(&desktop.0).unwrap().synced_folders(), [&DEFAULT_FOLDERS[..1], &DEFAULT_FOLDERS[2..3], &DEFAULT_FOLDERS[4..]].concat());
-    assert!(!SyncState::load(&desktop.0).unwrap().is_pack_missing());
+    assert_eq!(SyncState::load(&desktop.0).unwrap().pack(), PackState::Complete);
 
     let laptop = Computer::new("managed", "laptop");
     let cloud = CloudFolder::open(&fake.drive).await.unwrap();
@@ -503,21 +503,21 @@ async fn a_modpacks_mods_come_from_its_site() {
     download_new(&cloud, "1", &laptop).await.unwrap();
     assert_eq!(laptop.read("config/a").unwrap(), "1");
     assert!(!laptop.0.join("mods").exists());
-    assert!(SyncState::load(&laptop.0).unwrap().is_pack_missing());
+    assert_eq!(SyncState::load(&laptop.0).unwrap().pack(), PackState::Missing);
 
     // A download of something else does not bring the pack.
     desktop.write("saves/a", "22");
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
-    assert!(SyncState::load(&laptop.0).unwrap().is_pack_missing());
-    SyncState::pack_arrived(&laptop.0).unwrap();
-    assert!(!SyncState::load(&laptop.0).unwrap().is_pack_missing());
+    assert_eq!(SyncState::load(&laptop.0).unwrap().pack(), PackState::Missing);
+    SyncState::set_pack(&laptop.0, PackState::Complete).unwrap();
+    assert_eq!(SyncState::load(&laptop.0).unwrap().pack(), PackState::Complete);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
 
     desktop.set_meta(version(2));
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
-    assert!(SyncState::load(&laptop.0).unwrap().is_pack_missing(), "upgraded elsewhere");
+    assert_eq!(SyncState::load(&laptop.0).unwrap().pack(), PackState::Missing, "upgraded elsewhere");
 
     assert!(SyncState::load(&laptop.0).unwrap().are_mods_missing());
 
@@ -527,13 +527,13 @@ async fn a_modpacks_mods_come_from_its_site() {
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     assert_eq!(laptop.read("mods/a.jar").unwrap(), "1");
     let state = SyncState::load(&laptop.0).unwrap();
-    assert!(state.is_pack_missing() && !state.are_mods_missing());
-    SyncState::pack_arrived(&laptop.0).unwrap();
+    assert!(state.pack() == PackState::Missing && !state.are_mods_missing());
+    SyncState::set_pack(&laptop.0, PackState::Complete).unwrap();
     desktop.set_meta(version(3));
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     let state = SyncState::load(&laptop.0).unwrap();
-    assert!(state.is_pack_missing() && !state.are_mods_missing(), "upgraded with its mods synced");
+    assert!(state.pack() == PackState::Missing && !state.are_mods_missing(), "upgraded with its mods synced");
 }
 
 #[tokio::test]

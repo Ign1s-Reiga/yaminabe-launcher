@@ -26,10 +26,21 @@ pub struct SyncState {
     /// One being published. It becomes `synced` if the cloud turns out to have
     /// it, as after a crash in between.
     pub(super) publishing: Option<Revision>,
-    /// Whether this computer still has to download the modpack's version that
-    /// the instance came with, for what of it is not synced.
     #[serde(default)]
-    pub(super) pack_missing: bool,
+    pub(super) pack: PackState,
+}
+
+/// How much this computer has of the modpack's version that a synced instance
+/// came with, of what is not synced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum PackState {
+    /// All, or the user plays without the rest.
+    #[default]
+    Complete,
+    /// It is still to be downloaded.
+    Missing,
+    /// Some of its mods could not be downloaded.
+    Incomplete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,21 +100,20 @@ impl SyncState {
         self.synced.as_ref().is_none_or(|synced| synced.manifest.instance.revision < cloud.revision)
     }
 
-    /// Whether the instance's modpack is still to be downloaded.
-    pub fn is_pack_missing(&self) -> bool {
-        self.pack_missing
+    pub fn pack(&self) -> PackState {
+        self.pack
     }
 
-    /// Whether that download also has to bring the mods, without which the
-    /// instance's worlds would lose what these had added.
+    /// Whether the modpack's download still has to bring the mods, without which
+    /// the instance's worlds would lose what these had added.
     pub fn are_mods_missing(&self) -> bool {
-        self.pack_missing && !self.folders.as_ref().is_some_and(|folders| folders.has("mods"))
+        self.pack == PackState::Missing && !self.folders.as_ref().is_some_and(|folders| folders.has("mods"))
     }
 
-    /// Note that the modpack of the instance in `dir` is downloaded.
-    pub fn pack_arrived(dir: &Path) -> Result<(), Error> {
+    /// Note how much of its modpack the instance in `dir` has now.
+    pub fn set_pack(dir: &Path, pack: PackState) -> Result<(), Error> {
         let state = Self::load(dir)?;
-        if state.pack_missing { Self { pack_missing: false, ..state }.save(dir) } else { Ok(()) }
+        if state.pack != pack { Self { pack, ..state }.save(dir) } else { Ok(()) }
     }
 
     /// The files and folders that the instance had at its last sync.

@@ -103,6 +103,13 @@ pub fn modlist_file(instance_dir: &Path) -> PathBuf {
     instance_dir.join(LAUNCHER_DIR).join("modlist.json")
 }
 
+/// The names of the instance's mods that could not be downloaded.
+pub fn missing_mods(instance_dir: &Path) -> Result<Vec<String>, Error> {
+    let modlist: Vec<ModListEntry> = read_json_or_default(modlist_file(instance_dir))?;
+    let missing = modlist.into_iter().filter(|entry| entry.state == ModState::DownloadFailed);
+    Ok(missing.map(|entry| if entry.project_name.is_empty() { entry.file_name } else { entry.project_name }).collect())
+}
+
 pub fn upsert_modlist_entries(instance_dir: &Path, entries: Vec<ModListEntry>) -> Result<(), Error> {
     if entries.is_empty() {
         return Ok(());
