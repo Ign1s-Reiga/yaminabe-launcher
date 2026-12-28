@@ -15,8 +15,20 @@ const ROOT_FOLDER: &str = "Yaminabe Launcher";
 const INSTANCES_FOLDER: &str = "instances";
 const REGISTRY_FILE: &str = "registry.json";
 
-/// The version of the files' layout. A launcher leaves a newer one alone.
-const FORMAT: u32 = 1;
+/// A file whose layout has a version. A launcher leaves a newer one alone.
+trait Versioned {
+    const FORMAT: u32;
+}
+
+impl Versioned for Registry {
+    const FORMAT: u32 = 1;
+}
+
+/// Since 2 a modpack's mods can be left out, for each computer to get from the
+/// pack's site, and `*` stands for no folders. 1.7.1 would launch without the mods.
+impl Versioned for Manifest {
+    const FORMAT: u32 = 2;
+}
 
 /// How often an entry is written again after another computer overwrote it.
 const MAX_SAVES: u32 = 4;
@@ -80,13 +92,13 @@ struct FormatOnly {
 
 impl Registry {
     fn new(instances: Vec<CloudInstance>) -> Self {
-        Registry { format: FORMAT, instances, uploads: Vec::new() }
+        Registry { format: Self::FORMAT, instances, uploads: Vec::new() }
     }
 }
 
 impl Manifest {
     pub fn new(instance: CloudInstance, archives: Vec<ArchiveRef>) -> Self {
-        Manifest { format: FORMAT, instance, archives }
+        Manifest { format: Self::FORMAT, instance, archives }
     }
 
     /// The archive that holds the instance's file or folder `path`.
@@ -411,10 +423,10 @@ impl<'a> CloudFolder<'a> {
         Ok(())
     }
 
-    async fn read<T: DeserializeOwned>(&self, id: &str) -> Result<T, Error> {
+    async fn read<T: DeserializeOwned + Versioned>(&self, id: &str) -> Result<T, Error> {
         let bytes = self.drive.read(id).await?;
         // First, as the rest of a newer format may not be readable.
-        if serde_json::from_slice::<FormatOnly>(&bytes)?.format > FORMAT {
+        if serde_json::from_slice::<FormatOnly>(&bytes)?.format > T::FORMAT {
             return Err(Error::Cloud("a newer version of the launcher made these files. Update this launcher to sync.".into()));
         }
         Ok(serde_json::from_slice(&bytes)?)
@@ -626,6 +638,21 @@ mod tests {
             assert!(error.unwrap().to_string().contains("Update this launcher"));
         }
         assert_eq!(fake.uploads(), before);
+    }
+
+    #[tokio::test]
+    async fn manifests_of_earlier_launchers_are_read_and_newer_ones_refused() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let folder = cloud.instance_folder("1").await.unwrap();
+        let of_format = |format, revision| {
+            serde_json::to_vec(&Manifest { format, ..Manifest::new(instance("1", revision), Vec::new()) }).unwrap()
+        };
+        assert_eq!(Manifest::new(instance("1", 1), Vec::new()).format, 2, "1.7.1 knows only 1");
+        fake.add(&folder, "manifest-1.json", &of_format(1, 1));
+        assert_eq!(cloud.newest("1").await.unwrap().len(), 1);
+        fake.add(&folder, "manifest-2.json", &of_format(3, 2));
+        assert!(cloud.newest("1").await.unwrap_err().to_string().contains("Update this launcher"));
     }
 
     #[tokio::test]

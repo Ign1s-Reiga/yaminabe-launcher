@@ -101,7 +101,10 @@ must not lose data:
   keep. Both are complete.
 
 The earlier revision's archives are kept as a backup, and older ones deleted. A
-launcher that does not know the `format` stops, and asks for an update.
+launcher that does not know the `format` stops, and asks for an update. A manifest has
+format 2 since 1.7.3, as 1.7.1 would launch a modpack without the mods that are left out.
+It still reads those of format 1. An instance is so locked for older launchers from its
+first upload by a newer one.
 
 ## Which folders
 
