@@ -1,11 +1,11 @@
-use bamboo_css_macro::css;
+use bamboo_css_macro::{css, cx};
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use leptos_router::components::A;
-use phosphor_leptos::WARNING;
+use phosphor_leptos::{CARET_DOWN, CARET_RIGHT, Icon, IconWeight, WARNING};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{
-    CloudInstance, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncSettings,
+    CloudInstance, DEFAULT_FOLDERS, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncFolder, SyncSettings,
 };
 
 use crate::components::activity_dock::ago;
@@ -187,18 +187,128 @@ pub fn SyncNowButton(sync: InstanceSync, running: Signal<bool>) -> impl IntoView
     }
 }
 
+/// The line of a folder or of a group of them.
+fn folder_line() -> &'static str {
+    css! {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 0;
+        & input { flex-shrink: 0; margin: 0; accent-color: #3a9e5f; cursor: pointer; }
+    }
+}
+
+fn folder_detail() -> &'static str {
+    css! {
+        margin-left: auto;
+        opacity: 0.55;
+    }
+}
+
+/// Reports the names it stands for and whether they were ticked to `choose`.
+#[component]
+fn FolderRow(folder: SyncFolder, busy: RwSignal<bool>, choose: Callback<(Vec<String>, bool)>) -> impl IntoView {
+    let SyncFolder { name, chosen, link, size } = folder;
+    let detail = if link {
+        "a link, not synced".to_string()
+    } else {
+        size.map_or("not there yet".to_string(), format_size)
+    };
+    let clickable = css! { cursor: pointer; };
+    view! {
+        <label class=cx!(folder_line(), clickable)>
+            <input
+                type="checkbox"
+                prop:checked=chosen
+                prop:disabled=move || busy.get() || link
+                on:change={
+                    let name = name.clone();
+                    move |ev| choose.run((vec![name.clone()], event_target_checked(&ev)))
+                }
+            />
+            <span>{sync_folder_label(&name).to_string()}</span>
+            <span class=folder_detail()>{detail}</span>
+        </label>
+    }
+}
+
+/// Folders that one box ticks all at once. A click on its name shows or hides them.
+#[component]
+fn FolderGroup(
+    label: &'static str,
+    folders: Vec<SyncFolder>,
+    open: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    choose: Callback<(Vec<String>, bool)>,
+    children: Children,
+) -> impl IntoView {
+    let size = folders.iter().filter_map(|f| f.size).sum();
+    // A link is never synced, so it does not count.
+    let folders: Vec<SyncFolder> = folders.into_iter().filter(|f| !f.link).collect();
+    let chosen = folders.iter().filter(|f| f.chosen).count();
+    let is_empty = folders.is_empty();
+    let is_all = !is_empty && chosen == folders.len();
+    let is_some = chosen > 0 && !is_all;
+    let names: Vec<String> = folders.into_iter().map(|f| f.name).collect();
+    let toggle = css! {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0;
+        background: none;
+        border: none;
+        color: var(--text-color);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+    };
+    let inside = css! { padding-left: 24px; };
+    view! {
+        <div class=folder_line()>
+            <input
+                type="checkbox"
+                aria-label=label
+                prop:checked=is_all
+                prop:indeterminate=is_some
+                prop:disabled=move || busy.get() || is_empty
+                on:change=move |ev| choose.run((names.clone(), event_target_checked(&ev)))
+            />
+            <button
+                type="button"
+                class=toggle
+                aria-expanded=move || if open.get() { "true" } else { "false" }
+                on:click=move |_| open.update(|open| *open = !*open)
+            >
+                {label}
+                {move || view! {
+                    <Icon icon=if open.get() { CARET_DOWN } else { CARET_RIGHT } size="14px" weight=IconWeight::Bold />
+                }}
+            </button>
+            <span class=folder_detail()>{format_size(size)}</span>
+        </div>
+        <div class=inside style:display=move || if open.get() { "block" } else { "none" }>
+            {children()}
+        </div>
+    }
+}
+
 /// Whether an instance is synced, and which of its folders. Every change is saved at
 /// once.
 #[component]
 pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
     let InstanceSync { signed_in, settings, error, busy, .. } = sync;
-    let choose = move |name: String, chosen: bool| {
+    // Kept here, as the list is built anew after each change.
+    let (root_open, others_open) = (RwSignal::new(true), RwSignal::new(false));
+    let choose = Callback::new(move |(names, chosen): (Vec<String>, bool)| {
         let folders = settings.with_untracked(|s| {
             let folders = s.iter().flat_map(|s| &s.folders);
-            folders.filter(|f| if f.name == name { chosen } else { f.chosen }).map(|f| f.name.clone()).collect()
+            folders
+                .filter(|f| if names.contains(&f.name) { chosen } else { f.chosen })
+                .map(|f| f.name.clone())
+                .collect()
         });
         sync.save(None, Some(folders));
-    };
+    });
 
     let text = css! {
         font-size: 0.88rem;
@@ -223,9 +333,7 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
         margin-bottom: 14px;
     };
     let folder_list = css! {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
+        max-width: 460px;
         border: none;
         margin: 0 0 16px 0;
         padding: 0;
@@ -237,40 +345,22 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
         margin-bottom: 8px;
         padding: 0;
     };
-    let folder_row = css! {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        max-width: 420px;
-        cursor: pointer;
-        & input { accent-color: #3a9e5f; }
-    };
-    let folder_size = css! {
-        margin-left: auto;
-        opacity: 0.55;
-    };
-
-    let folders = move || settings.get().map(|s| s.folders).unwrap_or_default().into_iter().map(|folder| {
-        let name = folder.name.clone();
-        let label = sync_folder_label(&name).to_string();
-        let detail = if folder.link {
-            "a link, not synced".to_string()
-        } else {
-            folder.size.map_or("not there yet".to_string(), format_size)
+    let folders = move || {
+        let all = settings.get().map(|s| s.folders).unwrap_or_default();
+        let is_named = |f: &SyncFolder| f.name != OTHER_FILES && DEFAULT_FOLDERS.contains(&f.name.as_str());
+        let (named, others): (Vec<_>, Vec<_>) = all.iter().cloned().partition(is_named);
+        let rows = move |folders: Vec<SyncFolder>| {
+            folders.into_iter().map(|folder| view! { <FolderRow folder=folder busy=busy choose=choose /> }).collect_view()
         };
         view! {
-            <label class=folder_row>
-                <input
-                    type="checkbox"
-                    prop:checked=folder.chosen
-                    prop:disabled=move || busy.get() || folder.link
-                    on:change=move |ev| choose(name.clone(), event_target_checked(&ev))
-                />
-                <span>{label}</span>
-                <span class=folder_size>{detail}</span>
-            </label>
+            <FolderGroup label="Instance folder" folders=all open=root_open busy=busy choose=choose>
+                {rows(named)}
+                <FolderGroup label="Other folders and files" folders=others.clone() open=others_open busy=busy choose=choose>
+                    {rows(others)}
+                </FolderGroup>
+            </FolderGroup>
         }
-    }).collect_view();
+    };
 
     let enabled = Signal::derive(move || settings.with(|s| s.as_ref().is_some_and(|s| s.enabled)));
     let last = move || settings.with(|s| s.as_ref().and_then(|s| s.last.as_ref()).map_or(
@@ -302,7 +392,7 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
                 fallback=move || view! { <p class=hint>"Switching it off leaves the copy in Google Drive as it is."</p> }
             >
                 <p class=hint>
-                    "The launcher downloads a newer version before each launch, and uploads what changed after the game ends. Its settings are always included. \"Other files\" are those beside the folders, such as the server list, but no logs. What is not ticked is left out, and stays as it is on each computer. Do not use this for an instance in a folder that a sync app already syncs."
+                    "The launcher downloads a newer version before each launch, and uploads what changed after the game ends. Its settings are always included. \"Other files\" are those beside the folders, such as the server list, but no logs. The box of a group ticks all that is in it. What is not ticked is left out, and stays as it is on each computer. Do not use this for an instance in a folder that a sync app already syncs."
                 </p>
                 <fieldset class=folder_list>
                     <legend class=legend>"What to sync"</legend>
