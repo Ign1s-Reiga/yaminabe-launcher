@@ -34,9 +34,8 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use yaminabe_launcher_shared::error::Error;
 
@@ -191,6 +190,11 @@ unsafe fn has_permission(list: *const ACL, sid: &Sid, rights: u32, inherit: u32)
 /// Add permissions for `sid` to `path`, as `(rights, inherit)`, and with that to all
 /// in it. Quick if it has them already.
 fn permit(path: &Path, sid: &Sid, permissions: &[(u32, u32)]) -> io::Result<()> {
+    set_permissions(path, sid, permissions, false)
+}
+
+/// As [`permit`], but with `renew` also to what is in it without them.
+fn set_permissions(path: &Path, sid: &Sid, permissions: &[(u32, u32)], renew: bool) -> io::Result<()> {
     let path = wide(path);
     unsafe {
         let (mut list, mut descriptor) = (null_mut(), null_mut());
@@ -199,7 +203,7 @@ fn permit(path: &Path, sid: &Sid, permissions: &[(u32, u32)]) -> io::Result<()> 
             &mut descriptor,
         ))?;
         let _descriptor = Descriptor(descriptor);
-        if permissions.iter().all(|(rights, inherit)| has_permission(list, sid, *rights, *inherit)) {
+        if !renew && permissions.iter().all(|(rights, inherit)| has_permission(list, sid, *rights, *inherit)) {
             return Ok(());
         }
         let entries: Vec<EXPLICIT_ACCESS_W> = permissions.iter().map(|(rights, inherit)| {
@@ -327,8 +331,10 @@ impl Container {
         let allowed = match access {
             Access::Read => permit(path, &self.sid, &[(READ, if path.is_dir() { INHERITED } else { 0 })]),
             Access::Write => permit(path, &self.sid, &[(WRITE, INHERITED)]),
-            Access::Instance => protect(&path.join(LAUNCHER_DIR))
-                .and_then(|()| permit(path, &self.sid, &[(ADD, 0), (WRITE, INHERITED | INHERIT_ONLY_ACE)])),
+            // Renewed, as a file that was moved here, such as a mod out of the
+            // downloads, kept the permissions of where it was.
+            Access::Instance => set_permissions(path, &self.sid, &[(ADD, 0), (WRITE, INHERITED | INHERIT_ONLY_ACE)], true)
+                .and_then(|()| protect(&path.join(LAUNCHER_DIR))),
         };
         allowed.map_err(|e| Error::Unsupported(format!("cannot set the sandbox's permissions of {}: {e}", path.display())))
     }
@@ -698,6 +704,40 @@ mod tests {
             }
         });
         port
+    }
+
+    /// Windows keeps the permissions of a file that is moved, such as a mod out of the
+    /// downloads, or a folder that the sync puts in place.
+    #[test]
+    fn what_was_moved_into_an_instance_is_allowed_and_what_a_link_leads_to_is_not() {
+        let root = std::env::temp_dir().join(format!("yaminabe-permissions-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let (dir, linked) = (root.join("instance"), root.join("linked"));
+        for folder in [dir.join(LAUNCHER_DIR).join("new"), dir.join("mods"), linked.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(linked.join("file"), "mine").unwrap();
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir.join("saves")).arg(&linked).output();
+        assert!(made.unwrap().status.success());
+        let container = Container { sid: Sid::of_capability("yaminabeTest").unwrap(), shared_files: Sid::of_user().unwrap(), capabilities: vec![], folder: root.clone() };
+        container.allow(&dir, Access::Instance).unwrap();
+
+        fs::write(root.join("mod.jar"), "mod").unwrap();
+        fs::write(dir.join(LAUNCHER_DIR).join("new/a.toml"), "synced").unwrap();
+        fs::rename(root.join("mod.jar"), dir.join("mods/mod.jar")).unwrap();
+        fs::rename(dir.join(LAUNCHER_DIR).join("new"), dir.join("config")).unwrap();
+        container.allow(&dir, Access::Instance).unwrap();
+
+        let sid = container.sid.to_text().unwrap();
+        let allows = |path: &Path| {
+            let shown = std::process::Command::new("icacls").arg(path).output().unwrap().stdout;
+            String::from_utf8_lossy(&shown).contains(&sid)
+        };
+        for path in ["mods/mod.jar", "config", "config/a.toml"] {
+            assert!(allows(&dir.join(path)), "{path}");
+        }
+        assert!(!allows(&linked) && !allows(&linked.join("file")) && !allows(&dir.join(LAUNCHER_DIR)));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Runs the same attempts with and without the sandbox. Those without it show
