@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{title}} · Yaminabe Launcher</title>
+    <link rel="icon" href="data:," />
+    <!-- Loads nothing: the launcher answers one request and stops listening. -->
+    <style>
+      :root {
+        color-scheme: light dark;
+        --background: rgb(246 246 246);
+        --text: rgb(15 15 15);
+        --connected: #2e7d4f;
+        --failed: #c0392b;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --background: rgb(35 38 40);
+          --text: rgb(246 246 246);
+          --connected: #57c17f;
+          --failed: #f0897c;
+        }
+      }
+      body {
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        min-height: 100vh;
+        box-sizing: border-box;
+        margin: 0;
+        padding: 32px 24px;
+        background-color: var(--background);
+        color: var(--text);
+        font-family: "Lexend", "Segoe UI", system-ui, sans-serif;
+        text-align: center;
+      }
+      svg {
+        width: 72px;
+        height: 72px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 4;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .connected svg { color: var(--connected); }
+      .failed svg { color: var(--failed); }
+      .connected .cross, .failed .check { display: none; }
+      h1 {
+        margin: 24px 0 12px;
+        font-size: 1.75rem;
+        font-weight: 700;
+        text-wrap: balance;
+      }
+      p {
+        max-width: 44ch;
+        margin: 0;
+        line-height: 1.6;
+        text-wrap: pretty;
+      }
+      .app {
+        margin-top: 40px;
+        font-size: 0.85rem;
+        opacity: 0.7;
+      }
+    </style>
+  </head>
+  <body class="{{state}}">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <circle cx="32" cy="32" r="28" />
+      <path class="check" d="M20 33l8.5 8.5L45 25" />
+      <path class="cross" d="M23 23l18 18M41 23L23 41" />
+    </svg>
+    <h1>{{title}}</h1>
+    <p>{{text}}</p>
+    <p class="app">Yaminabe Launcher</p>
+  </body>
+</html>
