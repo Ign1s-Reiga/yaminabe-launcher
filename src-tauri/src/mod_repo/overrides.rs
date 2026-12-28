@@ -55,15 +55,17 @@ impl<'a, R: Read + Seek> Overrides<'a, R> {
 
     /// Write them into the instance over what is there, but nothing that is to `keep`.
     /// All else, such as the user's saves and own mods, stays. The settings that
-    /// they replace go into `backup`.
+    /// they replace go into `backup`. `downloaded` are the pack's files that were
+    /// downloaded just before, which are not the user's although they are there.
     pub fn extract(
         &mut self,
         instance_path: &Path,
         keep: Keep<'_>,
         backup: Option<&PackBackup<'_>>,
+        downloaded: &[String],
     ) -> Result<(), Error> {
         // New files that a later tree may still replace, although they are there by then.
-        let mut added: HashSet<String> = HashSet::new();
+        let mut added: HashSet<String> = downloaded.iter().map(|path| path_key(path)).collect();
         for tree in self.trees {
             for i in 0..self.archive.len() {
                 let mut entry = entry_at(self.archive, i)?;
@@ -129,10 +131,12 @@ mod tests {
         for path in ["config/a.toml", "options.txt"] {
             std::fs::write(dir.join(path), "mine").unwrap();
         }
+        std::fs::write(dir.join("config/listed.toml"), "stock").unwrap();
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (path, text) in [
             ("overrides/config/a.toml", "pack"),
             ("overrides/config/new.toml", "both"),
+            ("overrides/config/listed.toml", "patched"),
             ("overrides/options.txt", "pack"),
             ("overrides/saves/World/level.dat", "pack"),
             ("overrides/kubejs/a.js", "pack"),
@@ -144,11 +148,12 @@ mod tests {
         let mut archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
         let (all, present) = (["saves".to_string()], ["config", "options.txt"].map(String::from));
         let keep = Keep { all: &all, present: &present };
-        Overrides::new(&mut archive, &["overrides/", "client-overrides/"]).extract(&dir, keep, None).unwrap();
+        Overrides::new(&mut archive, &["overrides/", "client-overrides/"]).extract(&dir, keep, None, &["config/listed.toml".to_string()]).unwrap();
 
         let read = |path: &str| std::fs::read_to_string(dir.join(path)).unwrap_or_default();
         assert_eq!([read("config/a.toml"), read("options.txt")], ["mine", "mine"]);
         assert_eq!([read("config/new.toml"), read("kubejs/a.js")], ["client", "pack"]);
+        assert_eq!(read("config/listed.toml"), "patched");
         assert!(!dir.join("saves").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
