@@ -99,7 +99,7 @@ pub async fn upgrade_modpack(
             return Err(Error::Invalid("instance was not installed from a modpack".to_string()));
         }
         job.step("Preparing upgrade");
-        let task = PackTask { job, dir: &dir, keep: &[], state: &state };
+        let task = PackTask { job, dir: &dir, keep: Default::default(), state: &state };
         mod_repo::upgrade_modpack(task, source).await?;
         SyncState::set_pack(&dir, PackState::Complete)
     }

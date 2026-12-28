@@ -124,9 +124,9 @@ first. Each computer gets them from CurseForge or Modrinth instead:
   the cloud holds over it. If the cloud's part fails, nothing stays, and it can be tried
   again. If only the modpack fails, the next launch tries that again.
 - **Another version of the pack later:** after the download, the launcher installs that
-  version over the instance, as an upgrade does. What is synced stays as it arrived,
-  and so do the usual folders that are not synced, such as `config`, but not `mods`
-  and `resourcepacks`. At the next launch or sync only the mods that could not be
+  version over the instance, as an upgrade does. What is synced stays as it arrived.
+  In the usual folders that are not synced, such as `config`, the files that are there
+  stay, and only new ones are added. `mods` and `resourcepacks` are as in the pack. At the next launch or sync only the mods that could not be
   downloaded are tried again, and the sync counts as done also if that fails.
 
 An instance without a modpack is only downloaded. Until another version is installed,

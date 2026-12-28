@@ -22,7 +22,7 @@ use crate::commands::instance::{
 use crate::commands::launch::{asks_about_last_game, emit_log, last_elsewhere, refuse_while_game_runs, running_elsewhere};
 use crate::job::Job;
 use crate::json::{read_json, write_json};
-use crate::mod_repo::{self, PackTask};
+use crate::mod_repo::{self, Keep, PackTask};
 
 /// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
@@ -402,8 +402,9 @@ impl InstanceSync<'_> {
     async fn restore_pack(&self) -> Result<(), Error> {
         let meta: InstanceMeta = read_json(instance_meta_file(self.dir))?;
         let state = SyncState::load(self.dir)?;
-        let keep = state.kept_from_pack();
-        let task = PackTask { job: self.job, dir: self.dir, keep: &keep, state: self.state };
+        let (synced, usual) = (state.synced_folders(), SyncState::usual_folders());
+        let keep = Keep { all: &synced, present: &usual };
+        let task = PackTask { job: self.job, dir: self.dir, keep, state: self.state };
         if state.pack() == PackState::Incomplete {
             // No failure of the sync: a launch asks about the mods that are still missing.
             if let Err(e) = mod_repo::retry_modpack(task, meta.origin).await {
@@ -528,7 +529,7 @@ pub async fn download_cloud_instance(
         let mut pack = PackState::Complete;
         if origin.is_managed() {
             // What the cloud holds comes over it below, so that is not downloaded twice.
-            let task = PackTask { job, dir: dir.path(), keep: &manifest.instance.folders, state: &state };
+            let task = PackTask { job, dir: dir.path(), keep: Keep { all: &manifest.instance.folders, present: &[] }, state: &state };
             if let Err(e) = mod_repo::install_modpack_into(task, category, origin.clone()).await {
                 warn!("cannot install the modpack of '{name}', so its launch tries it again: {e}");
                 pack = PackState::Missing;

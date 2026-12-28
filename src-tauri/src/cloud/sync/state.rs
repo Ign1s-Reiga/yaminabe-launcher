@@ -128,11 +128,15 @@ impl SyncState {
         if state.pack != pack { Self { pack, ..state }.save(dir) } else { Ok(()) }
     }
 
-    /// What the modpack's download for the sync leaves alone: what is synced, and of
-    /// the usual folders also those that are not, as these stay as each computer has them.
-    pub fn kept_from_pack(&self) -> Vec<String> {
-        let own = DEFAULT_FOLDERS.iter().filter(|name| !FROM_PACK.contains(name)).map(|name| name.to_string());
-        self.folders.iter().flat_map(|folders| folders.iter().cloned()).chain(own).collect()
+    /// What is synced, which the modpack's download for the sync leaves alone.
+    pub fn synced_folders(&self) -> Vec<String> {
+        self.folders.iter().flat_map(|folders| folders.iter().cloned()).collect()
+    }
+
+    /// Where that download only adds new files, if it is not synced, as what is there
+    /// stays as each computer has it.
+    pub fn usual_folders() -> Vec<String> {
+        DEFAULT_FOLDERS.iter().filter(|name| !FROM_PACK.contains(name)).map(|name| name.to_string()).collect()
     }
 
     /// The files and folders of the instance `meta` to sync. `excluded` is the

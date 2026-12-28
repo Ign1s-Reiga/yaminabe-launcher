@@ -531,9 +531,10 @@ async fn a_modpacks_mods_come_from_its_site() {
     assert_eq!(laptop.read("mods/a.jar").unwrap(), "1");
     let state = SyncState::load(&laptop.0).unwrap();
     assert!(state.pack() == PackState::Missing && !state.are_mods_missing());
-    let kept = state.kept_from_pack();
-    assert!(["mods", "config", "options.txt"].iter().all(|name| kept.iter().any(|k| k == name)), "{kept:?}");
-    assert!(!kept.iter().any(|name| name == "resourcepacks" || name == "kubejs"), "{kept:?}");
+    let (synced, usual) = (state.synced_folders(), SyncState::usual_folders());
+    assert_eq!(synced, ["saves", "mods"]);
+    assert!(["config", "options.txt"].iter().all(|name| usual.iter().any(|k| k == name)), "{usual:?}");
+    assert!(!usual.iter().any(|name| name == "resourcepacks" || name == "mods"), "{usual:?}");
     SyncState::set_pack(&laptop.0, PackState::Complete).unwrap();
     desktop.set_meta(version(3));
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);

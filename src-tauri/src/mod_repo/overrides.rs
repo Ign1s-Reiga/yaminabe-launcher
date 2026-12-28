@@ -9,7 +9,8 @@ use zip::ZipArchive;
 use zip::read::ZipFile;
 
 use super::backup::{Checksum, PackBackup};
-use super::pack_files::{is_kept, relative_path, safe_destination, target_for};
+use super::pack_files::{Keep, path_key, relative_path, safe_destination, target_for};
+use crate::json::write_file;
 
 /// The files that a pack's zip holds itself, to be put over the instance's own.
 pub struct Overrides<'a, R> {
@@ -52,21 +53,25 @@ impl<'a, R: Read + Seek> Overrides<'a, R> {
         Ok(paths)
     }
 
-    /// Write them into the instance over what is there, but nothing in `keep`.
+    /// Write them into the instance over what is there, but nothing that is to `keep`.
     /// All else, such as the user's saves and own mods, stays. The settings that
     /// they replace go into `backup`.
     pub fn extract(
         &mut self,
         instance_path: &Path,
-        keep: &[String],
+        keep: Keep<'_>,
         backup: Option<&PackBackup<'_>>,
     ) -> Result<(), Error> {
+        // New files that a later tree may still replace, although they are there by then.
+        let mut added: HashSet<String> = HashSet::new();
         for tree in self.trees {
             for i in 0..self.archive.len() {
                 let mut entry = entry_at(self.archive, i)?;
                 let name = entry.name().to_string();
                 let Some(relative) = name.strip_prefix(tree) else { continue };
-                if relative.is_empty() || is_kept(relative, keep) {
+                let is_new = keep.is_new(instance_path, relative);
+                let was_added = added.contains(&path_key(relative));
+                if relative.is_empty() || (keep.holds(instance_path, relative) && !was_added) {
                     continue;
                 }
                 // The names come from an untrusted zip: refuse one that leads out
@@ -85,7 +90,15 @@ impl<'a, R: Read + Seek> Overrides<'a, R> {
                 if let Some(backup) = backup {
                     backup.save(relative, Checksum::Crc { size: entry.size(), crc: entry.crc32() })?;
                 }
-                std::io::copy(&mut entry, &mut File::create(&dest)?)?;
+                if is_new || was_added {
+                    // At once, as half a file would count as the user's at the next try.
+                    let mut content = Vec::new();
+                    entry.read_to_end(&mut content)?;
+                    write_file(dest, &content)?;
+                    added.insert(path_key(relative));
+                } else {
+                    std::io::copy(&mut entry, &mut File::create(&dest)?)?;
+                }
             }
         }
         Ok(())
@@ -100,4 +113,43 @@ fn entry_at<R: Read + Seek>(archive: &mut ZipArchive<R>, index: usize) -> Result
 pub fn open_zip(path: &Path) -> Result<ZipArchive<File>, Error> {
     let file = File::open(path).map_err(|e| Error::Invalid(format!("cannot open {}: {e}", path.display())))?;
     ZipArchive::new(file).map_err(|_| Error::Invalid(format!("{} is not a zip file", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn only_new_files_go_into_the_folders_that_each_computer_has_its_own_of() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-overrides-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        for path in ["config/a.toml", "options.txt"] {
+            std::fs::write(dir.join(path), "mine").unwrap();
+        }
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (path, text) in [
+            ("overrides/config/a.toml", "pack"),
+            ("overrides/config/new.toml", "both"),
+            ("overrides/options.txt", "pack"),
+            ("overrides/saves/World/level.dat", "pack"),
+            ("overrides/kubejs/a.js", "pack"),
+            ("client-overrides/config/new.toml", "client"),
+        ] {
+            zip.start_file(path, SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let mut archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
+        let (all, present) = (["saves".to_string()], ["config", "options.txt"].map(String::from));
+        let keep = Keep { all: &all, present: &present };
+        Overrides::new(&mut archive, &["overrides/", "client-overrides/"]).extract(&dir, keep, None).unwrap();
+
+        let read = |path: &str| std::fs::read_to_string(dir.join(path)).unwrap_or_default();
+        assert_eq!([read("config/a.toml"), read("options.txt")], ["mine", "mine"]);
+        assert_eq!([read("config/new.toml"), read("kubejs/a.js")], ["client", "pack"]);
+        assert!(!dir.join("saves").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

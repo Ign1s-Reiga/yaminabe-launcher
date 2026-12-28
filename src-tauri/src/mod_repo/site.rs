@@ -4,7 +4,7 @@ use yaminabe_launcher_shared::datamodels::{DownloadSource, InstanceMeta, LocalMo
 use yaminabe_launcher_shared::error::Error;
 
 use super::backup::PackBackup;
-use super::pack_files::is_kept;
+use super::pack_files::Keep;
 use crate::AppState;
 use crate::commands::instance::{create_instance_dir, instance_meta_file};
 use crate::install_task::ensure_game_and_loader;
@@ -17,16 +17,14 @@ pub struct PackTask<'a> {
     pub job: Job<'a>,
     /// The instance's folder.
     pub dir: &'a Path,
-    /// The instance's files and folders that the pack neither writes to nor
-    /// deletes from, as the sync brings what is in them.
-    pub keep: &'a [String],
+    pub keep: Keep<'a>,
     pub state: &'a AppState,
 }
 
 impl PackTask<'_> {
     /// Whether the pack must leave its file `relative` alone.
     pub fn keeps(&self, relative: &str) -> bool {
-        is_kept(relative, self.keep)
+        self.keep.holds(self.dir, relative)
     }
 
     /// Whether the mods are kept. The launcher's records of what the pack installed
@@ -116,7 +114,7 @@ pub trait PackSite {
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async move {
             let dir = create_instance_dir(&state.install_dir(), job.name)?;
-            let task = PackTask { job, dir: dir.path(), keep: &[], state };
+            let task = PackTask { job, dir: dir.path(), keep: Keep::default(), state };
             let meta = Self::install_into(task, category, source).await?;
             write_json(instance_meta_file(dir.path()), &meta)?;
             dir.finish();
@@ -148,7 +146,7 @@ pub trait PackSite {
     ) -> impl Future<Output = Result<(), Error>> + Send {
         async move {
             let dir = create_instance_dir(&state.install_dir(), job.name)?;
-            let task = PackTask { job, dir: dir.path(), keep: &[], state };
+            let task = PackTask { job, dir: dir.path(), keep: Keep::default(), state };
             let meta = Self::install_zip(&task, zip, DownloadSource::Manual, category).await?;
             write_json(instance_meta_file(dir.path()), &meta)?;
             dir.finish();
@@ -156,15 +154,9 @@ pub trait PackSite {
         }
     }
 
-    /// Install the version `source` over the instance. Its worlds stay as they are, as
-    /// one that the pack ships has been played since.
+    /// Install the version `source` over the instance, whose worlds stay as they are.
     fn upgrade(task: PackTask<'_>, source: DownloadSource) -> impl Future<Output = Result<(), Error>> + Send {
         async move {
-            let mut keep = task.keep.to_vec();
-            if task.dir.join("saves").exists() {
-                keep.push("saves".to_string());
-            }
-            let task = PackTask { keep: &keep, ..task };
             task.job.step("Downloading modpack");
             let zip = StagedZip(Self::download_zip(&task, &source).await?);
             Self::upgrade_zip(&task, &zip.0, source).await?;
