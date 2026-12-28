@@ -27,6 +27,8 @@ pub struct Process {
     pub stderr: tokio::process::ChildStderr,
     /// Its exit code, once it and all that it started has ended.
     pub exit: Pin<Box<dyn Future<Output = std::io::Result<i32>> + Send>>,
+    /// Ends a sandboxed program with all it started. `exit` tells when that is done.
+    pub stop: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Held while a program that runs for long is started. Windows gives a new program all

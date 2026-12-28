@@ -716,6 +716,7 @@ fn spawn_free(java: &str, args: &[String], dir: &Path) -> Result<Process, Error>
         stdout: child.stdout.take().unwrap(),
         stderr: child.stderr.take().unwrap(),
         exit: Box::pin(async move { Ok(child.wait().await?.code().unwrap_or(-1)) }),
+        stop: None,
     })
 }
 
