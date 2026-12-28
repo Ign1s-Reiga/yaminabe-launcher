@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use super::super::backup::{Checksum, PackBackup};
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, failed_entries, installed_entries, is_kept, owned_names, pack_files_file, path_key, recorded_entry,
+    align_states, failed_entries, installed_entries, owned_names, pack_files_file, path_key, recorded_entry,
     relative_path, remove_dropped, safe_destination, settle_entry, settle_retried, target_for, toggle_twin,
-    ModStates,
+    Keep, ModStates,
 };
 use super::super::site::{PackGame, PackSite, PackTask, StagedZip};
 use super::super::download_each;
@@ -116,6 +116,8 @@ impl PackSite for Modrinth {
     /// they are unchanged, and files it no longer ships are deleted. The user's
     /// saves, configs and screenshots stay.
     async fn upgrade_zip(task: &PackTask<'_>, zip: &Path, source: DownloadSource) -> Result<(), Error> {
+        let kept = task.keep.all_and_worlds(task.dir);
+        let task = &PackTask { keep: Keep { all: &kept, ..task.keep }, ..*task };
         let PackTask { job, dir, state, .. } = *task;
         let mut pack = Pack::open(task, zip).await?;
 
@@ -301,12 +303,12 @@ fn leave_out_kept(
     index: &mut MrpackIndex,
     overrides: &mut Vec<String>,
     instance_path: &Path,
-    keep: &[String],
+    keep: Keep<'_>,
 ) -> Vec<String> {
     let mut kept = pack_paths(index, instance_path, overrides);
-    kept.retain(|path| is_kept(path, keep));
-    index.files.retain(|file| !is_kept(&file.path, keep));
-    overrides.retain(|path| !is_kept(path, keep));
+    kept.retain(|path| keep.holds(instance_path, path));
+    index.files.retain(|file| !keep.holds(instance_path, &file.path));
+    overrides.retain(|path| !keep.holds(instance_path, path));
     kept
 }
 
@@ -729,7 +731,7 @@ mod upgrade_tests {
         let mut index = index_with(indexed("abc"));
         index.files.push(MrpackFile { path: "resourcepacks/a.zip".to_string(), ..indexed("abc") });
         let mut overrides = vec!["mods/core.jar".to_string(), "shaderpacks/a.zip".to_string()];
-        let kept = super::leave_out_kept(&mut index, &mut overrides, &dir, &["Mods".to_string()]);
+        let kept = super::leave_out_kept(&mut index, &mut overrides, &dir, super::Keep { all: &["Mods".to_string()], present: &[] });
         assert_eq!(kept, ["mods/a.jar", "mods/core.jar"]);
         assert_eq!(overrides, ["shaderpacks/a.zip"]);
 

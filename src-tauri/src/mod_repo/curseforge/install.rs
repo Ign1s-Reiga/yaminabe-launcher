@@ -5,9 +5,8 @@ use super::super::download_project_files;
 use super::super::backup::PackBackup;
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, disabled_path, failed_entries, installed_entries, is_kept, pack_files_file, path_key,
-    remove_dropped, safe_destination, settle_entry, settle_retried, untracked_files, write_untracked_files,
-    ModStates,
+    align_states, disabled_path, failed_entries, installed_entries, pack_files_file, path_key, remove_dropped,
+    safe_destination, settle_entry, settle_retried, untracked_files, write_untracked_files, Keep, ModStates,
 };
 use super::super::site::{PackGame, PackSite, PackTask};
 use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
@@ -230,6 +229,8 @@ impl Pack {
         let mut archive = open_zip(zip)?;
         let manifest = read_manifest(&mut archive)?;
         let (mod_loader, loader_version) = resolve_loader(&manifest)?;
+        let kept = task.keep.all_and_worlds(task.dir);
+        let keep = Keep { all: &kept, ..task.keep };
         let game = task.ensure_game(manifest.minecraft.version.clone(), mod_loader, loader_version).await?;
 
         task.job.step("Extracting files");
@@ -237,11 +238,11 @@ impl Pack {
         let trees = [tree.as_str()];
         let mut overrides = Overrides::new(&mut archive, &trees);
         let (kept_overrides, shipped_overrides): (Vec<String>, Vec<String>) =
-            overrides.paths(task.dir)?.into_iter().partition(|path| task.keeps(path));
+            overrides.paths(task.dir)?.into_iter().partition(|path| keep.holds(task.dir, path));
         if !task.keeps_mods() {
             record_overrides(task.dir, &shipped_overrides)?;
         }
-        overrides.extract(task.dir, task.keep, backup)?;
+        overrides.extract(task.dir, keep, backup)?;
         Ok(Self { manifest, shipped_overrides, kept_overrides, game })
     }
 }
@@ -270,19 +271,19 @@ struct InstalledFile {
 }
 
 impl Installed {
-    /// Without what the pack may not touch, being in `keep`.
-    fn read(instance_path: &Path, keep: &[String]) -> Result<Self, Error> {
+    /// Without what the pack is to `keep`.
+    fn read(instance_path: &Path, keep: Keep<'_>) -> Result<Self, Error> {
         let modlist = installed_entries(instance_path);
         let files = modlist
             .values()
-            .filter(|entry| !is_kept(&format!("{}/{}", entry.target.directory(), entry.file_name), keep))
+            .filter(|entry| !keep.holds(instance_path, &format!("{}/{}", entry.target.directory(), entry.file_name)))
             .filter_map(|entry| {
                 let (_, file_id) = entry.source.curseforge_ids()?;
                 Some((file_id, InstalledFile { state: entry.state, file_name: entry.file_name.clone() }))
             })
             .collect();
         let mut overrides: Vec<String> = read_json_or_default(pack_files_file(instance_path))?;
-        overrides.retain(|path| !is_kept(path, keep));
+        overrides.retain(|path| !keep.holds(instance_path, path));
         let states = ModStates::read(instance_path, &modlist, &overrides);
         Ok(Self { files, untracked: untracked_files(instance_path), states, overrides, modlist })
     }
@@ -609,7 +610,8 @@ mod upgrade_tests {
         super::write_json(crate::commands::instance::modlist_file(&dir), &[own.to_modlist_entry(ModState::Enabled)]).unwrap();
         super::write_json(super::pack_files_file(&dir), &["mods/core.jar".to_string(), pack.clone()]).unwrap();
         let read = |keep: &[&str]| {
-            super::Installed::read(&dir, &keep.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap()
+            let all: Vec<String> = keep.iter().map(|k| k.to_string()).collect();
+            super::Installed::read(&dir, super::Keep { all: &all, present: &[] }).unwrap()
         };
         let synced = read(&["mods", "saves"]);
         assert!(synced.dropped(&HashSet::new()).is_empty());

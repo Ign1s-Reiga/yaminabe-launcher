@@ -26,7 +26,7 @@ pub use backup::PackBackup;
 use curseforge::CurseForge;
 use modrinth::Modrinth;
 use overrides::open_zip;
-pub use pack_files::{untracked_files, write_untracked_files};
+pub use pack_files::{Keep, untracked_files, write_untracked_files};
 use site::PackSite;
 pub use site::PackTask;
 

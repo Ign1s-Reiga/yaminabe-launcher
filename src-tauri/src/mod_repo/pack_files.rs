@@ -46,10 +46,47 @@ pub fn safe_destination(instance_path: &Path, relative: &str) -> Option<PathBuf>
     )
 }
 
+/// What a pack leaves alone of an instance, as names of its files and folders.
+#[derive(Clone, Copy, Default)]
+pub struct Keep<'a> {
+    /// The pack neither writes to these nor deletes from them, as the sync brings
+    /// what is in them.
+    pub all: &'a [String],
+    /// In these only what is there stays, and the pack adds its new files.
+    pub present: &'a [String],
+}
+
+impl Keep<'_> {
+    /// Whether the pack must leave its file `relative` alone in `instance_path`.
+    pub fn holds(&self, instance_path: &Path, relative: &str) -> bool {
+        is_kept(relative, self.all) || (is_kept(relative, self.present) && is_there(instance_path, relative))
+    }
+
+    /// What the pack's zip must leave alone in full: also the worlds, once there are
+    /// any, as one that the pack ships has been played since.
+    pub fn all_and_worlds(&self, instance_path: &Path) -> Vec<String> {
+        let mut all = self.all.to_vec();
+        // A world whose download failed leaves the folder empty.
+        if std::fs::read_dir(instance_path.join("saves")).is_ok_and(|mut worlds| worlds.next().is_some()) {
+            all.push("saves".to_string());
+        }
+        all
+    }
+
+    /// Whether `relative` would be a new file in one of the folders `present`.
+    pub fn is_new(&self, instance_path: &Path, relative: &str) -> bool {
+        is_kept(relative, self.present) && !is_there(instance_path, relative)
+    }
+}
+
+fn is_there(instance_path: &Path, relative: &str) -> bool {
+    safe_destination(instance_path, relative).is_some_and(|dest| dest.exists())
+}
+
 /// Whether the pack's path is in one of the instance's files and folders `keep`,
 /// which it must not write to. [`OTHER_FILES`] stands there for all files beside
 /// the folders, but not for `options.txt`, which is chosen by its name.
-pub fn is_kept(relative: &str, keep: &[String]) -> bool {
+fn is_kept(relative: &str, keep: &[String]) -> bool {
     let mut parts = relative.split(['/', '\\']).filter(|part| !is_current_dir(part));
     // Windows drops dots and spaces at the end, so `saves./a` is in `saves`.
     let Some(first) = parts.next().map(|part| part.trim_end_matches(['.', ' '])) else { return false };
@@ -443,7 +480,7 @@ pub fn remove_dropped(
 #[cfg(test)]
 mod pack_files_tests {
     use super::{
-        align_states, disabled_path, is_kept, is_turned_off, path_key, safe_destination, target_for, ModStates,
+        align_states, disabled_path, is_kept, is_turned_off, Keep, path_key, safe_destination, target_for, ModStates,
     };
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
@@ -481,6 +518,19 @@ mod pack_files_tests {
             },
             ..entry
         }
+    }
+
+    #[test]
+    fn a_world_that_did_not_arrive_does_not_keep_the_others_out() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-worlds-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let kept = || Keep::default().all_and_worlds(&dir);
+        assert!(kept().is_empty());
+        std::fs::create_dir_all(dir.join("saves")).unwrap();
+        assert!(kept().is_empty(), "left by a download that failed");
+        std::fs::create_dir(dir.join("saves/World")).unwrap();
+        assert_eq!(kept(), ["saves"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
