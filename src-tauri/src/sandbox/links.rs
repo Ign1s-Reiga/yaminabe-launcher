@@ -15,33 +15,48 @@ fn record_file(dir: &Path, computer: &str) -> PathBuf {
     dir.join(LAUNCHER_DIR).join(format!("sandbox-links-{computer}.json"))
 }
 
-/// The links in `dir`, relative to it, and where each leads.
-fn links(dir: &Path) -> std::io::Result<HashSet<(PathBuf, PathBuf)>> {
-    let mut found = HashSet::new();
+/// The links in `dir`, relative to it, and where each leads. Also the first folder
+/// that could not be searched, as the others are searched all the same.
+fn links(dir: &Path) -> (HashSet<(PathBuf, PathBuf)>, Result<(), Error>) {
+    let (mut found, mut result) = (HashSet::new(), Ok(()));
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(dir.join(&folder))? {
-            let entry = entry?;
-            let path = folder.join(entry.file_name());
-            // The game cannot get into it.
-            if path == Path::new(LAUNCHER_DIR) {
-                continue;
-            }
-            let kind = entry.file_type()?;
-            if kind.is_symlink() {
-                found.insert((path, fs::read_link(entry.path()).unwrap_or_default()));
-            } else if kind.is_dir() {
-                folders.push(path);
-            }
+        if let Err(e) = links_in(dir, &folder, &mut found, &mut folders) {
+            result = result.and(Err(cannot("search", &dir.join(folder), e)));
         }
     }
-    Ok(found)
+    (found, result)
+}
+
+fn cannot(what: &str, path: &Path, e: std::io::Error) -> Error {
+    std::io::Error::new(e.kind(), format!("cannot {what} {}: {e}", path.display())).into()
+}
+
+fn links_in(
+    dir: &Path, folder: &Path, found: &mut HashSet<(PathBuf, PathBuf)>, folders: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir.join(folder))? {
+        let entry = entry?;
+        let path = folder.join(entry.file_name());
+        // The game cannot get into it.
+        if path == Path::new(LAUNCHER_DIR) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            found.insert((path, fs::read_link(entry.path()).unwrap_or_default()));
+        } else if kind.is_dir() {
+            folders.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// Note the links of the instance in `dir`, just before its game starts, and return
 /// their paths.
 pub fn remember(dir: &Path) -> Result<Vec<PathBuf>, Error> {
-    let links = links(dir)?;
+    let (links, searched) = links(dir);
+    searched?;
     write_json(record_file(dir, &crate::computer_name()), &links)?;
     Ok(links.into_iter().map(|(path, _)| path).collect())
 }
@@ -53,7 +68,8 @@ pub fn forget(dir: &Path) -> Result<(), Error> {
 
 /// Remove the links that a sandboxed game made in its instance `dir`. The launcher
 /// has the user's rights and would follow them to where the game may not write.
-/// Does nothing if none ran since the last time.
+/// Does nothing if none ran since the last time. What cannot be removed does not keep
+/// the rest, and is tried again the next time.
 pub fn remove_new(dir: &Path) -> Result<(), Error> {
     let record = record_file(dir, &crate::computer_name());
     let before: HashSet<(PathBuf, PathBuf)> = match read_json(&record) {
@@ -61,14 +77,28 @@ pub fn remove_new(dir: &Path) -> Result<(), Error> {
         Err(Error::IO(e)) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    for (path, target) in links(dir)?.difference(&before) {
+    let (links, mut result) = links(dir);
+    for (path, target) in links.difference(&before) {
         log::warn!("removing the link {} to {}, made by a sandboxed game", path.display(), target.display());
         let path = dir.join(path);
-        // Only the link itself. A link to a folder is removed as a folder.
-        fs::remove_dir(&path).or_else(|_| fs::remove_file(&path))?;
+        if let Err(e) = remove_link(&path) {
+            result = result.and(Err(cannot("remove the link", &path, e)));
+        }
     }
+    result?;
     crate::json::remove_file(&record)?;
     Ok(())
+}
+
+/// Remove only the link itself. One to a folder is removed as a folder.
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    // Windows keeps what is read-only.
+    let mut permissions = fs::symlink_metadata(path)?.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)?;
+    }
+    fs::remove_dir(path).or_else(|_| fs::remove_file(path))
 }
 
 #[cfg(all(test, windows))]
@@ -93,7 +123,10 @@ mod tests {
         link(&dir.join("resourcepacks"), &outside);
         assert_eq!(remember(&dir).unwrap().len(), 2);
 
-        link(&dir.join("config").join("deep").join("new"), &outside);
+        let locked = dir.join("config").join("deep").join("new");
+        link(&locked, &outside);
+        let made = std::process::Command::new("attrib").args(["+R", "/L"]).arg(&locked).output().unwrap();
+        assert!(made.status.success() && fs::symlink_metadata(&locked).unwrap().permissions().readonly());
         fs::remove_dir(dir.join("resourcepacks")).unwrap();
         link(&dir.join("resourcepacks"), &other);
         remove_new(&dir).unwrap();

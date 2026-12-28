@@ -590,7 +590,7 @@ pub fn delete_instance(id: String, state: State<'_, AppState>) -> Result<(), Err
     // Claim a Deleting slot atomically and hold it across removal, so a launch
     // or upgrade can't touch the directory while it is being removed. The guard
     // frees the slot, not the lock, so file I/O doesn't block other instances.
-    let _activity = state.claim(&id, InstanceActivity::Deleting)?;
+    let _activity = state.claim_unchecked(&id, InstanceActivity::Deleting)?;
     let dir = state.instance_dir(&id)?;
     std::fs::remove_dir_all(&dir)?;
     crate::sandbox::delete_game_container(&id);

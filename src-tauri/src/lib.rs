@@ -149,13 +149,18 @@ impl AppState {
 
     /// Claim the instance `id` for `activity`, or fail while it is busy.
     pub fn claim(&self, id: &str, activity: InstanceActivity) -> Result<ActivityGuard, Error> {
-        let claimed = ActivityGuard::claim(&self.instance_activity, id, activity)
-            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))?;
+        let claimed = self.claim_unchecked(id, activity)?;
         // Left there if the launcher ended together with a sandboxed game.
         if let Ok(dir) = self.instance_dir(id) {
             sandbox::remove_new_links(&dir)?;
         }
         Ok(claimed)
+    }
+
+    /// As [`Self::claim`], but whatever a sandboxed game left there, for deleting it.
+    pub fn claim_unchecked(&self, id: &str, activity: InstanceActivity) -> Result<ActivityGuard, Error> {
+        ActivityGuard::claim(&self.instance_activity, id, activity)
+            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))
     }
 }
 
