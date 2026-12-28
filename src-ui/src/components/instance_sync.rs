@@ -29,6 +29,11 @@ struct SyncArgs {
     keep: Option<SyncChoice>,
 }
 
+/// What a file or folder that can be synced is called on the page.
+pub fn sync_folder_label(name: &str) -> &str {
+    if name == OTHER_FILES { "Other files in the instance's folder" } else { name }
+}
+
 /// An instance's sync with the user's Google Drive: whether and which folders,
 /// a sync by hand, and which side to keep if both have changed. Every change is
 /// saved at once.
@@ -167,7 +172,7 @@ pub fn InstanceSyncSection(instance_id: String) -> impl IntoView {
 
     let folders = move || settings.get().map(|s| s.folders).unwrap_or_default().into_iter().map(|folder| {
         let name = folder.name.clone();
-        let label = if name == OTHER_FILES { "Other files in the instance's folder".to_string() } else { folder.name };
+        let label = sync_folder_label(&name).to_string();
         let detail = if folder.link {
             "a link, not synced".to_string()
         } else {

@@ -1,9 +1,13 @@
-use bamboo_css_macro::css;
+use bamboo_css_macro::{css, cx};
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
+use leptos_router::components::A;
+use phosphor_leptos::{Icon, GOOGLE_DRIVE_LOGO};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{AppSettings, DriveAccount, GoogleDriveStatus};
+use yaminabe_launcher_shared::datamodels::{AppSettings, DEFAULT_FOLDERS, DriveAccount, GoogleDriveStatus, OTHER_FILES};
 
+use crate::components::instance_sync::sync_folder_label;
+use crate::components::settings::SettingsProp;
 use crate::components::ui::*;
 use crate::ipc;
 
@@ -17,7 +21,8 @@ struct ExcludedArgs {
     folders: Vec<String>,
 }
 
-/// Connects the user's Google Drive: the sign-in, and whose Drive it is after that.
+/// Connects the user's Google Drive: the sign-in, and after that whose Drive it
+/// is, how full it is, and what syncs with it.
 #[component]
 pub fn GoogleDriveSection() -> impl IntoView {
     // `None` until the backend has answered.
@@ -77,55 +82,18 @@ pub fn GoogleDriveSection() -> impl IntoView {
         }
     });
 
-    let intro = css! {
-        font-size: 0.8rem;
-        opacity: 0.55;
-        margin: 0 0 16px 0;
-    };
-    let hint = css! {
-        font-size: 0.8rem;
-        opacity: 0.55;
-        margin: 8px 0 0 0;
-    };
-    let text = css! {
-        font-size: 0.88rem;
-        margin: 0 0 14px 0;
-    };
-    let problem = css! {
-        font-size: 0.85rem;
-        color: #c0392b;
-        margin: 0 0 14px 0;
-    };
-    let buttons = css! {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    };
-
-    // `None` until it is loaded.
+    // `None` until they are loaded.
     let sync_all: RwSignal<Option<bool>> = RwSignal::new(None);
-    // As typed, with commas in between.
-    let excluded = RwSignal::new(String::new());
-    let excluded_saved = RwSignal::new(false);
+    let excluded: RwSignal<Option<Vec<String>>> = RwSignal::new(None);
     leptos::task::spawn_local(async move {
-        if let Ok(settings) = ipc::call_noargs::<AppSettings>("get_settings").await {
-            sync_all.try_set(Some(settings.sync_all));
-            excluded.try_set(settings.sync_excluded.join(", "));
+        match ipc::call_noargs::<AppSettings>("get_settings").await {
+            Ok(settings) => {
+                sync_all.try_set(Some(settings.sync_all));
+                excluded.try_set(Some(settings.sync_excluded));
+            }
+            Err(e) => { error.try_set(Some(e)); }
         }
     });
-    let save_excluded = move |_| {
-        error.set(None);
-        excluded_saved.set(false);
-        let folders = excluded.with_untracked(|text| {
-            text.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()
-        });
-        leptos::task::spawn_local(async move {
-            match ipc::call::<_, ()>("set_sync_excluded", ExcludedArgs { folders }).await {
-                Ok(()) => { excluded_saved.try_set(true); }
-                Err(e) => { error.try_set(Some(e)); }
-            }
-        });
-    };
     let set_sync_all = Callback::new(move |on: bool| {
         error.set(None);
         leptos::task::spawn_local(async move {
@@ -135,27 +103,140 @@ pub fn GoogleDriveSection() -> impl IntoView {
             }
         });
     });
-    let switch_row = css! {
+    let is_included = move |name: &str| {
+        excluded.with(|list| list.iter().flatten().all(|e| !e.eq_ignore_ascii_case(name)))
+    };
+    // While one change is saved, no other can be made.
+    let saving = RwSignal::new(false);
+    let include = move |name: &'static str, on: bool| {
+        error.set(None);
+        saving.set(true);
+        let before = excluded.get_untracked();
+        let folders: Vec<String> = DEFAULT_FOLDERS
+            .into_iter()
+            .filter(|f| if *f == name { !on } else { !untrack(|| is_included(f)) })
+            .map(str::to_string)
+            .collect();
+        excluded.set(Some(folders.clone()));
+        leptos::task::spawn_local(async move {
+            if let Err(e) = ipc::call::<_, ()>("set_sync_excluded", ExcludedArgs { folders }).await {
+                error.try_set(Some(e));
+                excluded.try_set(before);
+            }
+            saving.try_set(false);
+        });
+    };
+
+    let text = css! {
+        font-size: 0.88rem;
+        margin: 0 0 14px 0;
+        & a { color: #3a9e5f; }
+    };
+    let hint = css! {
+        font-size: 0.8rem;
+        opacity: 0.7;
+        margin: 12px 0 0 0;
+    };
+    let problem = css! {
+        font-size: 0.85rem;
+        color: #c0392b;
+        margin: 0 0 14px 0;
+    };
+    let card = css! {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 14px;
+        border: 1px solid var(--secondary-color);
+        border-radius: 10px;
+        margin-bottom: 20px;
+    };
+    let details = css! {
+        flex: 1;
+        min-width: 0;
+        font-size: 0.82rem;
+    };
+    let state = css! {
+        font-size: 0.95rem;
+        font-weight: 600;
+    };
+    let email = css! {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        opacity: 0.7;
+    };
+    let storage = css! {
+        display: block;
+        width: 100%;
+        max-width: 320px;
+        height: 8px;
+        margin: 10px 0 4px 0;
+        accent-color: #3a9e5f;
+    };
+    let failed = css! { color: color-mix(in srgb, #c0392b 65%, var(--text-color)); };
+    let actions = css! {
+        display: flex;
+        flex-shrink: 0;
+        gap: 8px;
+    };
+    let control = css! {
         display: flex;
         align-items: center;
         gap: 12px;
+        min-height: 40px;
         font-size: 0.88rem;
-        margin-top: 20px;
     };
-
-    let excluded_label = css! {
+    let folder_list = css! {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 10px 16px;
+        padding: 11px 0 4px 0;
+        font-size: 0.88rem;
+    };
+    let folder = css! {
         display: flex;
-        flex-direction: column;
-        gap: 6px;
-        max-width: 420px;
-        font-size: 0.88rem;
-        margin: 20px 0 10px 0;
+        align-items: center;
+        gap: 10px;
+        cursor: pointer;
+        & input { flex-shrink: 0; accent-color: #3a9e5f; }
     };
+    let wide = css! { grid-column: 1 / -1; };
+
+    let account_details = move || match account.get() {
+        None => view! { <p class=state>"Checking the connection…"</p> }.into_any(),
+        Some(Ok(a)) => {
+            let used = match a.limit {
+                Some(limit) => format!("{} of {} used in this Google account", gb(a.used), gb(limit)),
+                None => format!("{} used in this Google account", gb(a.used)),
+            };
+            view! {
+                <p class=state>"Connected to Google Drive"</p>
+                <p class=email title=a.email.clone()>{a.email.clone()}</p>
+                {a.limit.map(|limit| view! {
+                    <progress class=storage max=limit.to_string() value=a.used.to_string() aria-hidden="true"></progress>
+                })}
+                <p>{used}</p>
+            }.into_any()
+        }
+        Some(Err(e)) => view! {
+            <p class=state>"The connection does not work"</p>
+            <p class=failed role="alert">{e}</p>
+        }.into_any(),
+    };
+    let folders = move || DEFAULT_FOLDERS.into_iter().map(|name| view! {
+        <label class=cx!(folder, if name == OTHER_FILES { wide } else { "" })>
+            <input
+                type="checkbox"
+                prop:checked=move || is_included(name)
+                prop:disabled=move || saving.get() || excluded.with(Option::is_none)
+                on:change=move |ev| include(name, event_target_checked(&ev))
+            />
+            <span>{sync_folder_label(name)}</span>
+        </label>
+    }).collect_view();
 
     view! {
-        <p class=intro>
-            "Keep instances in sync between your computers through your own Google Drive. The launcher sees only the files it makes itself, and your sign-in stays in this computer's credential store."
-        </p>
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
         {move || match status.get() {
             None if error.with(Option::is_some) => ().into_any(),
@@ -164,75 +245,67 @@ pub fn GoogleDriveSection() -> impl IntoView {
                 <p class=text>"This build of the launcher has no Google sign-in, so Cloud Sync is not available."</p>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) if signing_in.get() => view! {
-                <p class=text>"Finish the sign-in in your browser."</p>
-                <div class=buttons>
-                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| cancel())>"Cancel"</Button>
-                </div>
+                <p class=text role="status">
+                    "Finish the sign-in in your browser, and allow access to Google Drive when Google asks. This page then goes on by itself."
+                </p>
+                <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| cancel())>"Cancel"</Button>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) => view! {
+                <p class=text>"Play the same worlds on all your computers. Your instances are kept in your own Google Drive."</p>
                 <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
+                <p class=hint>
+                    "The launcher sees only the files it makes itself. Your sign-in stays in this computer's credential store."
+                </p>
             }.into_any(),
             Some(GoogleDriveStatus::SignedIn) => view! {
-                {move || match account.get() {
-                    None => view! { <p class=text>"Checking the connection…"</p> }.into_any(),
-                    Some(Ok(a)) => view! { <p class=text>{describe(&a)}</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class=problem role="alert">{e}</p> }.into_any(),
-                }}
-                <div class=buttons>
-                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| check())>"Check again"</Button>
-                    <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| run("disconnect_google_drive"))>"Sign out"</Button>
+                <div class=card>
+                    <Icon icon=GOOGLE_DRIVE_LOGO size="32px" />
+                    <div class=details>{account_details}</div>
+                    <div class=actions>
+                        <Show when=move || matches!(account.get(), Some(Err(_)))>
+                            <Button variant=ButtonVariant::Secondary size=ButtonSize::Small on_click=Callback::new(move |_| check())>"Try again"</Button>
+                        </Show>
+                        <Button
+                            variant=ButtonVariant::Secondary
+                            size=ButtonSize::Small
+                            on_click=Callback::new(move |_| run("disconnect_google_drive"))
+                        >
+                            "Sign out"
+                        </Button>
+                    </div>
                 </div>
-                <div class=switch_row>
-                    <Switch
-                        checked=Signal::derive(move || sync_all.get().unwrap_or(false))
-                        disabled=Signal::derive(move || sync_all.get().is_none())
-                        on_change=set_sync_all
-                        label="Sync all instances"
-                    />
-                    <span>"Sync all instances, also new ones, except those switched off in their own settings"</span>
-                </div>
-                <p class=hint>
-                    "An instance syncs before each launch and after the game ends. At first it includes saves, mods, config, resourcepacks, shaderpacks, screenshots, options.txt and the other files beside them. Choose others in its own Settings tab."
-                </p>
-                <label class=excluded_label>
-                    "Folders to leave out at first"
-                    <input
-                        class=input_class()
-                        type="text"
-                        placeholder="screenshots, shaderpacks"
-                        prop:value=move || excluded.get()
-                        on:input=move |ev| {
-                            excluded_saved.set(false);
-                            excluded.set(event_target_value(&ev));
-                        }
-                    />
-                </label>
-                <div class=buttons>
-                    <Button
-                        variant=ButtonVariant::Secondary
-                        disabled=Signal::derive(move || sync_all.get().is_none())
-                        on_click=Callback::new(save_excluded)
-                    >
-                        "Save"
-                    </Button>
-                </div>
-                <p class=hint role="status">
-                    {move || if excluded_saved.get() {
-                        "Saved."
-                    } else {
-                        "Separate them with commas. This counts for instances that were never synced and have no choice of their own."
+                <p class=text>
+                    {move || match sync_all.get() {
+                        None => "",
+                        Some(true) => "Your instances sync before each launch and after the game ends. ",
+                        Some(false) => "Next, choose what to sync: all instances here, or single ones in their own Settings tab. ",
                     }}
+                    "To get an instance from another computer, open Cloud in the "
+                    <A href="/library">"Library"</A>
+                    "."
                 </p>
+                <SettingsProp label="Sync all instances" hint="Also new ones. Those you switched off in their own settings stay off.">
+                    <div class=control>
+                        <Switch
+                            checked=Signal::derive(move || sync_all.get().unwrap_or(false))
+                            disabled=Signal::derive(move || sync_all.get().is_none())
+                            on_change=set_sync_all
+                            label="Sync all instances"
+                        />
+                        <span>{move || sync_all.get().map(|on| if on { "On" } else { "Off" })}</span>
+                    </div>
+                </SettingsProp>
+                <SettingsProp
+                    label="What to sync"
+                    hint="For instances that have not synced yet. You can change it for each one in its own Settings tab. A modpack's mods and resource packs come from its site instead."
+                >
+                    <div class=folder_list role="group" aria-label="What to sync">{folders}</div>
+                </SettingsProp>
             }.into_any(),
         }}
     }
 }
 
-/// Whose Drive is connected and how full it is.
-fn describe(account: &DriveAccount) -> String {
-    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1_073_741_824.0);
-    match account.limit {
-        Some(limit) => format!("Connected as {}. {} of {} used.", account.email, gb(account.used), gb(limit)),
-        None => format!("Connected as {}. {} used.", account.email, gb(account.used)),
-    }
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
 }

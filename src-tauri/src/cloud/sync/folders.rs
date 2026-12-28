@@ -9,12 +9,9 @@ use yaminabe_launcher_shared::error::Error;
 use crate::archive::is_plain_name;
 use crate::commands::instance::{LAUNCHER_DIR, is_launcher_dir};
 
-/// What an instance syncs until the user chooses otherwise: the folders that
-/// Minecraft and its mod loaders know by name, and the files beside them.
-pub(super) const DEFAULT_FOLDERS: [&str; 8] =
-    ["saves", "mods", "config", "resourcepacks", "shaderpacks", "screenshots", "options.txt", OTHER_FILES];
+pub(super) use yaminabe_launcher_shared::datamodels::DEFAULT_FOLDERS;
 
-/// Of these, what a modpack's own download brings to each computer.
+/// Of [`DEFAULT_FOLDERS`], what a modpack's own download brings to each computer.
 pub(super) const FROM_PACK: [&str; 2] = ["mods", "resourcepacks"];
 
 /// The same up to 1.7.1, where [`OTHER_FILES`] also stood for all other folders.
