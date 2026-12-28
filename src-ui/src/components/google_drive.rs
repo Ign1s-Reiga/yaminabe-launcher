@@ -254,7 +254,7 @@ pub fn GoogleDriveSection() -> impl IntoView {
                 <p class=text>"Play the same worlds on all your computers. Your instances are kept in your own Google Drive."</p>
                 <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
                 <p class=hint>
-                    "The launcher sees only the files it makes itself. Your sign-in stays in this computer's credential store."
+                    "The launcher uses a hidden part of your Google Drive, so its files do not show up between yours, and it sees none of yours. Your sign-in stays in this computer's credential store."
                 </p>
             }.into_any(),
             Some(GoogleDriveStatus::SignedIn) => view! {

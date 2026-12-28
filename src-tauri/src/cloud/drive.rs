@@ -14,6 +14,9 @@ use crate::http_utils::rejected_status;
 
 const API_URL: &str = "https://www.googleapis.com";
 const FOLDER_TYPE: &str = "application/vnd.google-apps.folder";
+/// The launcher's own folder, which Google shows neither to the user nor to other
+/// apps. It is both the name of the space to search and the ID of its top folder.
+pub const APP_FOLDER: &str = "appDataFolder";
 const FILE_FIELDS: &str = "id,name,sha1Checksum";
 
 /// How long a request may take that carries no file.
@@ -416,6 +419,7 @@ impl Drive {
             let list: FileList = self
                 .json(|| {
                     let request = self.http.get(format!("{}/drive/v3/files", self.api_url)).query(&[
+                        ("spaces", APP_FOLDER),
                         ("q", query),
                         ("orderBy", "createdTime"),
                         ("pageSize", "1000"),

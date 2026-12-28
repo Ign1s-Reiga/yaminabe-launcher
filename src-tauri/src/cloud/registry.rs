@@ -7,11 +7,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{CloudInstance, RunningMarker};
 use yaminabe_launcher_shared::error::Error;
-use super::drive::{Drive, DriveFile, Target};
+use super::drive::{APP_FOLDER, Drive, DriveFile, Target};
 use crate::commands::launch::now_ms;
 use crate::http_utils::sha1_hex;
 
-const ROOT_FOLDER: &str = "Yaminabe Launcher";
 const INSTANCES_FOLDER: &str = "instances";
 const REGISTRY_FILE: &str = "registry.json";
 
@@ -141,18 +140,16 @@ fn newest_revision(files: &[DriveFile]) -> Option<u64> {
     files.iter().filter_map(manifest_revision).max()
 }
 
-/// The launcher's folder in the user's Google Drive.
+/// The launcher's hidden folder in the user's Google Drive.
 pub struct CloudFolder<'a> {
     pub(super) drive: &'a Drive,
-    root: String,
     instances: String,
 }
 
 impl<'a> CloudFolder<'a> {
     pub async fn open(drive: &'a Drive) -> Result<Self, Error> {
-        let root = drive.ensure_folder("root", ROOT_FOLDER).await?;
-        let instances = drive.ensure_folder(&root, INSTANCES_FOLDER).await?;
-        Ok(CloudFolder { drive, root, instances })
+        let instances = drive.ensure_folder(APP_FOLDER, INSTANCES_FOLDER).await?;
+        Ok(CloudFolder { drive, instances })
     }
 
     /// The ID of the folder that holds an instance's archives and manifests.
@@ -169,14 +166,14 @@ impl<'a> CloudFolder<'a> {
 
     /// Every launcher uses the oldest, should two have made one at once.
     async fn registry_file(&self) -> Result<Option<DriveFile>, Error> {
-        Ok(self.drive.list(&self.root).await?.into_iter().find(|f| f.name == REGISTRY_FILE))
+        Ok(self.drive.list(APP_FOLDER).await?.into_iter().find(|f| f.name == REGISTRY_FILE))
     }
 
     async fn write_registry(&self, registry: &Registry) -> Result<(), Error> {
         let existing = self.registry_file().await?;
         let target = match &existing {
             Some(file) => Target::Replace(&file.id),
-            None => Target::New { folder: &self.root, name: REGISTRY_FILE },
+            None => Target::New { folder: APP_FOLDER, name: REGISTRY_FILE },
         };
         self.write(target, registry).await?;
         Ok(())

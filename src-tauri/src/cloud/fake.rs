@@ -4,7 +4,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use super::drive::Drive;
+use super::drive::{APP_FOLDER, Drive};
 use crate::http_utils::sha1_hex;
 
 const FOLDER_TYPE: &str = "application/vnd.google-apps.folder";
@@ -86,7 +86,8 @@ impl Store {
         let id = path.rsplit('/').next().unwrap_or_default().to_string();
         match (method, path) {
             ("GET", "/drive/v3/files") => {
-                // Only the searches the launcher makes.
+                // Only the searches the launcher makes. Without this, Google finds nothing of it.
+                assert_eq!(query("spaces"), APP_FOLDER);
                 let q = query("q");
                 let parent = q.strip_prefix('\'').and_then(|q| q.split_once("' in parents")).expect("a parent").0.to_string();
                 let name = q.split_once("name = '").and_then(|(_, q)| q.split_once('\'')).map(|(name, _)| name.to_string());

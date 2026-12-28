@@ -20,12 +20,13 @@ tried and works, see the end, and can follow later.
 
 ## The cloud folder
 
-The launcher makes a normal folder that the user can see in Google Drive. It asks
-for the permission `drive.file`, which covers only files the launcher made itself.
-Google rates it "non-sensitive".
+The launcher keeps its files in `appDataFolder`, a hidden folder that Google has for
+each app. The user does not see them between their own files. The launcher asks for
+the permission `drive.appdata`, which covers only that folder. Google rates it
+"non-sensitive".
 
 ```
-Yaminabe Launcher/
+appDataFolder/
 ├── registry.json
 └── instances/<instance id>/
     ├── manifest-7.json
@@ -48,8 +49,13 @@ Yaminabe Launcher/
   count. Two computers uploading at once make two archives of one name, which only
   the ID tells apart.
 
-Google also has a hidden folder for app data. It is not used, as the user could
-neither see nor save their worlds there, and removing the app deletes it.
+Up to 1.7.4 it was a normal folder, `Yaminabe Launcher`. Google cannot move files from
+there into the hidden one, so after the new sign-in each instance is uploaded again.
+The old folder stays until the user deletes it.
+
+In return the user cannot take a world out in the browser, only with a launcher. If
+they remove the app from their Google Drive, or delete its hidden data in the settings
+there, the cloud's copies are gone. Those on the computers stay.
 
 ### registry.json
 

@@ -10,8 +10,8 @@ use tokio::time::timeout;
 use yaminabe_launcher_shared::error::Error;
 use crate::http_utils::rejected_status;
 
-/// Covers only the files this app made itself, not the rest of the user's Drive.
-const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+/// Covers only this app's own hidden folder, not the rest of the user's Drive.
+const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -133,8 +133,12 @@ pub(crate) async fn sign_in(
     result
 }
 
+fn allows_sync(scopes: &str) -> bool {
+    scopes.split(' ').any(|s| s == SCOPE)
+}
+
 fn lasting_sign_in(token: TokenResponse) -> Result<String, Error> {
-    if !token.scope.split(' ').any(|s| s == SCOPE) {
+    if !allows_sync(&token.scope) {
         return Err(Error::Auth("Google Drive access was not allowed. Sign in again and allow it.".into()));
     }
     token.refresh_token.ok_or_else(|| Error::Auth("Google sent no lasting sign-in. Try again.".into()))
@@ -245,6 +249,12 @@ pub(crate) async fn renew(http: &Client, client: &GoogleClient, refresh_token: &
         ("refresh_token", refresh_token),
     ])
     .await?;
+    // Up to 1.7.4 the sign-in was for a folder that the user could see.
+    if !token.scope.is_empty() && !allows_sync(&token.scope) {
+        return Err(Error::Auth(
+            "Cloud Sync now keeps its files in a hidden part of Google Drive. In Settings → Cloud Sync, sign out and in again to allow it.".into(),
+        ));
+    }
     Ok((token.access_token, Duration::from_secs(token.expires_in)))
 }
 
@@ -303,6 +313,12 @@ mod tests {
         };
         let (code, ()) = tokio::join!(launcher, browser);
         assert_eq!(code, "yes");
+    }
+
+    #[test]
+    fn a_sign_in_of_an_older_launcher_does_not_allow_the_sync() {
+        assert!(!allows_sync("https://www.googleapis.com/auth/drive.file"));
+        assert!(allows_sync("https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.appdata"));
     }
 
     #[test]
