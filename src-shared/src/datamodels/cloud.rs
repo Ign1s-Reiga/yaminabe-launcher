@@ -105,6 +105,8 @@ pub struct LaunchAnswers {
     pub keep: Option<SyncChoice>,
     /// To play although another computer seems to run or upload the instance.
     pub despite_others: bool,
+    /// That the game of [`LaunchQuestion::MaybeRunning`] is closed.
+    pub game_ended: bool,
     /// To play without the mods of [`LaunchQuestion::ModsMissing`].
     pub without_mods: bool,
 }
@@ -112,6 +114,9 @@ pub struct LaunchAnswers {
 /// What the user has to decide before a launch goes on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LaunchQuestion {
+    /// It cannot be told whether the instance's last game on this computer is over,
+    /// and a sync would read or replace its world.
+    MaybeRunning,
     /// Another computer seems to be running the instance.
     RunningElsewhere(RunningMarker),
     /// Another computer has begun to upload what it changed, and is not done.

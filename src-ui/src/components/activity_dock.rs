@@ -278,6 +278,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
             LaunchQuestion::UploadingElsewhere(marker) => {
                 format!("Not launched: {} has not finished uploading it.", marker.computer)
             }
+            LaunchQuestion::MaybeRunning => "Not launched: its last game may still be running.".to_string(),
             LaunchQuestion::ModsMissing(_) => {
                 "Not launched: mods are missing. You can add them in the instance's Mods tab.".to_string()
             }
@@ -376,6 +377,14 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                      download. If you keep this one, Google Drive holds the other until the next upload."
                 ),
                 conflict(id, cloud, answers).into_any(),
+            ),
+            LaunchQuestion::MaybeRunning => (
+                "Is the game closed?",
+                format!(
+                    "It cannot be told whether the last game of \"{name}\" still runs on this computer. Syncing or \
+                     playing it meanwhile can damage its worlds. Look for its window, and close it first."
+                ),
+                cancel_or(id, "It is closed, launch", LaunchAnswers { game_ended: true, ..answers }).into_any(),
             ),
             LaunchQuestion::ModsMissing(mods) => (
                 "Mods are missing",
