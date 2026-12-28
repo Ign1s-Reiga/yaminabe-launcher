@@ -39,7 +39,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use yaminabe_launcher_shared::error::Error;
 
-use super::Process;
+use super::{Process, STARTING};
 use super::relay::Allowed;
 use crate::bin_dir;
 use crate::commands::instance::LAUNCHER_DIR;
@@ -466,6 +466,7 @@ impl Container {
                 CapabilityCount: capabilities.len() as u32,
                 Reserved: 0,
             };
+            let starting = STARTING.lock().unwrap();
             for handle in io {
                 check_bool(SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?;
             }
@@ -487,11 +488,16 @@ impl Container {
             startup.lpAttributeList = attributes.list();
 
             let mut started: PROCESS_INFORMATION = std::mem::zeroed();
-            check_bool(CreateProcessW(
+            let created = check_bool(CreateProcessW(
                 null(), wide(line).as_mut_ptr(), null(), null(), 1,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                 environment.as_ptr().cast(), wide(dir).as_ptr(), &startup.StartupInfo, &mut started,
-            ))?;
+            ));
+            for handle in io {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+            drop(starting);
+            created?;
             let process = OwnedHandle::from_raw_handle(started.hProcess);
             let thread = OwnedHandle::from_raw_handle(started.hThread);
             // Before its first instruction.
