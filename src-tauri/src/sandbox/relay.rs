@@ -1,25 +1,41 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use log::warn;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use yaminabe_launcher_shared::datamodels::STRICT_DOMAINS;
 
 const TIME_LIMIT: Duration = Duration::from_secs(15);
 
 /// Longer than any request, which names one domain at most.
 const LONGEST_REQUEST: usize = 300;
 
+/// Longer than the head of any HTTP request that the game makes.
+const LONGEST_HEAD: usize = 64 * 1024;
+
+/// How closely the relay looks at what the game sends to an address. Many sites
+/// can be behind one address, and only what is sent tells which one is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Check {
+    /// The user allowed the address itself.
+    Nothing,
+    /// Of a domain of the user's, so the game's own protocol is fine as well.
+    NamedSite,
+    /// Of a domain that every game may use, which is only for the web.
+    WebOnly,
+}
+
 /// What one sandboxed game may connect to. The sandbox refuses it every direct
 /// connection, so it has to ask here.
 pub struct Allowed {
     domains: Vec<String>,
     /// The addresses of allowed domains, as told to the game, which then connects
-    /// by address. shortcut: another site behind the same address can be reached
-    /// too, compare the name in the TLS greeting when that matters.
-    addresses: Mutex<HashSet<IpAddr>>,
+    /// by address.
+    addresses: Mutex<HashMap<IpAddr, Check>>,
 }
 
 impl Allowed {
@@ -28,17 +44,25 @@ impl Allowed {
     }
 
     fn has_domain(&self, host: &str) -> bool {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        self.domains.iter().any(|domain| {
-            host.strip_suffix(domain.as_str()).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-        })
+        is_below(host, self.domains.iter().map(String::as_str))
     }
 
-    /// An address in the user's own network only if they named it themselves, as an
-    /// allowed domain could be made to lead there.
-    fn has_address(&self, address: IpAddr) -> bool {
-        self.domains.contains(&address.to_string())
-            || (is_public(address) && self.addresses.lock().unwrap().contains(&address))
+    /// How to check what is sent to `address`, or `None` if it is refused. One in the
+    /// user's own network is allowed only if they named it themselves, as an allowed
+    /// domain could be made to lead there.
+    fn check_of(&self, address: IpAddr) -> Option<Check> {
+        if self.domains.contains(&address.to_string()) {
+            return Some(Check::Nothing);
+        }
+        self.addresses.lock().unwrap().get(&address).copied().filter(|_| is_public(address))
+    }
+
+    /// Note that `address` belongs to the allowed domain `host`.
+    fn allow_address(&self, address: IpAddr, host: &str) {
+        let check = if is_below(host, STRICT_DOMAINS) { Check::WebOnly } else { Check::NamedSite };
+        let mut addresses = self.addresses.lock().unwrap();
+        let known = addresses.entry(address).or_insert(check);
+        *known = check.min(*known);
     }
 
     async fn resolve(&self, host: &str) -> Option<IpAddr> {
@@ -49,7 +73,7 @@ impl Allowed {
         let mut found: Vec<IpAddr> = found.map(|address| address.ip()).filter(|address| is_public(*address)).collect();
         found.sort_by_key(IpAddr::is_ipv6);
         let address = *found.first()?;
-        self.addresses.lock().unwrap().insert(address);
+        self.allow_address(address, host);
         Some(address)
     }
 
@@ -66,8 +90,8 @@ impl Allowed {
                 game.flush().await
             }
             Some(("connect", to)) => {
-                let to = to.parse::<SocketAddr>().ok().filter(|to| self.has_address(to.ip()));
-                let Some(to) = to else {
+                let to = to.parse::<SocketAddr>().ok().and_then(|to| Some((to, self.check_of(to.ip())?)));
+                let Some((to, check)) = to else {
                     warn!("refused a sandboxed game: {request}");
                     return game.write_all(b"no\n").await;
                 };
@@ -76,26 +100,198 @@ impl Allowed {
                 game.write_all(b"ok\n").await?;
                 let server = tokio::time::timeout(TIME_LIMIT, TcpStream::connect(to)).await??;
                 server.set_nodelay(true)?;
-                pass_on(game, server).await
+                self.pass_on(game, server, check).await
             }
             _ => Ok(()),
         }
     }
+
+    /// Until the server is done, or the game asks for another site. The game being
+    /// done only tells the server so.
+    async fn pass_on(
+        &self, game: impl AsyncRead + AsyncWrite + Unpin, server: TcpStream, check: Check,
+    ) -> std::io::Result<()> {
+        let (from_game, mut to_game) = tokio::io::split(game);
+        let (mut from_server, mut to_server) = server.into_split();
+        let upload = async {
+            if let Err(e) = self.upload(BufReader::new(from_game), &mut to_server, check).await
+                && e.kind() == ErrorKind::PermissionDenied
+            {
+                return e;
+            }
+            to_server.shutdown().await.ok();
+            std::future::pending().await
+        };
+        tokio::select! {
+            refused = upload => {
+                warn!("refused a sandboxed game: {refused}");
+                Err(refused)
+            }
+            done = tokio::io::copy(&mut from_server, &mut to_game) => done.map(|_| ()),
+        }
+    }
+
+    /// Pass on what the game sends, if it is meant for an allowed site. That is told
+    /// by its first bytes, which name the site in both TLS and HTTP.
+    /// shortcut: inside TLS another site can be asked for, which CDNs commonly turn
+    /// down. Seeing that would take a certificate of the launcher's own.
+    async fn upload(
+        &self, mut from: impl AsyncBufRead + Unpin, to: &mut (impl AsyncWrite + Unpin), check: Check,
+    ) -> std::io::Result<()> {
+        if check != Check::Nothing {
+            let mut start = vec![from.read_u8().await?];
+            // No text starts like this, but a binary protocol such as Minecraft's does.
+            if start[0] < 0x80 {
+                start.push(from.read_u8().await?);
+            }
+            if start[0] >= 0x80 || start[1] == 0 {
+                if check == Check::WebOnly {
+                    return Err(refused("not a web connection"));
+                }
+            } else if start == [0x16, 3] {
+                start.resize(5, 0);
+                from.read_exact(&mut start[2..]).await?;
+                let length = u16::from_be_bytes([start[3], start[4]]) as usize;
+                start.resize(5 + length, 0);
+                from.read_exact(&mut start[5..]).await?;
+                match server_name(&start[5..]) {
+                    Some(host) if self.has_domain(host) => {}
+                    host => return Err(refused(&format!("a TLS connection to {}", host.unwrap_or("an unnamed site")))),
+                }
+            } else {
+                return self.upload_request(start, from, to).await;
+            }
+            to.write_all(&start).await?;
+        }
+        tokio::io::copy(&mut from, to).await.map(|_| ())
+    }
+
+    /// Pass on one HTTP request, and no other after it, which could be for another site.
+    async fn upload_request(
+        &self, mut head: Vec<u8>, mut from: impl AsyncBufRead + Unpin, to: &mut (impl AsyncWrite + Unpin),
+    ) -> std::io::Result<()> {
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() >= LONGEST_HEAD {
+                return Err(refused("no HTTP request"));
+            }
+            head.push(from.read_u8().await?);
+        }
+        let request = std::str::from_utf8(&head).ok().and_then(Request::parse).ok_or_else(|| refused("no plain HTTP request"))?;
+        if !self.has_domain(&request.host) {
+            return Err(refused(&format!("an HTTP request to {}", request.host)));
+        }
+        to.write_all(request.head.as_bytes()).await?;
+        tokio::io::copy(&mut (&mut from).take(request.length), to).await?;
+        tokio::io::copy(&mut from, &mut tokio::io::sink()).await.map(|_| ())
+    }
 }
 
-/// Until the server is done. The game being done only tells the server so.
-async fn pass_on(game: impl AsyncRead + AsyncWrite + Unpin, server: TcpStream) -> std::io::Result<()> {
-    let (mut from_game, mut to_game) = tokio::io::split(game);
-    let (mut from_server, mut to_server) = server.into_split();
-    let upload = async {
-        tokio::io::copy(&mut from_game, &mut to_server).await.ok();
-        to_server.shutdown().await.ok();
-        std::future::pending::<()>().await
-    };
-    tokio::select! {
-        () = upload => Ok(()),
-        done = tokio::io::copy(&mut from_server, &mut to_game) => done.map(|_| ()),
+fn refused(what: &str) -> std::io::Error {
+    std::io::Error::new(ErrorKind::PermissionDenied, what)
+}
+
+/// Whether `host` is one of `domains` or below one.
+fn is_below<'a>(host: &str, domains: impl IntoIterator<Item = &'a str>) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    domains.into_iter().any(|domain| {
+        host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
+}
+
+/// An HTTP request of the game.
+struct Request {
+    host: String,
+    /// The length of what follows the head.
+    length: u64,
+    /// Its head, changed to ask the server to close the connection after its answer.
+    head: String,
+}
+
+impl Request {
+    /// `None` for anything that a server could read in another way than this does.
+    fn parse(head: &str) -> Option<Self> {
+        let mut lines = head.strip_suffix("\r\n\r\n")?.split("\r\n");
+        let first = lines.next()?;
+        let mut words = first.split(' ');
+        let (method, path, version) = (words.next()?, words.next()?, words.next()?);
+        let is_request = !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase()) && path.starts_with('/')
+            && ["HTTP/1.0", "HTTP/1.1"].contains(&version) && words.next().is_none();
+        if !is_request || head.replace("\r\n", "").contains(|c: char| c.is_control() && c != '\t') {
+            return None;
+        }
+        let (mut host, mut length, mut kept) = (None, None, format!("{first}\r\n"));
+        for line in lines {
+            let (name, value) = line.split_once(':')?;
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                return None;
+            }
+            let value = value.trim();
+            let is_second = match name.to_ascii_lowercase().as_str() {
+                "host" => host.replace(value.split(':').next()?.to_string()).is_some(),
+                "content-length" if value.bytes().all(|b| b.is_ascii_digit()) => length.replace(value.parse().ok()?).is_some(),
+                "content-length" | "transfer-encoding" => return None,
+                "connection" | "keep-alive" | "proxy-connection" | "upgrade" | "http2-settings" => continue,
+                _ => false,
+            };
+            if is_second {
+                return None;
+            }
+            kept.push_str(&format!("{line}\r\n"));
+        }
+        Some(Self { host: host?, length: length.unwrap_or(0), head: format!("{kept}Connection: close\r\n\r\n") })
     }
+}
+
+/// Takes a message of TLS apart.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(length)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    /// What follows its own length, a number of `size` bytes.
+    fn sized(&mut self, size: usize) -> Option<Fields<'a>> {
+        let length = self.take(size)?.iter().fold(0, |length, byte| length << 8 | *byte as usize);
+        self.take(length).map(Fields)
+    }
+}
+
+/// The site that a TLS greeting asks for. `None` if it does not say, or if it may
+/// carry a hidden second name (ECH, type 0xfe0d).
+fn server_name(greeting: &[u8]) -> Option<&str> {
+    let mut message = Fields(greeting);
+    if message.take(1)? != [1] {
+        return None;
+    }
+    let mut hello = message.sized(3)?;
+    // The version and random bytes, then the session, the ciphers and compressions.
+    hello.take(34)?;
+    hello.sized(1)?;
+    hello.sized(2)?;
+    hello.sized(1)?;
+    let mut extensions = hello.sized(2)?;
+    let mut name = None;
+    while !extensions.0.is_empty() {
+        let kind = extensions.take(2)?;
+        let mut value = extensions.sized(2)?;
+        if kind == [0xfe, 0x0d] || (kind == [0, 0] && name.is_some()) {
+            return None;
+        }
+        if kind == [0, 0] {
+            let mut names = value.sized(2)?;
+            if names.take(1)? != [0] {
+                return None;
+            }
+            name = std::str::from_utf8(names.sized(2)?.0).ok();
+            if !names.0.is_empty() {
+                return None;
+            }
+        }
+    }
+    name
 }
 
 async fn read_line(from: &mut (impl AsyncRead + Unpin)) -> std::io::Result<String> {
@@ -154,13 +350,14 @@ mod tests {
     fn an_address_needs_an_allowed_domain_and_the_own_network_the_users_word() {
         let allowed = allowed(&["example.org", "192.168.1.5"]);
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
-        assert!(!allowed.has_address(ip("93.184.216.34")));
+        assert_eq!(allowed.check_of(ip("93.184.216.34")), None);
         for address in ["93.184.216.34", "10.0.0.1", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:10.0.0.1"] {
-            allowed.addresses.lock().unwrap().insert(ip(address));
+            allowed.allow_address(ip(address), "example.org");
         }
-        assert!(allowed.has_address(ip("93.184.216.34")) && allowed.has_address(ip("192.168.1.5")));
+        assert_eq!(allowed.check_of(ip("93.184.216.34")), Some(Check::NamedSite));
+        assert_eq!(allowed.check_of(ip("192.168.1.5")), Some(Check::Nothing));
         for address in ["10.0.0.1", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:10.0.0.1", "192.168.1.6"] {
-            assert!(!allowed.has_address(ip(address)), "{address}");
+            assert_eq!(allowed.check_of(ip(address)), None, "{address}");
         }
     }
 
@@ -171,6 +368,70 @@ mod tests {
         assert_eq!(answer(&allowed, "connect 93.184.216.34:443\n").await, "no\n");
         assert_eq!(answer(&allowed, "connect nonsense\n").await, "no\n");
         assert_eq!(answer(&allowed, &"x".repeat(400)).await, "");
+    }
+
+    /// A TLS greeting with these extensions, as `(type, value)`.
+    fn greeting(extensions: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let sized = |bytes: Vec<u8>| [&(bytes.len() as u16).to_be_bytes()[..], &bytes].concat();
+        let extensions = extensions.iter().flat_map(|(kind, value)| [kind.to_be_bytes().to_vec(), sized(value.clone())].concat());
+        let hello = [vec![3; 34], vec![0], vec![0, 2, 1, 1], vec![1, 0], sized(extensions.collect())].concat();
+        [vec![0x16, 3, 1], sized([vec![1, 0], sized(hello)].concat())].concat()
+    }
+
+    fn named(host: &str) -> (u16, Vec<u8>) {
+        let length = host.len() as u16;
+        (0, [&(length + 3).to_be_bytes()[..], &[0], &length.to_be_bytes(), host.as_bytes()].concat())
+    }
+
+    /// What reaches the server of what a game sends, or `None` if it is refused.
+    async fn uploaded(check: Check, sent: &[u8]) -> Option<Vec<u8>> {
+        let mut received = Vec::new();
+        match allowed(&["mojang.com", "example.org"]).upload(sent, &mut received, check).await {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                assert!(received.is_empty());
+                None
+            }
+            _ => Some(received),
+        }
+    }
+
+    #[tokio::test]
+    async fn another_site_behind_an_allowed_address_is_refused() {
+        let allowed = [greeting(&[(10, vec![1]), named("api.mojang.com")]), b"more".to_vec()].concat();
+        assert_eq!(uploaded(Check::WebOnly, &allowed).await, Some(allowed));
+        for refused in [
+            greeting(&[named("evil.net")]), greeting(&[]), greeting(&[named("mojang.com"), named("evil.net")]),
+            greeting(&[named("mojang.com"), (0xfe0d, vec![1])]), vec![0x16, 3, 1, 0, 2, 1, 0],
+        ] {
+            assert_eq!(uploaded(Check::NamedSite, &refused).await, None, "{refused:?}");
+        }
+
+        let sent = b"POST /a HTTP/1.1\r\nHost: mojang.com:80\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nhiGET / HTTP/1.1\r\nHost: evil.net\r\n\r\n";
+        let passed = b"POST /a HTTP/1.1\r\nHost: mojang.com:80\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+        assert_eq!(uploaded(Check::WebOnly, sent).await.as_deref(), Some(&passed[..]));
+        for refused in [
+            "GET / HTTP/1.1\r\nHost: evil.net\r\n\r\n", "GET / HTTP/1.1\r\n\r\n", "GET http://evil.net/ HTTP/1.1\r\nHost: mojang.com\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: mojang.com\r\nHost: evil.net\r\n\r\n", "\r\nGET / HTTP/1.1\r\nHost: evil.net\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: mojang.com\r\n Host: evil.net\r\n\r\n", "GET / HTTP/1.1\r\nHost: mojang.com\nHost: evil.net\r\n\r\n",
+            "POST / HTTP/1.1\r\nHost: mojang.com\r\nTransfer-Encoding: chunked\r\n\r\n", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+        ] {
+            assert_eq!(uploaded(Check::WebOnly, refused.as_bytes()).await, None, "{refused:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_games_own_protocol_needs_a_domain_of_the_users() {
+        let joining = b"\x20\x00\xff\x05\x18play.example.org";
+        assert_eq!(uploaded(Check::NamedSite, joining).await.as_deref(), Some(&joining[..]));
+        assert_eq!(uploaded(Check::WebOnly, joining).await, None);
+        // The ping of the first versions is this one byte.
+        assert_eq!(uploaded(Check::NamedSite, b"\xfe").await.as_deref(), Some(&b"\xfe"[..]));
+        let allowed = allowed(&["mojang.com", "example.org"]);
+        let shared: IpAddr = "93.184.216.34".parse().unwrap();
+        allowed.allow_address(shared, "api.mojang.com");
+        assert_eq!(allowed.check_of(shared), Some(Check::WebOnly));
+        allowed.allow_address(shared, "play.example.org");
+        assert_eq!(allowed.check_of(shared), Some(Check::NamedSite));
     }
 
     #[tokio::test]

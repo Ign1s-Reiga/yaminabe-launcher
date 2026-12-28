@@ -53,7 +53,11 @@ so none of them outlives the game or the launcher.
   of the boundary.
 - **Strict and Custom:** the container gets no network at all. The helper library sends
   Java's connections through a pipe to the launcher (`relay.rs`), which resolves the
-  name and decides. A mod that goes around the library reaches nothing.
+  name and decides. A mod that goes around the library reaches nothing. As many sites
+  can share an address, the relay also reads the site's name in what is sent first, in
+  TLS or HTTP. It cannot see into TLS, where a mod could still ask for another site of
+  the same CDN. CDNs commonly turn that down. Text protocols other than HTTP are
+  refused, except to an address that the user entered.
 - **Handle checks:** containers end a program that uses an invalid handle. NVIDIA's
   OpenGL driver does, so this check is switched off, as it is for any normal program.
 
