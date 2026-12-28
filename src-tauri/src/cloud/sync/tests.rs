@@ -575,6 +575,23 @@ async fn a_new_instance_gets_its_modpack_first_and_then_the_clouds_files_over_it
 }
 
 #[tokio::test]
+async fn a_mod_turned_off_after_another_computer_left_out_the_mods_is_no_change() {
+    let fake = FakeDrive::start().await;
+    let (desktop, laptop) = in_step("mods-left-out", &fake).await;
+    desktop.write(".launcher/modlist.json", "[]");
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+    SyncState::save_settings(&desktop.0, None, Some(vec!["saves".into()])).unwrap();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
+
+    laptop.write(".launcher/modlist.json", "[ ]");
+    desktop.write("saves/World/level.dat", "day 2");
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded, "not a conflict");
+}
+
+#[tokio::test]
 async fn files_beside_the_folders_are_synced_without_choosing_them() {
     let fake = FakeDrive::start().await;
     let (desktop, laptop) = in_step("files", &fake).await;
