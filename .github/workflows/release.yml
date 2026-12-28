@@ -5,11 +5,13 @@ name: Release
 # GitHub Release. Installed launchers read `releases/latest/download/latest.json`,
 # so an update reaches them only once the draft is published, and published as a
 # full release: GitHub's "latest" skips pre-releases, so one marked as such is
-# never offered. Can also be run by hand from the Actions tab, which builds an
+# never offered. A version such as `2.0.0-beta.1` is drafted as a pre-release. An
+# msi cannot have such a version, so `bundle.windows.wix.version` in
+# tauri.conf.json gives it a plain one. Can also be run by hand from the Actions tab, which builds an
 # unsigned installer as an artifact and drafts nothing.
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
   workflow_dispatch:
 
 concurrency:
@@ -197,7 +199,7 @@ jobs:
       # and before any installed launcher is offered it.
       #
       # Its body is GitHub's generated notes, the pull requests merged since the
-      # previous version's tag. Given no start, GitHub counts from the previous
+      # previous full version's tag. Given no start, GitHub counts from the previous
       # release instead, and with none published it would list every one.
       - name: Draft the release
         if: github.ref_type == 'tag'
@@ -208,8 +210,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           since=()
-          if previous=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null); then
+          if previous=$(git describe --tags --abbrev=0 --exclude '*-*' "$GITHUB_REF_NAME^" 2>/dev/null); then
             since=(--notes-start-tag "$previous")
+          fi
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            since+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" \
             target/release/bundle/msi/*.msi \
