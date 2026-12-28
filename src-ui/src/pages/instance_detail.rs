@@ -1,4 +1,4 @@
-use crate::components::instance_sync::InstanceSyncSection;
+use crate::components::instance_sync::{InstanceSync, InstanceSyncSection, SyncNowButton};
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::pack_backup::PackBackupSection;
@@ -107,6 +107,8 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
         instance_id.with_value(|id| registry.map_by_id(id, |r| r.status.is_active())).unwrap_or(false)
     });
 
+    let sync = InstanceSync::new(instance.id.clone());
+
     let java_installs = LocalResource::new(|| async move {
         ipc::call_noargs::<Vec<JavaInstall>>("get_java_installs").await.unwrap_or_default()
     });
@@ -178,6 +180,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
         <div class=header_strip style=header_bg></div>
         <InstanceDetailHeader instance_name=instance_name meta_text=meta_text>
             <OpenInFileManager instance_id=instance_id.get_value() />
+            <SyncNowButton sync=sync running=is_running />
             <SplitPlayButton
                 dropdown_open=dropdown_open
                 launch_mode=launch_mode
@@ -333,7 +336,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
             // Outside the form, as each change is saved at once.
             <PackBackupSection instance_id=instance_id.get_value() />
             <SettingsSection id="cloud-sync" heading="Cloud Sync">
-                <InstanceSyncSection instance_id=instance_id.get_value() />
+                <InstanceSyncSection sync=sync />
             </SettingsSection>
         </Show>
 

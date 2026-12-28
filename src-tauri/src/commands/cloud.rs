@@ -173,22 +173,33 @@ pub fn set_sync_excluded(folders: Vec<String>, state: State<'_, AppState>) -> Re
     state.change_settings(|settings| settings.sync_excluded = folders.into())
 }
 
-/// Bring an instance and its copy in Google Drive in step. If both have changed,
-/// nothing happens until it is called again with the user's choice in `keep`.
+/// Bring an instance and its copy in Google Drive in step. The activity dock shows how
+/// it ends, so only a sync that cannot begin is an error here. If both have changed,
+/// nothing happens but returning the cloud's versions, until it is called again with
+/// the user's choice in `keep`.
 #[tauri::command]
 pub async fn sync_instance(
     app: AppHandle,
     id: String,
     keep: Option<SyncChoice>,
     state: State<'_, AppState>,
-) -> Result<SyncOutcome, Error> {
+) -> Result<Vec<CloudInstance>, Error> {
     let _activity = state.claim(&id, InstanceActivity::Syncing)?;
-    let drive = state.drive()?;
     let dir = state.instance_dir(&id)?;
-    let cloud = CloudFolder::open(&drive).await?;
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
-    let job = Job { app: &app, id: &id, name: &name };
-    InstanceSync { job, state: &state, dir: &dir }.run(&cloud, keep.as_ref(), None).await
+    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
+    sync.job.step("Checking for changes");
+    let outcome = async {
+        let drive = state.drive()?;
+        let cloud = CloudFolder::open(&drive).await?;
+        sync.run(&cloud, keep.as_ref(), None).await
+    }
+    .await;
+    sync.end(&outcome);
+    Ok(match outcome {
+        Ok(SyncOutcome::Conflict(cloud)) => cloud,
+        _ => Vec::new(),
+    })
 }
 
 /// Get an instance ready to launch: if it is synced, download what is newer in
