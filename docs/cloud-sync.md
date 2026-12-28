@@ -14,7 +14,8 @@ tried and works, see the end, and can follow later.
 - **Instance page:** a "Sync now" button left of the play button, while the instance
   is synced. If both sides have changed, a dialog asks which one to keep.
 - **Instance → Settings:** a sync switch, a checkbox with its size for each
-  folder, and when it was last synced.
+  folder, and when it was last synced. All folders that are not among the usual ones
+  are in the group "Other folders and files", and both groups have a box for all.
 - **Library → Cloud:** instances that are only in the cloud, each with a "Sync"
   button that brings it to this computer and keeps it synced.
 - **Library:** a small sync state on each card.
