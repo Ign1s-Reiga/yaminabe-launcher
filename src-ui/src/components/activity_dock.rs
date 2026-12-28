@@ -345,6 +345,12 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
         }
     };
     move || held.get().map(|(id, name, question, answers)| {
+        // By the time of these two the chosen version is here. Asked for again, it
+        // would keep a launch without a connection from going on.
+        let answers = match question {
+            LaunchQuestion::ModsMissing(_) | LaunchQuestion::PackMissing => LaunchAnswers { keep: None, ..answers },
+            _ => answers,
+        };
         let (heading, about, answers) = match question {
             LaunchQuestion::RunningElsewhere(marker) => (
                 "Running on another computer",
