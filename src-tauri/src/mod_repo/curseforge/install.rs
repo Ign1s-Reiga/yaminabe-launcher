@@ -278,7 +278,7 @@ impl Pack {
         if !task.keeps_mods() {
             record_overrides(task.dir, &shipped_overrides)?;
         }
-        overrides.extract(task.dir, keep, backup)?;
+        overrides.extract(task.dir, keep, backup, &[])?;
         Ok(Self { manifest, shipped_overrides, kept_overrides, game })
     }
 }

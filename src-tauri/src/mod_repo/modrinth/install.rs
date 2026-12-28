@@ -82,7 +82,7 @@ impl PackSite for Modrinth {
         // match — so extracting first would let the stock jar overwrite a patched
         // one the pack deliberately ships.
         job.step("Extracting files");
-        pack.overrides().extract(dir, task.keep, None)?;
+        pack.overrides().extract(dir, task.keep, None, &synced.paths)?;
 
         job.step("Finalizing");
         let mut entries: Vec<ModListEntry> = synced.entries.into_iter().map(|(_, entry)| entry).collect();
@@ -158,13 +158,13 @@ impl PackSite for Modrinth {
         // Only now that the new files are down: a failure before this point leaves
         // the old instance intact rather than stripped of mods it still lists.
         // Before the overrides, which may put a folder where a dropped file was.
-        let installed_paths = with_overrides(synced.paths, &pack.shipped_overrides);
+        let installed_paths = with_overrides(synced.paths.clone(), &pack.shipped_overrides);
         let mut recorded = remove_dropped(dir, &installed_before, installed_paths, &claimed, &synced.kept);
         // They are the pack's too, for an upgrade after they are no longer synced.
         recorded.append(&mut pack.kept);
 
         job.step("Extracting files");
-        let extracted = pack.overrides().extract(dir, task.keep, Some(&backup));
+        let extracted = pack.overrides().extract(dir, task.keep, Some(&backup), &synced.paths);
         keep_off();
         extracted?;
 
