@@ -2,6 +2,7 @@ use crate::components::instance_sync::{InstanceSync, InstanceSyncSection, SyncNo
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::pack_backup::PackBackupSection;
+use crate::components::sandbox::SandboxSection;
 use crate::components::pack_description::PackDescription;
 use crate::components::activity_dock::RunningRegistry;
 use crate::components::card::managed_notice_card::ManagedNoticeCard;
@@ -114,6 +115,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     });
 
     let sync = InstanceSync::new(instance.id.clone());
+    let sandbox = RwSignal::new(instance.sandbox.clone());
 
     let java_installs = LocalResource::new(|| async move {
         ipc::call_noargs::<Vec<JavaInstall>>("get_java_installs").await.unwrap_or_default()
@@ -352,6 +354,9 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
             </form>
             // Outside the form, as each change is saved at once.
             <PackBackupSection instance_id=instance_id.get_value() />
+            <SettingsSection id="sandbox" heading="Sandbox">
+                <SandboxSection instance_id=instance_id.get_value() settings=sandbox />
+            </SettingsSection>
             <SettingsSection id="cloud-sync" heading="Cloud Sync">
                 <InstanceSyncSection sync=sync />
             </SettingsSection>
