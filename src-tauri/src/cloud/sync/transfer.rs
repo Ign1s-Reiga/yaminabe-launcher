@@ -136,7 +136,14 @@ impl Transfer<'_> {
                 continue;
             };
             if state.synced.as_ref().and_then(|s| s.unchanged(&path, current)) == Some(archive) {
-                fingerprints.set(&path, current.get(&path).cloned());
+                let fingerprint = if path == LAUNCHER_DIR {
+                    // Another computer may have begun or stopped to sync the mods, and
+                    // so whether the records of them count.
+                    Some(fingerprints::of_records(self.dir, folders.has("mods"))?)
+                } else {
+                    current.get(&path).cloned()
+                };
+                fingerprints.set(&path, fingerprint);
                 continue;
             }
             self.download_path(archive).await?;
