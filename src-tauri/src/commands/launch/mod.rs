@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use log::info;
 use tauri::{AppHandle, Emitter, State};
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode};
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, NetworkLevel};
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::{LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
 use yaminabe_launcher_shared::datamodels::ClientManifest;
@@ -21,6 +21,7 @@ use crate::commands::instance::instance_meta_file;
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
 use crate::job::Job;
+use crate::sandbox::{Process, Sandbox, remember_links, remove_new_links};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -287,7 +288,20 @@ async fn run_launch(
     let game_dir = PathBuf::from(&instance_location);
     std::fs::create_dir_all(&game_dir)?;
     let game_dir_str = game_dir.to_string_lossy().into_owned();
-    let natives_str = if native_dirs.is_empty() {
+    let sandbox = match instance_meta.as_ref().filter(|meta| meta.sandbox.enabled) {
+        Some(meta) => match prepare_sandbox(meta, &game_dir, &java, |line| log!(line)) {
+            Ok(sandbox) => Some(sandbox),
+            // Never without it, as the user counts on it.
+            Err(e) => fail!(Error::ChildProcess(format!(
+                "the sandbox could not be set up, so the game was not started. {e}"
+            ))),
+        },
+        None => None,
+    };
+    let natives_str = if let Some(sandbox) = sandbox.as_ref().filter(|_| native_dirs.is_empty()) {
+        // Newer versions unpack their libraries there themselves.
+        sandbox.temp_dir().to_string_lossy().into_owned()
+    } else if native_dirs.is_empty() {
         natives_dir.to_string_lossy().into_owned()
     } else {
         native_dirs.join(if cfg!(windows) { ";" } else { ":" })
@@ -372,7 +386,24 @@ async fn run_launch(
             marker.computer
         )));
     }
-    spawn_and_drain(&java, &launch_args, &game_dir, &app_handle, &instance_id, &state, running_here).await
+    spawn_and_drain(sandbox, &java, &launch_args, &game_dir, &app_handle, &instance_id, &state, running_here).await
+}
+
+/// Set up the sandbox that `meta`'s game is to run in, and tell in its log what applies.
+fn prepare_sandbox(
+    meta: &InstanceMeta, game_dir: &Path, java: &str, log: impl Fn(String),
+) -> Result<Sandbox, Error> {
+    let network = match meta.sandbox.network {
+        NetworkLevel::Standard => "the internet",
+        NetworkLevel::Strict => "only what the game and mod loaders need",
+        NetworkLevel::Custom => "only what the game and mod loaders need, and your domains",
+    };
+    log(format!("Sandbox: on. The game can write only to its own folder, and connect to {network}."));
+    let sandbox = Sandbox::for_game(&meta.id, game_dir, java, &meta.sandbox)?;
+    for link in remember_links(game_dir)? {
+        log(format!("Sandbox: {} is a link to another folder, which the game cannot open.", link.display()));
+    }
+    Ok(sandbox)
 }
 
 /// Record in the instance's `meta_file` that it was played at `played_at`. Read
@@ -579,6 +610,7 @@ fn split_jvm_args(args: &str) -> Vec<String> {
 /// `instance_activity` (flipping the entry to `Running`) so `kill_instance` can
 /// find it, and emits the terminal `done` line.
 async fn spawn_and_drain(
+    sandbox: Option<Sandbox>,
     java: &str,
     launch_args: &[String],
     game_dir: &Path,
@@ -589,27 +621,19 @@ async fn spawn_and_drain(
 ) -> Result<(), Error> {
     emit_log(app, instance_id, "Starting process...");
 
-    let mut cmd = tokio::process::Command::new(java);
-    cmd.args(launch_args);
-    cmd.current_dir(game_dir);
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    // CREATE_NO_WINDOW = 0x08000000 — suppress the console window that `java.exe`
-    // (a console subsystem binary) would otherwise pop up when launched from a
-    // GUI parent. Redirected stdio still works, unlike javaw.
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let err = Error::ChildProcess(format!("spawning Java process: {e}"));
+    let started = match &sandbox {
+        Some(sandbox) => sandbox.spawn(java, launch_args, game_dir),
+        None => spawn_unsandboxed(java, launch_args, game_dir),
+    };
+    let process = match started {
+        Ok(process) => process,
+        Err(err) => {
             running_here.end().await;
             emit_fail(app, instance_id, err.to_string());
             return Err(err);
         }
     };
-    if let Some(pid) = child.id() {
+    if let Some(pid) = process.pid {
         state.instance_activity.lock().unwrap().insert(instance_id.to_string(), InstanceActivity::Running(pid));
         // Frontend gates its Stop control on this event — without it, a click
         // during the preparation phase would reach kill_instance before a PID
@@ -626,22 +650,22 @@ async fn spawn_and_drain(
             }).ok();
         }
     };
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let t1 = tokio::spawn(drain(stdout, false, emit_to(instance_id.to_string())));
-    let t2 = tokio::spawn(drain(stderr, true, emit_to(instance_id.to_string())));
+    let t1 = tokio::spawn(drain(process.stdout, false, emit_to(instance_id.to_string())));
+    let t2 = tokio::spawn(drain(process.stderr, true, emit_to(instance_id.to_string())));
 
-    let status = child.wait().await?;
+    let exit_code = process.exit.await?;
+    if let Err(e) = remove_new_links(game_dir) {
+        emit_log(app, instance_id, format!("warning: could not check what the sandboxed game left: {e}"));
+    }
     // Before the page shows the game as ended and offers to launch it again.
     running_here.end().await;
     // The active-launches entry is cleared by launch_instance's guard on return.
     t1.await.ok();
     t2.await.ok();
 
-    let exit_code = status.code().unwrap_or(-1);
     emit_log(app, instance_id, format!("Process exited with code {exit_code}."));
 
-    if !status.success() {
+    if exit_code != 0 {
         let crash_dir = game_dir.join("crash-reports");
         if let Ok(entries) = std::fs::read_dir(&crash_dir) {
             let mut reports: Vec<std::fs::DirEntry> = entries
@@ -661,8 +685,28 @@ async fn spawn_and_drain(
     }
 
     emit_done(app, instance_id, format!("Done (exit code {exit_code})"));
-    info!("Instance {instance_id} exited: {status}");
+    info!("Instance {instance_id} exited with code {exit_code}");
     Ok(())
+}
+
+fn spawn_unsandboxed(java: &str, args: &[String], dir: &Path) -> Result<Process, Error> {
+    let mut cmd = tokio::process::Command::new(java);
+    cmd.args(args);
+    cmd.current_dir(dir);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    // CREATE_NO_WINDOW = 0x08000000 — suppress the console window that `java.exe`
+    // (a console subsystem binary) would otherwise pop up when launched from a
+    // GUI parent. Redirected stdio still works, unlike javaw.
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let mut child = cmd.spawn().map_err(|e| Error::ChildProcess(format!("spawning Java process: {e}")))?;
+    Ok(Process {
+        pid: child.id(),
+        stdout: child.stdout.take().unwrap(),
+        stderr: child.stderr.take().unwrap(),
+        exit: Box::pin(async move { Ok(child.wait().await?.code().unwrap_or(-1)) }),
+    })
 }
 
 pub fn now_ms() -> i64 {

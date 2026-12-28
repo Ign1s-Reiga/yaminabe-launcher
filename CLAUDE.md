@@ -5,10 +5,11 @@ Follow these rules to minimize unnecessary context usage and avoid scanning the 
 
 ## Architecture Overview
 
-**Yaminabe Launcher** is a Tauri 2.x desktop app for managing game modpacks. It uses a three-crate workspace:
+**Yaminabe Launcher** is a Tauri 2.x desktop app for managing game modpacks. It uses a four-crate workspace:
 
 - **`src-shared/`** — Wire types shared by both ends of the IPC boundary (no Tauri, no Leptos)
 - **`src-tauri/`** — Rust backend, Tauri window management, IPC commands (`#[tauri::command]`)
+- **`src-sandbox-agent/`** — Windows library that `src-tauri/build.rs` builds in, loaded into a sandboxed game's Java (see docs/sandbox.md)
 - **`src-ui/`** — Frontend compiled to WebAssembly via Trunk; uses the **Leptos 0.8** reactive framework in CSR mode
 
 ### Frontend Stack
@@ -40,6 +41,13 @@ src-tauri/src/
 ├── lib.rs                   # Tauri init, AppState, IPC handler registration
 ├── main.rs
 ├── archive.rs               # Pack / unpack one folder of an instance as .tar.gz
+├── sandbox/                 # Runs a game or an installer step sandboxed (see docs/sandbox.md)
+│   ├── mod.rs               # `Sandbox`: for_game / for_installer, spawn; `Process`
+│   ├── windows.rs           # `Container`: AppContainer, permissions, job, pipe
+│   ├── unsupported.rs       # `Container` of the systems without one
+│   ├── relay.rs             # `Allowed`: which domains a game may reach, and its connections
+│   ├── links.rs             # Removes the links that a sandboxed game left
+│   └── Probe.java           # Tests only: what a malicious mod would try
 ├── job.rs                   # `Job`: one instance's long work, shown in the activity dock
 ├── http_utils.rs            # Shared HTTP+sha1: download_resource,
 │                            # fetch_and_verify, verify_sha1, download_from_maven
@@ -157,6 +165,7 @@ src-ui/src/
 │   ├── open_in_file_manager.rs
 │   ├── pack_backup.rs       # Instance settings: put back what a modpack upgrade replaced
 │   ├── pack_description.rs  # Description tab: the modpack's page from its site
+│   ├── sandbox.rs           # Instance settings: sandbox switch, network level, own domains
 │   ├── pagination.rs        # Numeric pager with first/last/current ± 1 visible,
 │   │                        # ellipsis gaps elsewhere
 │   └── settings.rs          # SettingsSection / SettingsProp / SaveState scaffolding

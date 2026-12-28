@@ -7765,6 +7765,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "windows-native-keyring-store",
+ "windows-sys 0.61.2",
  "yaminabe-launcher-shared",
  "zip 8.6.0",
 ]
@@ -7795,6 +7796,13 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "yaminabe-launcher-shared",
+]
+
+[[package]]
+name = "yaminabe-sandbox-agent"
+version = "1.7.5"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

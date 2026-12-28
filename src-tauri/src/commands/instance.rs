@@ -8,7 +8,7 @@ use log::{info, warn};
 use tauri::State;
 use yaminabe_launcher_shared::datamodels::{
     DownloadSource, InstanceList, InstanceMeta, ModListEntry, ModState, ProjectFileTarget,
-    SkippedInstance,
+    SandboxSettings, SkippedInstance, clean_domain,
 };
 use yaminabe_launcher_shared::error::Error;
 use crate::job::Job;
@@ -566,6 +566,25 @@ pub fn save_instance_settings(
     write_json(instance_meta_file(&dir), &meta)
 }
 
+/// Whether this computer can run games in the sandbox.
+#[tauri::command(async)]
+pub fn is_sandbox_supported() -> bool {
+    crate::sandbox::is_supported()
+}
+
+/// Save how the instance's game is sandboxed, from its next launch on.
+#[tauri::command(async)]
+pub fn save_sandbox_settings(id: String, sandbox: SandboxSettings, state: State<'_, AppState>) -> Result<(), Error> {
+    if let Some(domain) = sandbox.domains.iter().find(|domain| clean_domain(domain).as_ref() != Some(*domain)) {
+        return Err(Error::Invalid(format!("'{domain}' is not a domain")));
+    }
+    let _no_sync = hold_off_sync(&state, &id)?;
+    let file = instance_meta_file(&state.instance_dir(&id)?);
+    let mut meta: InstanceMeta = read_json(&file)?;
+    meta.sandbox = sandbox;
+    write_json(&file, &meta)
+}
+
 #[tauri::command]
 pub fn delete_instance(id: String, state: State<'_, AppState>) -> Result<(), Error> {
     // Claim a Deleting slot atomically and hold it across removal, so a launch
@@ -574,6 +593,7 @@ pub fn delete_instance(id: String, state: State<'_, AppState>) -> Result<(), Err
     let _activity = state.claim(&id, InstanceActivity::Deleting)?;
     let dir = state.instance_dir(&id)?;
     std::fs::remove_dir_all(&dir)?;
+    crate::sandbox::delete_game_container(&id);
     info!("Deleted instance '{id}' at {}", dir.display());
     Ok(())
 }

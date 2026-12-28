@@ -58,5 +58,27 @@ fn main() {
         }
     }
     write_google_secret();
+    build_sandbox_agent();
     tauri_build::build()
+}
+
+/// Build the library that sandboxed games load, for `sandbox/windows.rs` to include.
+/// A Cargo of its own, in a folder of its own, as this one holds the lock of its.
+fn build_sandbox_agent() {
+    println!("cargo:rerun-if-changed=../src-sandbox-agent");
+    if std::env::var("CARGO_CFG_WINDOWS").is_err() {
+        return;
+    }
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let target = std::env::var("TARGET").unwrap();
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap())
+        .args(["build", "--release", "--locked", "--package", "yaminabe-sandbox-agent", "--target", &target])
+        .arg("--target-dir").arg(out.join("agent"))
+        // Meant for the launcher itself, such as Clippy's wrapper.
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .status().expect("cannot run Cargo for the sandbox agent");
+    assert!(status.success(), "the sandbox agent does not build");
+    let built = out.join("agent").join(target).join("release").join("yaminabe_sandbox_agent.dll");
+    std::fs::copy(built, out.join("sandbox_agent.dll")).expect("cannot copy the sandbox agent");
 }

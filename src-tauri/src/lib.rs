@@ -8,6 +8,7 @@ mod job;
 mod json;
 mod maven;
 mod mod_repo;
+mod sandbox;
 
 use crate::auth::{AccountStore, load_account_store};
 use crate::commands::auth::{
@@ -22,7 +23,7 @@ use crate::commands::cloud::{
 };
 use crate::commands::instance::{
     create_instance, delete_instance, find_instance_dir, get_instance_icon, get_instances, list_instance_mods,
-    save_instance_settings, toggle_state_instance_mod,
+    is_sandbox_supported, save_instance_settings, save_sandbox_settings, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
 use crate::commands::launch::{kill_instance, launch_instance};
@@ -148,8 +149,13 @@ impl AppState {
 
     /// Claim the instance `id` for `activity`, or fail while it is busy.
     pub fn claim(&self, id: &str, activity: InstanceActivity) -> Result<ActivityGuard, Error> {
-        ActivityGuard::claim(&self.instance_activity, id, activity)
-            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))
+        let claimed = ActivityGuard::claim(&self.instance_activity, id, activity)
+            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))?;
+        // Left there if the launcher ended together with a sandboxed game.
+        if let Ok(dir) = self.instance_dir(id) {
+            sandbox::remove_new_links(&dir)?;
+        }
+        Ok(claimed)
     }
 }
 
@@ -414,6 +420,8 @@ pub fn run() {
             create_instance,
             get_instances,
             save_instance_settings,
+            is_sandbox_supported,
+            save_sandbox_settings,
             delete_instance,
             get_minecraft_versions,
             get_modloader_versions,
