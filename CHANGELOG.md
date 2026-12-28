@@ -3,6 +3,27 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 1.7.4 — 2026-12-28
+
+- Settings → Cloud Sync is easier to use. It shows your Google account and how
+  full your Google Drive is, and folders are ticked in a list.
+- After the Google sign-in, the browser says clearly whether it worked and what
+  to do next.
+- An instance from Google Drive now arrives also when its modpack cannot be
+  downloaded. The launcher tries the modpack again at the next launch.
+- When mods of a synced modpack are missing, only those are downloaded again.
+  Before, a mod that you had added by hand could be deleted.
+- A synced modpack's new config files now arrive also if `config` is not synced.
+  Files that you already have stay as they are.
+- A world of a CurseForge modpack that failed to download is tried again at the
+  next upgrade.
+- Fix: after a modpack upgrade that failed, the next one could lose your changed
+  settings instead of keeping them.
+- Fix: a new instance from Google Drive could stay on the computer without its
+  worlds when the download broke off.
+- Fix: after you chose between two versions of an instance, launchers up to
+  1.7.1 could still sync it without its mods.
+
 ## 1.7.3 — 2026-12-28
 
 - **Update the launcher on all your computers.** Once this version has uploaded
