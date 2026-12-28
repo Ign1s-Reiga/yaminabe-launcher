@@ -142,9 +142,9 @@ pub fn App() -> impl IntoView {
         // what is typed there.
         let job_succeeded = job.done && job.error.is_none() && !job.unchanged;
         let is_new = install_jobs.with_untracked(|list| !list.iter().any(|j| j.id == job.id));
-        // A job that arrives already failed still has something to say. Without
-        // this the dock stays shut and the install looks like it did nothing.
-        if is_new && (!job.done || job.error.is_some()) {
+        // Also for one that failed, whose row can be there from an earlier job. With
+        // the dock shut it would look like it had worked.
+        if job.error.is_some() || (is_new && !job.done) {
             dock_expanded.set(true);
         }
         install_jobs.update(|list| {
