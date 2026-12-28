@@ -68,7 +68,7 @@ impl PackGame {
 
 /// A pack's zip in the instance's cache, removed when dropped: by then what it
 /// holds is in the instance.
-struct StagedZip(PathBuf);
+pub struct StagedZip(pub PathBuf);
 
 impl Drop for StagedZip {
     fn drop(&mut self) {
@@ -101,6 +101,10 @@ pub trait PackSite {
         zip: &Path,
         source: DownloadSource,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// Download the files of the installed version `source` that did not arrive before,
+    /// and change nothing else.
+    fn retry(task: &PackTask<'_>, source: DownloadSource) -> impl Future<Output = Result<(), Error>> + Send;
 
     /// Install the version `source` as a new instance. If that fails, its folder
     /// goes, so that it does not block another try under the same name.

@@ -396,16 +396,24 @@ impl InstanceSync<'_> {
         }
     }
 
-    /// Download the modpack's version that a synced instance came with. What is
-    /// synced stays, and so do the instance's settings, which another computer may
-    /// have changed since it installed that version.
+    /// Download the modpack's version that a synced instance came with, or only its
+    /// mods that did not arrive before. What is synced stays, and so do the instance's
+    /// settings, which another computer may have changed since it installed that version.
     async fn restore_pack(&self) -> Result<(), Error> {
         let meta: InstanceMeta = read_json(instance_meta_file(self.dir))?;
-        let keep = SyncState::load(self.dir)?.kept_from_pack();
+        let state = SyncState::load(self.dir)?;
+        let keep = state.kept_from_pack();
         let task = PackTask { job: self.job, dir: self.dir, keep: &keep, state: self.state };
-        let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
-        write_json(instance_meta_file(self.dir), &meta)?;
-        restored?;
+        if state.pack() == PackState::Incomplete {
+            // No failure of the sync: a launch asks about the mods that are still missing.
+            if let Err(e) = mod_repo::retry_modpack(task, meta.origin).await {
+                warn!("cannot download the missing mods of '{}': {e}", self.job.name);
+            }
+        } else {
+            let restored = mod_repo::upgrade_modpack(task, meta.origin.clone()).await;
+            write_json(instance_meta_file(self.dir), &meta)?;
+            restored?;
+        }
         // Synced mods come with the other computer's list, whose user knows of these.
         let is_whole = task.keeps_mods() || missing_mods(self.dir)?.is_empty();
         SyncState::set_pack(self.dir, if is_whole { PackState::Complete } else { PackState::Incomplete })

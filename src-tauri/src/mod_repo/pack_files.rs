@@ -306,6 +306,29 @@ pub fn settle_entry(
     }
 }
 
+/// The rows of the mod list whose file could not be downloaded, by file name.
+pub fn failed_entries(instance_path: &Path) -> HashMap<String, ModListEntry> {
+    let mut entries = installed_entries(instance_path);
+    entries.retain(|_, entry| entry.state == ModState::DownloadFailed);
+    entries
+}
+
+/// After another try to download the file of the failed row `before`, give its new
+/// row the state that the user left the mod in: one that was off arrives off.
+pub fn settle_retried(instance_path: &Path, before: &ModListEntry, entry: &mut ModListEntry) -> Result<(), Error> {
+    if entry.state == ModState::DownloadFailed {
+        entry.disabled_when_linked = before.disabled_when_linked;
+    } else if before.disabled_when_linked && entry.target.tracks_modlist() {
+        let dest = instance_path.join(entry.target.directory()).join(&entry.file_name);
+        // Unless its pack ships that name.
+        if !disabled_path(&dest).exists() {
+            std::fs::rename(&dest, disabled_path(&dest))?;
+            entry.state = ModState::Disabled;
+        }
+    }
+    Ok(())
+}
+
 /// The names a pack owns at `dest`: the file itself, and the twin it is
 /// toggled with where it has one.
 pub fn owned_names(

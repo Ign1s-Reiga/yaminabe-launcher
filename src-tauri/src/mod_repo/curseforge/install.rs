@@ -5,8 +5,9 @@ use super::super::download_project_files;
 use super::super::backup::PackBackup;
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, disabled_path, installed_entries, is_kept, pack_files_file, path_key, remove_dropped,
-    safe_destination, settle_entry, untracked_files, write_untracked_files, ModStates,
+    align_states, disabled_path, failed_entries, installed_entries, is_kept, pack_files_file, path_key,
+    remove_dropped, safe_destination, settle_entry, settle_retried, untracked_files, write_untracked_files,
+    ModStates,
 };
 use super::super::site::{PackGame, PackSite, PackTask};
 use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
@@ -175,6 +176,30 @@ impl PackSite for CurseForge {
 
         info!("Upgraded '{}' (MC {}, {})", job.name, pack.game.mc_version, pack.game.mod_loader);
         Ok(())
+    }
+
+    async fn retry(task: &PackTask<'_>, _source: DownloadSource) -> Result<(), Error> {
+        let PackTask { dir, state, .. } = *task;
+        let failed: HashMap<u32, ModListEntry> = failed_entries(dir)
+            .into_values()
+            .filter_map(|entry| Some((entry.source.curseforge_ids()?.1, entry)))
+            .collect();
+        let ids: Vec<u32> = failed.keys().copied().collect();
+        // One that CurseForge no longer serves is not among them, and keeps its row.
+        let mut files = resolve_project_files(&ids, &state.curseforge_api_key(), &state.http_client).await?;
+        files.retain(|file| !task.keeps(&relative_of(file)));
+        let mut entries = download_project_files(files.clone(), dir, &state.http_client).await?;
+
+        let mut untracked = untracked_files(dir);
+        untracked.extend(untracked_arrivals(&files, &entries));
+        write_untracked_files(dir, &untracked)?;
+        for entry in &mut entries {
+            if let Some(before) = entry.source.curseforge_ids().and_then(|(_, id)| failed.get(&id)) {
+                settle_retried(dir, before, entry)?;
+            }
+        }
+        let tried: Vec<u32> = files.iter().filter_map(|file| Some(file.source.curseforge_ids()?.1)).collect();
+        replace_modlist_entries_for_file_ids(dir, &tried, &[], entries)
     }
 }
 
