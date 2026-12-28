@@ -42,6 +42,14 @@ impl Checksum {
     }
 }
 
+/// What was written to one path. 1.7.3 noted only the last content.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Noted {
+    One(Checksum),
+    All(Vec<Checksum>),
+}
+
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = flate2::Crc::new();
     crc.update(bytes);
@@ -99,6 +107,20 @@ impl<'a> PackBackup<'a> {
         write_json(self.root.join(RECORD_FILE), record)
     }
 
+    fn read_written(&self) -> BTreeMap<String, Vec<Checksum>> {
+        let noted = read_json_or_default::<BTreeMap<String, Noted>>(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE));
+        let noted = noted.unwrap_or_else(|e| {
+            // Without the list the first file saved counts.
+            warn!("cannot read what the modpack has written: {e}");
+            BTreeMap::new()
+        });
+        let all = |noted| match noted {
+            Noted::One(checksum) => vec![checksum],
+            Noted::All(checksums) => checksums,
+        };
+        noted.into_iter().map(|(path, noted)| (path, all(noted))).collect()
+    }
+
     /// Save the instance's file `relative` before the pack writes its own `content`
     /// there, unless that is the same or the file is one of the pack's already.
     pub fn save(&self, relative: &str, content: Checksum) -> Result<(), Error> {
@@ -108,10 +130,7 @@ impl<'a> PackBackup<'a> {
         };
         let before = {
             let mut written = self.written.lock().unwrap();
-            // Without the list the first file saved counts, as below.
-            let written = written.get_or_insert_with(|| {
-                read_json_or_default(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE)).unwrap_or_default()
-            });
+            let written = written.get_or_insert_with(|| self.read_written());
             let of_path = written.entry(path_key(&path)).or_default();
             let before = of_path.clone();
             if !before.contains(&content) {
@@ -162,7 +181,12 @@ impl<'a> PackBackup<'a> {
             return Err(Error::Invalid("there are no saved settings".to_string()));
         };
         let (files, replaced) = (self.files(), self.root.join("replaced"));
+        // Files of unknown content count as the pack's, which those put back are not.
+        let mut written = self.read_written();
         for path in files_in(&files)? {
+            if let Some(contents) = written.get_mut(&path_key(&path)) {
+                contents.retain(|content| !content.is_unknown());
+            }
             // The instance's folder can be shared or copied, so its files are not trusted.
             let Some(to) = safe_destination(self.instance, &path) else {
                 return Err(Error::Invalid(format!("the saved settings hold the path '{path}'")));
@@ -177,6 +201,9 @@ impl<'a> PackBackup<'a> {
         remove_dir(&files)?;
         if replaced.try_exists()? {
             crate::json::replace_file(&replaced, &files)?;
+        }
+        if !written.is_empty() {
+            write_json(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE), &written)?;
         }
         // Also of an upgrade that failed: when that is tried again, the files here
         // are no longer the user's, so it needs a new backup.
@@ -355,6 +382,37 @@ mod tests {
         assert_eq!(instance.saved(), ["config/a.toml"]);
         backup.swap().unwrap();
         assert_eq!(instance.read("config/a.toml"), "mine");
+    }
+
+    #[test]
+    fn a_file_put_back_after_a_failed_upgrade_is_saved_again() {
+        let instance = Instance::new("put-back");
+        let upgrade = || {
+            PackBackup::of(&instance.0).save("config/a.toml", Checksum::Sha1(String::new())).unwrap();
+            instance.write("config/a.toml", "listed");
+        };
+        instance.write("config/a.toml", "mine");
+        upgrade();
+        PackBackup::of(&instance.0).swap().unwrap();
+        assert_eq!(instance.read("config/a.toml"), "mine");
+        upgrade();
+        PackBackup::of(&instance.0).swap().unwrap();
+        assert_eq!(instance.read("config/a.toml"), "mine");
+    }
+
+    #[test]
+    fn what_a_failed_upgrade_of_1_7_3_has_written_is_known() {
+        let instance = Instance::new("older-note");
+        instance.write("config/a.toml", "mine");
+        instance.upgrade(&[("config/a.toml", "half"), ("config/new.toml", "half")]);
+        let half = sha1_hex(b"half");
+        let note = format!(r#"{{"config/a.toml":{{"Sha1":"{half}"}},"config/new.toml":{{"Sha1":"{half}"}}}}"#);
+        instance.write(".launcher/pack-written.json", &note);
+        instance.write("config/a.toml", "mine, newer");
+        instance.upgrade(&[("config/a.toml", "pack"), ("config/new.toml", "pack")]);
+        assert_eq!(instance.saved(), ["config/a.toml"], "not what only the pack wrote");
+        PackBackup::of(&instance.0).swap().unwrap();
+        assert_eq!(instance.read("config/a.toml"), "mine, newer");
     }
 
     #[test]
