@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use yaminabe_launcher_shared::datamodels::InstanceMeta;
 use yaminabe_launcher_shared::datamodels::{DownloadSource, SyncFolder};
 use super::folders::{DEFAULT_FOLDERS, OLD_DEFAULT_FOLDERS};
 use super::swap::{BACKUP_DIR, READY_DIR, STAGING_DIR, SWAP_FILE, Swap};
@@ -754,6 +755,15 @@ async fn the_mod_records_that_1_7_1_compared_are_no_change() {
     as_1_7_1();
     desktop.set_meta(|meta| meta.description = "new".into());
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded, "a real change");
+}
+
+/// 1.7.5 knew no sandbox, and compares the same record as this version does.
+#[test]
+fn an_instance_without_a_sandbox_is_recorded_as_1_7_5_did() {
+    let mut meta = InstanceMeta::default();
+    assert!(serde_json::to_string(&meta).unwrap().ends_with(r#""lastPlayed":null}"#));
+    meta.sandbox.enabled = true;
+    assert!(serde_json::to_string(&meta).unwrap().contains(r#""sandbox":{"enabled":true"#));
 }
 
 #[tokio::test]

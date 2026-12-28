@@ -37,6 +37,10 @@ pub enum NetworkLevel {
 }
 
 impl SandboxSettings {
+    pub(super) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// The domains and addresses the game may connect to, or `None` for any.
     pub fn allowed_domains(&self) -> Option<Vec<String>> {
         let own: &[String] = match self.network {
