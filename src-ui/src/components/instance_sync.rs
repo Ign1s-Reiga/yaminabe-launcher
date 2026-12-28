@@ -45,6 +45,8 @@ pub struct InstanceSync {
     error: RwSignal<Option<String>>,
     /// While a change is saved or a sync runs, nothing else can be changed.
     busy: RwSignal<bool>,
+    /// Counts the loads and saves, as an answer from before the last one is outdated.
+    latest: StoredValue<u32>,
 }
 
 // An answer can arrive after the page was left, hence the `try_set`s.
@@ -56,6 +58,7 @@ impl InstanceSync {
             settings: RwSignal::new(None),
             error: RwSignal::new(None),
             busy: RwSignal::new(false),
+            latest: StoredValue::new(0),
         };
         leptos::task::spawn_local(async move {
             match ipc::call_noargs::<GoogleDriveStatus>("get_google_drive_status").await {
@@ -83,15 +86,26 @@ impl InstanceSync {
 
     async fn load(self) {
         let Some(id) = self.id.try_get_value() else { return };
-        match ipc::call::<_, SyncSettings>("get_sync_settings", InstanceArgs { id }).await {
+        let own = self.next();
+        let answer = ipc::call::<_, SyncSettings>("get_sync_settings", InstanceArgs { id }).await;
+        if self.latest.try_get_value() != Some(own) {
+            return;
+        }
+        match answer {
             Ok(loaded) => { self.settings.try_set(Some(loaded)); }
             Err(e) => { self.error.try_set(Some(e)); }
         }
     }
 
+    fn next(self) -> u32 {
+        self.latest.update_value(|latest| *latest += 1);
+        self.latest.get_value()
+    }
+
     fn save(self, enabled: Option<bool>, folders: Option<Vec<String>>) {
         self.error.set(None);
         self.busy.set(true);
+        self.next();
         let args = SaveArgs { id: self.id.get_value(), enabled, folders };
         leptos::task::spawn_local(async move {
             if let Err(e) = ipc::call::<_, ()>("save_sync_settings", args).await {
