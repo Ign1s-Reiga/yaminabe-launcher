@@ -68,7 +68,9 @@ impl InstanceSync {
         });
         // Such as the sync after a game. One by hand loads them itself.
         let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs context");
-        let is_idle = Memo::new(move |_| sync.id.with_value(|id| jobs.with(|jobs| jobs.iter().all(|j| j.id != *id || j.done))));
+        let is_idle = Memo::new(move |_| {
+            sync.id.with_value(|id| jobs.with(|jobs| jobs.iter().all(|j| j.id != *id || j.done || j.error.is_some())))
+        });
         Effect::new(move |was_idle: Option<bool>| {
             let is_idle = is_idle.get();
             if is_idle && was_idle == Some(false) && !sync.busy.get_untracked() {
