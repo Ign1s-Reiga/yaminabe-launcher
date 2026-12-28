@@ -375,16 +375,25 @@ async fn a_revision_of_another_cloud_does_not_count() {
     for computer in [&desktop, &laptop] {
         SyncState { cloud: None, ..SyncState::load(&computer.0).unwrap() }.save(&computer.0).unwrap();
     }
-    for day in ["day 2", "day 3", "day 4 "] {
+    // Without a note of the cloud, one that holds the revision is the right one.
+    assert_eq!(desktop.sync(&before).await, SyncOutcome::UpToDate);
+    assert!(SyncState::load(&desktop.0).unwrap().cloud.is_some());
+
+    // The two in memory give the same IDs, which Google does not.
+    SyncState { cloud: Some("before".into()), ..SyncState::load(&desktop.0).unwrap() }.save(&desktop.0).unwrap();
+    laptop.write("saves/World/level.dat", "day 2");
+    assert_eq!(laptop.sync(&now).await, SyncOutcome::Uploaded);
+    let cloud = CloudFolder::open(&now.drive).await.unwrap();
+    let there = cloud.registry().await.unwrap().instances.remove(0);
+    assert!(SyncState::load(&desktop.0).unwrap().is_behind(cloud.id(), &there), "although its number is lower");
+    assert!(!SyncState::load(&laptop.0).unwrap().is_behind(cloud.id(), &there));
+    for day in ["day 3 ", "day 4  "] {
         laptop.write("saves/World/level.dat", day);
         assert_eq!(laptop.sync(&now).await, SyncOutcome::Uploaded);
     }
     assert!(matches!(desktop.sync(&now).await, SyncOutcome::Conflict(_)), "the older world has the higher number");
     assert_eq!(desktop.read("saves/World/level.dat").unwrap(), "day 9");
-
-    // Without a note of the cloud, one that holds the revision is the right one.
-    assert_eq!(desktop.sync(&before).await, SyncOutcome::UpToDate);
-    assert!(SyncState::load(&desktop.0).unwrap().cloud.is_some());
+    assert_eq!(SyncState::settings(&desktop.0, true, &[]).unwrap().last, None);
 }
 
 /// Stop the swap after each of its steps, as a crash would, and finish it.
@@ -835,8 +844,8 @@ async fn an_instance_is_downloaded_to_a_computer_without_it() {
     assert_eq!(tablet.sync(&fake).await, SyncOutcome::UpToDate);
     assert!(!tablet.0.join(".launcher/sync-backup").exists());
 
-    assert_eq!(state(&tablet).is_behind(&listed), false);
-    assert_eq!(state(&tablet).is_behind(&CloudInstance { revision: 9, ..listed }), true);
+    assert_eq!(state(&tablet).is_behind(cloud.id(), &listed), false);
+    assert_eq!(state(&tablet).is_behind(cloud.id(), &CloudInstance { revision: 9, ..listed }), true);
     assert!(state(&tablet).is_enabled(false));
     assert!(!state(&desktop).is_enabled(false), "not switched on");
     assert!(matches!(download_new(&cloud, "2", &tablet).await, Err(Error::Cloud(_))));

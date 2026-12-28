@@ -83,7 +83,7 @@ impl SyncState {
         };
         // Never synced, so this is only what 1.7.1 began with.
         let is_old = state.folders.as_ref().is_some_and(|folders| **folders == OLD_DEFAULT_FOLDERS);
-        if is_old && state.synced.is_none() && state.publishing.is_none() {
+        if is_old && state.synced.is_none() && state.publishing.is_none() && state.cloud.is_none() {
             state.folders = None;
         }
         Ok(state)
@@ -98,22 +98,23 @@ impl SyncState {
         self.enabled.unwrap_or(sync_all)
     }
 
-    /// Whether the `cloud` has a newer revision. What changed here is not looked
-    /// for, as that takes long.
-    pub fn is_behind(&self, cloud: &CloudInstance) -> bool {
-        self.synced.as_ref().is_none_or(|synced| synced.manifest.instance.revision < cloud.revision)
+    /// Whether the cloud with the ID `cloud` has `there`, a newer revision. What
+    /// changed here is not looked for, as that takes long.
+    pub fn is_behind(&self, cloud: &str, there: &CloudInstance) -> bool {
+        let Some(here) = self.synced.as_ref().map(|synced| &synced.manifest.instance) else { return true };
+        if self.cloud.as_deref() == Some(cloud) { here.revision < there.revision } else { here != there }
     }
 
     /// Forget the common revision if it is from another cloud than `cloud`, whose
     /// `newest` revisions are counted anew. An older world there could otherwise
-    /// have the higher number. Returns whether there is something to save.
+    /// have the higher number. Returns whether the state is to be saved.
     pub(super) fn settle_cloud(&mut self, cloud: &str, newest: &[Manifest]) -> bool {
         if self.cloud.as_deref() == Some(cloud) {
             return false;
         }
         self.synced.take_if(|synced| !newest.contains(&synced.manifest));
         self.cloud = Some(cloud.to_string());
-        self.synced.is_some()
+        true
     }
 
     /// 1.7.1 also compared the records of mods that it did not sync. Compare without

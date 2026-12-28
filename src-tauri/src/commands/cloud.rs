@@ -482,26 +482,32 @@ pub async fn get_cloud_library(state: State<'_, AppState>) -> Result<CloudLibrar
         return Ok(CloudLibrary::default());
     }
     let drive = state.drive()?;
-    let in_cloud = CloudFolder::open(&drive).await?.repair().await?.instances;
+    let cloud = CloudFolder::open(&drive).await?;
+    let in_cloud = cloud.repair().await?.instances;
     let (install_dir, sync_all) = {
         let settings = state.settings.read().unwrap();
         (settings.instance_install_dir.clone(), settings.sync_all)
     };
-    cloud_library(Path::new(&install_dir), sync_all, in_cloud)
+    cloud_library(Path::new(&install_dir), sync_all, cloud.id(), in_cloud)
 }
 
-/// Compare the instances under `root` with those in the cloud.
-fn cloud_library(root: &Path, sync_all: bool, mut in_cloud: Vec<CloudInstance>) -> Result<CloudLibrary, Error> {
+/// Compare the instances under `root` with those in the cloud with the ID `cloud`.
+fn cloud_library(
+    root: &Path,
+    sync_all: bool,
+    cloud: &str,
+    mut in_cloud: Vec<CloudInstance>,
+) -> Result<CloudLibrary, Error> {
     let mut synced = Vec::new();
     for entry in std::fs::read_dir(root)?.flatten() {
         let dir = entry.path();
         // Not an instance, or one the library reports as unreadable.
         let Ok(meta) = read_json::<InstanceMeta>(instance_meta_file(&dir)) else { continue };
         let Some(index) = in_cloud.iter().position(|cloud| cloud.id == meta.id) else { continue };
-        let cloud = in_cloud.remove(index);
+        let there = in_cloud.remove(index);
         let state = SyncState::load(&dir)?;
         if state.is_enabled(sync_all) {
-            synced.push(SyncedInstance { id: meta.id, newer: state.is_behind(&cloud) });
+            synced.push(SyncedInstance { id: meta.id, newer: state.is_behind(cloud, &there) });
         }
     }
     Ok(CloudLibrary { available: in_cloud, synced })
@@ -672,7 +678,7 @@ mod tests {
         }
         std::fs::create_dir(root.join("pack")).unwrap();
         SyncState::save_settings(&root.join("1"), Some(true), None).unwrap();
-        let library = cloud_library(&root, false, vec![cloud("1"), cloud("2"), cloud("3")]).unwrap();
+        let library = cloud_library(&root, false, "here", vec![cloud("1"), cloud("2"), cloud("3")]).unwrap();
         assert_eq!(library.available, [cloud("3")]);
         assert_eq!(library.synced, [SyncedInstance { id: "1".into(), newer: true }]);
 
