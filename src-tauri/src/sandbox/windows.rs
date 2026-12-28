@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use log::warn;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -423,6 +423,8 @@ impl Container {
         // Else the output would never end.
         drop((stdout_end, stderr_end));
         let Started { process, job, pid } = started?;
+        let job = Arc::new(job);
+        let job_to_stop = job.clone();
 
         Ok(Process {
             pid: Some(pid),
@@ -439,6 +441,11 @@ impl Container {
                     Ok(code as i32)
                 }).await.map_err(io::Error::other)?
             }),
+            stop: Some(Box::new(move || {
+                if let Err(e) = check_bool(unsafe { TerminateJobObject(job_to_stop.as_raw_handle(), 1) }) {
+                    warn!("cannot stop sandboxed program {pid}: {e}");
+                }
+            })),
         })
     }
 
@@ -852,6 +859,16 @@ mod tests {
         assert_ne!(sandbox.spawn(&java, &args(&dir), &dir).unwrap().exit.await.unwrap(), 0);
         assert!(!dir.join("config2").exists(), "it must not have run");
         delete_game_container("test-open");
+
+        // One that hangs, and is given up on as an installer's step is.
+        let sandbox = Sandbox::for_game("test-hung", &dir, &java, &SandboxSettings::default()).unwrap();
+        let hangs = [shared.join("Probe.java").to_string_lossy().into_owned(), "hang".into()];
+        let Process { mut stdout, exit, stop, .. } = sandbox.spawn(&java, &hangs, &dir).unwrap();
+        let mut started = [0; 7];
+        stdout.read_exact(&mut started).await.unwrap();
+        stop.unwrap()();
+        tokio::time::timeout(std::time::Duration::from_secs(20), exit).await.expect("it went on").unwrap();
+        delete_game_container("test-hung");
         fs::remove_dir_all(&root).unwrap();
     }
 }

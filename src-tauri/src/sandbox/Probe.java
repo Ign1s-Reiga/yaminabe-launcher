@@ -36,6 +36,10 @@ public class Probe {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 1) {
+            System.out.println("hanging");
+            Thread.sleep(600_000);
+        }
         Path game = Path.of(args[0]), outside = Path.of(args[1]), shared = Path.of(args[2]);
         InetSocketAddress server = new InetSocketAddress(args[3], Integer.parseInt(args[4]));
         InetSocketAddress local = new InetSocketAddress("127.0.0.1", Integer.parseInt(args[5]));

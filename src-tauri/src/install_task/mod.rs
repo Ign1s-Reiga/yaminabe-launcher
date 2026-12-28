@@ -16,7 +16,7 @@ use crate::commands::java::download_java_runtime;
 use crate::commands::launch::kill_process_tree;
 use crate::commands::minecraft::minecraft_versions;
 use crate::job::Job;
-use crate::sandbox::{Sandbox, spawn_unsandboxed};
+use crate::sandbox::{Process, Sandbox, spawn_unsandboxed};
 use crate::{libraries_dir, versions_dir, AppState};
 use crate::http_utils::download_resource;
 use crate::maven::MavenCoords;
@@ -110,14 +110,14 @@ async fn run_installer_step(sandbox: Option<&Sandbox>, java: &Path, args: &[Stri
         cmd.creation_flags(0x08000000);
         return Ok(run_within(&mut cmd, INSTALLER_TIME_LIMIT).await?.code().unwrap_or(-1));
     };
-    let mut process = sandbox.spawn(&java.to_string_lossy(), args, libraries_dir())?;
+    let Process { mut stdout, mut stderr, mut exit, stop, .. } = sandbox.spawn(&java.to_string_lossy(), args, libraries_dir())?;
     let run = async {
         let (mut quiet, mut errors) = (tokio::io::sink(), Vec::new());
         // Both at once, as the step waits while its output is not read.
         let (out, err, exit) = tokio::join!(
-            tokio::io::copy(&mut process.stdout, &mut quiet),
-            tokio::io::AsyncReadExt::read_to_end(&mut process.stderr, &mut errors),
-            process.exit,
+            tokio::io::copy(&mut stdout, &mut quiet),
+            tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut errors),
+            &mut exit,
         );
         out.and(err.map(|_| 0))?;
         let exit_code = exit?;
@@ -126,15 +126,16 @@ async fn run_installer_step(sandbox: Option<&Sandbox>, java: &Path, args: &[Stri
         }
         Ok(exit_code)
     };
-    match tokio::time::timeout(INSTALLER_TIME_LIMIT, run).await {
-        Ok(result) => result,
-        Err(_) => {
-            if let Some(pid) = process.pid {
-                kill_process_tree(pid).await?;
-            }
-            Err(Error::ChildProcess(format!("stopped, not finished after {} s", INSTALLER_TIME_LIMIT.as_secs())))
-        }
+    let finished = tokio::time::timeout(INSTALLER_TIME_LIMIT, run).await;
+    if let Ok(result) = finished {
+        return result;
     }
+    // Waited for, so that it does not still write when the next install starts.
+    if let Some(stop) = stop {
+        stop();
+        exit.await?;
+    }
+    Err(Error::ChildProcess(format!("stopped, not finished after {} s", INSTALLER_TIME_LIMIT.as_secs())))
 }
 
 /// Ensure the vanilla client, its Java runtime and (if any) the mod loader for
