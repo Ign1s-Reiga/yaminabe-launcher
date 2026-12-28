@@ -9,7 +9,8 @@ use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::{Library, ClientManifest};
 use crate::{bin_dir, libraries_dir, temp_dir, versions_dir};
 use crate::http_utils::{download_resource, sha1_hex, verify_sha1};
-use crate::install_task::{installer_archive, maven_coord_to_path, run_within, INSTALLER_TIME_LIMIT};
+use crate::install_task::{installer_archive, maven_coord_to_path, run_installer_step};
+use crate::sandbox::{self, Sandbox};
 
 #[derive(Deserialize)]
 struct InstallProfileV2 {
@@ -183,6 +184,13 @@ pub async fn install(
     data.insert("INSTALLER".into(), installer_path.to_string_lossy().into_owned());
     data.insert("LIBRARY_DIR".into(), libraries_dir().to_string_lossy().into_owned());
 
+    // Other people's programs, run at every install, so also for an instance whose
+    // game is not sandboxed. Where there is no sandbox, they run as before.
+    let sandbox = if sandbox::is_supported() {
+        Some(Sandbox::for_installer(&java.to_string_lossy(), &[libraries_dir(), &extract_dir], &installer_path)?)
+    } else {
+        None
+    };
     let total = profile.processors.len();
     for (idx, proc) in profile.processors.iter().enumerate() {
         if let Some(sides) = &proc.sides {
@@ -220,15 +228,11 @@ pub async fn install(
 
         info!("[{loader}] processor {}/{total}: {main_class}", idx + 1);
 
-        let mut cmd = tokio::process::Command::new(java);
-        cmd.arg("-cp").arg(&classpath).arg(&main_class).args(&args);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-
-        let status = run_within(&mut cmd, INSTALLER_TIME_LIMIT).await
+        let args = [vec!["-cp".to_string(), classpath, main_class], args].concat();
+        let exit_code = run_installer_step(sandbox.as_ref(), java, &args).await
             .map_err(|e| Error::ChildProcess(format!("[{loader}] processor: {e}")))?;
-        if !status.success() {
-            return Err(Error::ChildProcess(format!("[{loader}] processor {} exited with {status}", idx + 1)));
+        if exit_code != 0 {
+            return Err(Error::ChildProcess(format!("[{loader}] processor {} exited with {exit_code}", idx + 1)));
         }
 
         for (path, expected) in &outputs {
