@@ -46,6 +46,11 @@ pub fn remember(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(links.into_iter().map(|(path, _)| path).collect())
 }
 
+/// Forget what [`remember`] noted, as the game did not start.
+pub fn forget(dir: &Path) -> Result<(), Error> {
+    Ok(crate::json::remove_file(&record_file(dir, &crate::computer_name()))?)
+}
+
 /// Remove the links that a sandboxed game made in its instance `dir`. The launcher
 /// has the user's rights and would follow them to where the game may not write.
 /// Does nothing if none ran since the last time.
@@ -96,6 +101,9 @@ mod tests {
         assert!(dir.join("saves/file").exists());
         assert!(!dir.join("config/deep/new").exists() && !dir.join("resourcepacks").exists());
         assert!(outside.join("file").exists() && other.exists());
+        // A game that did not start made none.
+        remember(&dir).unwrap();
+        forget(&dir).unwrap();
         // Without a game in between, new links are the user's, also while one runs on
         // another computer.
         let elsewhere = record_file(&dir, "another");

@@ -15,7 +15,7 @@ use yaminabe_launcher_shared::error::Error;
 use crate::caches_dir;
 use crate::commands::instance::instance_meta_file;
 
-pub use self::links::remove_new as remove_new_links;
+pub use self::links::{forget as forget_links, remember as remember_links, remove_new as remove_new_links};
 pub use self::windows::{delete_game_container, is_supported};
 use self::windows::{Access, Container};
 
@@ -73,10 +73,4 @@ impl Sandbox {
         self.container.spawn(java, args, dir, &self.check, self.allowed_domains.clone())
             .map_err(|e| Error::ChildProcess(format!("starting Java in the sandbox: {e}")))
     }
-}
-
-/// Note the links of the instance in `dir` before its sandboxed game starts, for
-/// [`remove_new_links`]. Returns them, as the game cannot follow them.
-pub fn remember_links(dir: &Path) -> Result<Vec<PathBuf>, Error> {
-    links::remember(dir)
 }
