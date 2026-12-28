@@ -243,6 +243,24 @@ async fn uploads_at_once_are_settled_by_one_choice() {
 }
 
 #[tokio::test]
+async fn a_chosen_version_of_an_older_launcher_is_published_in_the_new_format() {
+    let fake = FakeDrive::start().await;
+    let (_desktop, laptop) = in_step("old-format", &fake).await;
+    let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+    let text = serde_json::to_string(&cloud.newest("1").await.unwrap()[0]).unwrap();
+    let old: Manifest = serde_json::from_str(&text.replace("\"format\":2", "\"format\":1")).unwrap();
+    let transfer = Transfer { cloud: &cloud, dir: &laptop.0, report: &|_| {} };
+    let run = SyncRun { transfer, excluded: &[], keep: None, launching: false };
+    let state = SyncState::load(&laptop.0).unwrap();
+    let local = Local { meta: laptop.meta(), state, current: Fingerprints::default() };
+    run.download(&local, &old, true).await.unwrap();
+
+    let [newest] = &cloud.newest("1").await.unwrap()[..] else { panic!("not the only one") };
+    assert_eq!(newest.instance.revision, old.instance.revision + 1);
+    assert!(serde_json::to_string(newest).unwrap().contains("\"format\":2"));
+}
+
+#[tokio::test]
 async fn an_upload_that_breaks_off_does_not_count() {
     let fake = FakeDrive::start().await;
     let (desktop, laptop) = in_step("broken", &fake).await;
