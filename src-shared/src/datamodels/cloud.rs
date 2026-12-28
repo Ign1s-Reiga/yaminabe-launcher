@@ -24,6 +24,11 @@ pub struct DriveAccount {
 /// folder that have no entry of their own to choose. No file can have this name.
 pub const OTHER_FILES: &str = "*";
 
+/// What an instance syncs until the user chooses otherwise: the folders that
+/// Minecraft and its mod loaders know by name, and the files beside them.
+pub const DEFAULT_FOLDERS: [&str; 8] =
+    ["saves", "mods", "config", "resourcepacks", "shaderpacks", "screenshots", "options.txt", OTHER_FILES];
+
 /// An instance in the launcher's cloud folder, as the registry lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

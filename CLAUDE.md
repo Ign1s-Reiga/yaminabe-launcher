@@ -145,8 +145,8 @@ src-ui/src/
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
 │   ├── cloud_library.rs     # Library's Cloud view: instances only in Google Drive, with their sync,
 │   │                        # and which local ones are there too
-│   ├── google_drive.rs      # Settings' Google Drive section: sign-in,
-│   │                        # switch to sync all instances
+│   ├── google_drive.rs      # Settings' Google Drive section: sign-in, account and
+│   │                        # storage, what syncs unless an instance chooses itself
 │   ├── instance_sync.rs     # An instance's Cloud Sync settings: switch, folders, "Sync now",
 │   │                        # which side to keep
 │   ├── log_viewer.rs        # Dark sticky-tail log box used by `play.rs`. Tail mode

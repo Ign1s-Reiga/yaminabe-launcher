@@ -132,7 +132,7 @@ An instance without a modpack is only downloaded. Until another version is insta
 the instance does not launch, as worlds lose the items of missing mods. If the mods are
 synced and only the rest is missing, the launcher asks. Mods that the user added by hand are not carried over then.
 
-Settings → Cloud Sync has a list of folders to leave out at first as well. It counts
+Settings → Cloud Sync has the same list for all instances. A tick there counts
 until the user chooses an instance's folders, or it was synced. What is left out stays
 as it is on each computer.
 
