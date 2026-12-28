@@ -31,7 +31,9 @@ pub struct InstanceMeta {
     /// has. Written at launch, so it also covers instances created before it.
     #[serde(default)]
     pub last_played: Option<i64>,
-    #[serde(default)]
+    /// Left out unless it was changed: the sync compares this record, so a new field
+    /// would read as a change of every instance.
+    #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
     pub sandbox: SandboxSettings,
 }
 
