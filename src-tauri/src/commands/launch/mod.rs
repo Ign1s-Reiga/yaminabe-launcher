@@ -7,7 +7,7 @@ mod running;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use log::info;
+use log::{info, warn};
 use tauri::{AppHandle, Emitter, State};
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, NetworkLevel};
 use yaminabe_launcher_shared::error::Error;
@@ -21,7 +21,7 @@ use crate::commands::instance::instance_meta_file;
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
 use crate::job::Job;
-use crate::sandbox::{Process, Sandbox, remember_links, remove_new_links};
+use crate::sandbox::{Process, Sandbox, forget_links, remember_links, remove_new_links};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -399,11 +399,7 @@ fn prepare_sandbox(
         NetworkLevel::Custom => "only what the game and mod loaders need, and your domains",
     };
     log(format!("Sandbox: on. The game can write only to its own folder, and connect to {network}."));
-    let sandbox = Sandbox::for_game(&meta.id, game_dir, java, &meta.sandbox)?;
-    for link in remember_links(game_dir)? {
-        log(format!("Sandbox: {} is a link to another folder, which the game cannot open.", link.display()));
-    }
-    Ok(sandbox)
+    Sandbox::for_game(&meta.id, game_dir, java, &meta.sandbox)
 }
 
 /// Record in the instance's `meta_file` that it was played at `played_at`. Read
@@ -622,7 +618,7 @@ async fn spawn_and_drain(
     emit_log(app, instance_id, "Starting process...");
 
     let started = match &sandbox {
-        Some(sandbox) => sandbox.spawn(java, launch_args, game_dir),
+        Some(sandbox) => spawn_sandboxed(sandbox, java, launch_args, game_dir, |line| emit_log(app, instance_id, line)),
         None => spawn_unsandboxed(java, launch_args, game_dir),
     };
     let process = match started {
@@ -687,6 +683,20 @@ async fn spawn_and_drain(
     emit_done(app, instance_id, format!("Done (exit code {exit_code})"));
     info!("Instance {instance_id} exited with code {exit_code}");
     Ok(())
+}
+
+/// The links are noted only now, as those that the user makes until then are theirs.
+fn spawn_sandboxed(
+    sandbox: &Sandbox, java: &str, args: &[String], dir: &Path, log: impl Fn(String),
+) -> Result<Process, Error> {
+    for link in remember_links(dir)? {
+        log(format!("Sandbox: {} is a link to another folder, which the game cannot open.", link.display()));
+    }
+    sandbox.spawn(java, args, dir).inspect_err(|_| {
+        if let Err(e) = forget_links(dir) {
+            warn!("cannot remove the record of the links in {}: {e}", dir.display());
+        }
+    })
 }
 
 fn spawn_unsandboxed(java: &str, args: &[String], dir: &Path) -> Result<Process, Error> {
