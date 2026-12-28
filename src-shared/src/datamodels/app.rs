@@ -1,5 +1,6 @@
 use super::minecraft::ModLoader;
 use super::project::DownloadSource;
+use super::sandbox::SandboxSettings;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +31,8 @@ pub struct InstanceMeta {
     /// has. Written at launch, so it also covers instances created before it.
     #[serde(default)]
     pub last_played: Option<i64>,
+    #[serde(default)]
+    pub sandbox: SandboxSettings,
 }
 
 impl Default for InstanceMeta {
@@ -59,6 +62,7 @@ impl Default for InstanceMeta {
             window_height: 0,
             origin: DownloadSource::Manual,
             last_played: None,
+            sandbox: SandboxSettings::default(),
         }
     }
 }
