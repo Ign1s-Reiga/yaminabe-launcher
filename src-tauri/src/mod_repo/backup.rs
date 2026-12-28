@@ -22,9 +22,10 @@ const RECORD_FILE: &str = "backup.json";
 const WRITTEN_FILE: &str = "pack-written.json";
 
 /// The content of a file, as the pack names it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Checksum {
     Crc { size: u64, crc: u32 },
+    /// Empty if the pack does not say.
     Sha1(String),
 }
 
@@ -34,6 +35,10 @@ impl Checksum {
             Self::Crc { size, crc } => bytes.len() as u64 == *size && crc32(bytes) == *crc,
             Self::Sha1(sha1) => sha1_hex(bytes).eq_ignore_ascii_case(sha1),
         }
+    }
+
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Sha1(sha1) if sha1.is_empty())
     }
 }
 
@@ -50,8 +55,9 @@ pub struct PackBackup<'a> {
     instance: &'a Path,
     root: PathBuf,
     /// By [`path_key`], what the pack put or is about to put into the instance, in
-    /// this upgrade and in one before that did not finish. Read once needed.
-    written: Mutex<Option<BTreeMap<String, Checksum>>>,
+    /// this upgrade and in those before that did not finish. Read once needed. All of
+    /// it, as an upgrade that breaks off may not have come to its own file.
+    written: Mutex<Option<BTreeMap<String, Vec<Checksum>>>>,
 }
 
 /// An upgrade that fails leaves the list to the next one.
@@ -106,13 +112,19 @@ impl<'a> PackBackup<'a> {
             let written = written.get_or_insert_with(|| {
                 read_json_or_default(self.instance.join(LAUNCHER_DIR).join(WRITTEN_FILE)).unwrap_or_default()
             });
-            written.insert(path_key(&path), content.clone())
+            let of_path = written.entry(path_key(&path)).or_default();
+            let before = of_path.clone();
+            if !before.contains(&content) {
+                of_path.push(content.clone());
+            }
+            before
         };
         if !from.is_file() {
             return Ok(());
         }
         let bytes = fs::read(&from)?;
-        if content.matches(&bytes) || before.as_ref().is_some_and(|before| before.matches(&bytes)) {
+        // Of unknown content, it can be the pack's, and the user's is saved already.
+        if content.matches(&bytes) || before.iter().any(|before| before.is_unknown() || before.matches(&bytes)) {
             return Ok(());
         }
         // A damaged record is as good as none, and must not block every upgrade.
@@ -123,7 +135,7 @@ impl<'a> PackBackup<'a> {
         // The first one saved is the user's. A later one is as well if it is known not
         // to be the pack's: they changed it after an upgrade that failed.
         let to = self.files().join(path);
-        if before.is_none() && to.try_exists()? { Ok(()) } else { write_file(to, &bytes) }
+        if before.is_empty() && to.try_exists()? { Ok(()) } else { write_file(to, &bytes) }
     }
 
     /// Note that the upgrade is done, so that the next one starts a new backup.
@@ -312,6 +324,37 @@ mod tests {
         instance.upgrade(&[("config/new.toml", "one"), ("config/new.toml", "two")]);
         backup.finish().unwrap();
         assert_eq!(instance.saved(), ["config/a.toml"], "the backup before stays");
+    }
+
+    #[test]
+    fn upgrades_that_broke_off_before_their_own_file_do_not_replace_the_users() {
+        let instance = Instance::new("broke-off");
+        let backup = PackBackup::of(&instance.0);
+        instance.write("config/a.toml", "mine");
+        instance.upgrade(&[("config/a.toml", "version A")]);
+        PackBackup::of(&instance.0).save("config/a.toml", Checksum::Sha1(sha1_hex(b"version B"))).unwrap();
+        instance.upgrade(&[("config/a.toml", "version B")]);
+        backup.finish().unwrap();
+        backup.swap().unwrap();
+        assert_eq!(instance.read("config/a.toml"), "mine");
+    }
+
+    #[test]
+    fn a_file_whose_content_the_pack_does_not_name_is_not_taken_for_the_users() {
+        let instance = Instance::new("unnamed");
+        let backup = PackBackup::of(&instance.0);
+        instance.write("config/a.toml", "mine");
+        for _ in 0..2 {
+            for (path, text) in [("config/a.toml", "listed"), ("config/new.toml", "listed")] {
+                PackBackup::of(&instance.0).save(path, Checksum::Sha1(String::new())).unwrap();
+                instance.write(path, text);
+            }
+        }
+        instance.upgrade(&[("config/a.toml", "from the zip")]);
+        backup.finish().unwrap();
+        assert_eq!(instance.saved(), ["config/a.toml"]);
+        backup.swap().unwrap();
+        assert_eq!(instance.read("config/a.toml"), "mine");
     }
 
     #[test]
