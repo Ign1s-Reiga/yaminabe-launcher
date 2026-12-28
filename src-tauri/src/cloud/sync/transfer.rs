@@ -115,7 +115,7 @@ impl Transfer<'_> {
     pub(super) async fn download(&self, local: &Local, manifest: &Manifest) -> Result<SyncState, Error> {
         let Local { meta: own, state, current } = local;
         if manifest.archive_of(LAUNCHER_DIR).is_none() {
-            return Err(Error::Invalid("the cloud's revision has no instance settings".into()));
+            return Err(no_settings());
         }
         let new = SwapFolders::of(self.dir).staging().join("new");
         fs::create_dir_all(&new)?;
@@ -174,6 +174,19 @@ impl Transfer<'_> {
         Ok(state)
     }
 
+    /// The instance's settings in the revision `manifest`, without changing anything here.
+    pub(super) async fn settings_in(&self, manifest: &Manifest) -> Result<InstanceMeta, Error> {
+        let archive = manifest.archive_of(LAUNCHER_DIR).ok_or_else(no_settings)?;
+        let new = SwapFolders::of(self.dir).staging().join("new");
+        fs::create_dir_all(&new)?;
+        self.download_path(archive).await?;
+        let own = InstanceMeta { id: manifest.instance.id.clone(), ..Default::default() };
+        let meta = keep_own_settings(&own, &new)?;
+        let dir = self.dir.to_path_buf();
+        blocking(move || SwapFolders::of(&dir).clear()).await?;
+        Ok(meta)
+    }
+
     /// Put what `archive` holds into the staging folder's `new/`.
     async fn download_path(&self, archive: &ArchiveRef) -> Result<(), Error> {
         let staging = SwapFolders::of(self.dir).staging();
@@ -230,6 +243,10 @@ fn keep_own_mod_records(dir: &Path, new: &Path) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn no_settings() -> Error {
+    Error::Invalid("the cloud's revision has no instance settings".into())
 }
 
 fn label(path: &str) -> &str {

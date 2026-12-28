@@ -462,7 +462,9 @@ fn cloud_library(root: &Path, sync_all: bool, mut in_cloud: Vec<CloudInstance>) 
     Ok(CloudLibrary { available: in_cloud, synced })
 }
 
-/// Download an instance that this computer does not have.
+/// Download an instance that this computer does not have. One from a modpack is first
+/// installed from its site, and then gets what the cloud holds. If any of it fails,
+/// nothing stays here.
 #[tauri::command]
 pub async fn download_cloud_instance(
     app: AppHandle,
@@ -487,12 +489,23 @@ pub async fn download_cloud_instance(
         let cloud = CloudFolder::open(&drive).await?;
         let dir = create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name))?;
         let report = |step: &str| job.step(step);
-        Transfer { cloud: &cloud, dir: dir.path(), report: &report }.download_new(&id, ram_mb).await?;
-        let path = dir.path().to_path_buf();
+        let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
+        let (manifest, InstanceMeta { category, origin, .. }) = transfer.find_new(&id).await?;
+        let mut pack = PackState::Complete;
+        if origin.is_managed() {
+            // What the cloud holds comes over it below, so that is not downloaded twice.
+            let task = PackTask { job, dir: dir.path(), keep: &manifest.instance.folders, state: &state };
+            mod_repo::install_modpack_into(task, category, origin.clone()).await?;
+            // Until the worlds are here as well it is no instance yet, also after a crash.
+            std::fs::remove_file(instance_meta_file(dir.path()))?;
+            if !task.keeps_mods() && !missing_mods(dir.path())?.is_empty() {
+                pack = PackState::Incomplete;
+            }
+        }
+        let own = InstanceMeta { id: id.clone(), ram_mb, origin, ..Default::default() };
+        transfer.download_new(&manifest, own, pack).await?;
         dir.finish();
-        // If it fails, the instance stays, and its next launch tries again.
-        let sync = InstanceSync { job, state: &state, dir: &path };
-        if SyncState::load(&path)?.pack() == PackState::Missing { sync.restore_pack().await } else { Ok(()) }
+        Ok(())
     }
     .await;
     job.end(&downloaded);

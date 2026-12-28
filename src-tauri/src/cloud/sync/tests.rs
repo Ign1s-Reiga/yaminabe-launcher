@@ -98,7 +98,10 @@ async fn an_answer_is_not_awaited_for_ever() {
 }
 
 async fn download_new(cloud: &CloudFolder<'_>, id: &str, to: &Computer) -> Result<(), Error> {
-    Transfer { cloud, dir: &to.0, report: &|_| {} }.download_new(id, 2048).await
+    let transfer = Transfer { cloud, dir: &to.0, report: &|_| {} };
+    let (manifest, _) = transfer.find_new(id).await?;
+    let own = InstanceMeta { id: id.into(), ram_mb: 2048, ..Default::default() };
+    transfer.download_new(&manifest, own, PackState::Complete).await
 }
 
 /// Two computers that have the same revision.
@@ -534,6 +537,38 @@ async fn a_modpacks_mods_come_from_its_site() {
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     let state = SyncState::load(&laptop.0).unwrap();
     assert!(state.pack() == PackState::Missing && !state.are_mods_missing(), "upgraded with its mods synced");
+}
+
+#[tokio::test]
+async fn a_new_instance_gets_its_modpack_first_and_then_the_clouds_files_over_it() {
+    let fake = FakeDrive::start().await;
+    let desktop = Computer::new("pack-first", "desktop");
+    let origin = DownloadSource::CurseForge { project_id: 1, file_id: 1 };
+    desktop.set_meta(|m| m.origin = origin.clone());
+    for path in ["saves/a", "config/a", "mods/a.jar", ".launcher/modlist.json"] {
+        desktop.write(path, "desktop");
+    }
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+
+    let laptop = Computer::new("pack-first", "laptop");
+    fs::remove_file(instance_meta_file(&laptop.0)).unwrap();
+    let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+    let transfer = Transfer { cloud: &cloud, dir: &laptop.0, report: &|_| {} };
+    let (manifest, meta) = transfer.find_new("1").await.unwrap();
+    assert_eq!(meta.origin, origin);
+    assert!(!instance_meta_file(&laptop.0).exists(), "nothing is here yet");
+
+    for path in ["config/a", "config/b", "mods/a.jar", ".launcher/modlist.json"] {
+        laptop.write(path, "pack");
+    }
+    let own = InstanceMeta { id: "1".into(), origin, ..Default::default() };
+    transfer.download_new(&manifest, own, PackState::Incomplete).await.unwrap();
+    let read = ["saves/a", "config/a", "mods/a.jar", ".launcher/modlist.json"].map(|path| laptop.read(path).unwrap());
+    assert_eq!(read, ["desktop", "desktop", "pack", "pack"]);
+    assert_eq!(laptop.read("config/b"), None, "a synced folder is as in the cloud");
+    assert_eq!(SyncState::load(&laptop.0).unwrap().pack(), PackState::Incomplete);
+    assert!(!laptop.0.join(LAUNCHER_DIR).join(BACKUP_DIR).exists());
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
 }
 
 #[tokio::test]

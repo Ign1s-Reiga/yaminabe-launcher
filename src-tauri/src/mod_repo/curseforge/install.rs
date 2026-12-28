@@ -78,12 +78,14 @@ impl PackSite for CurseForge {
         let mut files = resolve_project_files(&manifest_file_ids(&pack.manifest), &api_key, client).await?;
         let unserved = unserved_files(&pack.manifest, &files, &api_key, client).await;
         files.extend(unserved);
+        files.retain(|file| !task.keeps(&relative_of(file)));
         let entries = download_project_files(files.clone(), dir, client).await?;
 
         job.step("Finalizing");
         write_untracked_files(dir, &untracked_arrivals(&files, &entries))?;
         upsert_modlist_entries(dir, entries)?;
-        write_json(pack_files_file(dir), &pack.shipped_overrides)?;
+        // Also the kept ones, for an upgrade after they are no longer synced.
+        write_json(pack_files_file(dir), &[pack.shipped_overrides, pack.kept_overrides].concat())?;
 
         let mut meta = InstanceMeta {
             id: job.id.to_string(),
