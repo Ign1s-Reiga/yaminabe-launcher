@@ -16,13 +16,14 @@ launcher. Everyone's files stay in their own Google Drive.
 3. Open the [Google Auth Platform](https://console.cloud.google.com/auth/overview)
    and click **Get started**. Enter the app's name and a contact address, and
    choose **External** as the audience. Users can see that address.
-4. Under **Data Access**, add the scope `.../auth/drive.file` and no other.
+4. Under **Data Access**, add the scope `.../auth/drive.appdata` and no other.
+   Keep `.../auth/drive.file` as well while launchers up to 1.7.4 are in use.
 5. Under **Clients**, create a client of the type **Desktop app**. Keep its client
    ID and client secret. Google shows the secret only once.
 6. Under **Audience**, click **Publish app**. While the project is in "Testing",
    only up to 100 listed test users can sign in, and each sign-in ends after 7 days.
 
-`drive.file` is a non-sensitive scope, so Google does not require a review. Google
+`drive.appdata` is a non-sensitive scope, so Google does not require a review. Google
 shows the app's name and logo at the sign-in only after its optional brand
 verification, which needs a homepage and a privacy policy on a domain you own.
 
@@ -59,11 +60,12 @@ share the project's limit of one million units a minute. See
 
 - Each user's sign-in is kept in the credential store of their computer, and sent
   only to Google. There is no server of the launcher.
-- The launcher sees only files it made itself, never the rest of a Drive. The
-  maintainer cannot see anyone's files.
+- The launcher's files are in a hidden folder that Google keeps for it. It never sees
+  the rest of a Drive. The maintainer cannot see anyone's files.
 - **Sign out** deletes the sign-in from that computer only. To end the access
   everywhere, a user removes the launcher in
-  [their Google account](https://myaccount.google.com/connections).
+  [their Google account](https://myaccount.google.com/connections). Google may then
+  delete what the launcher keeps there. The instances on the computers stay.
 
 ## Problems
 
@@ -72,5 +74,6 @@ share the project's limit of one million units a minute. See
 | "Cloud Sync is not available" | Build again with both values set. |
 | `access_denied` in the browser | The project is in "Testing". Publish it, or add the account as a test user. |
 | "The Google sign-in has ended" every 7 days | The project is in "Testing". Publish it. |
+| "Cloud Sync now keeps its files in a hidden part" | The sign-in is from 1.7.4 or older. Sign out and in again. |
 | "The launcher's access to Google Drive is turned off" | Enable the Google Drive API for the project, and wait a few minutes. |
 | "Google does not accept this version of the launcher" | The client was deleted or its secret changed. Release a version with the new one. |
