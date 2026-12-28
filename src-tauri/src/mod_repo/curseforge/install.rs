@@ -6,7 +6,8 @@ use super::super::backup::PackBackup;
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
     align_states, disabled_path, failed_entries, installed_entries, pack_files_file, path_key, remove_dropped,
-    safe_destination, settle_entry, settle_retried, untracked_files, write_untracked_files, Keep, ModStates,
+    safe_destination, settle_entry, settle_present, settle_retried, untracked_files, write_untracked_files, Keep,
+    ModStates,
 };
 use super::super::site::{PackGame, PackSite, PackTask};
 use super::api::{fetch_project_summaries, resolve_project_files, ProjectSummary};
@@ -179,10 +180,11 @@ impl PackSite for CurseForge {
 
     async fn retry(task: &PackTask<'_>, _source: DownloadSource) -> Result<(), Error> {
         let PackTask { dir, state, .. } = *task;
-        let failed: HashMap<u32, ModListEntry> = failed_entries(dir)
+        let mut failed: HashMap<u32, ModListEntry> = failed_entries(dir)
             .into_values()
             .filter_map(|entry| Some((entry.source.curseforge_ids()?.1, entry)))
             .collect();
+        let Settled { entries: settled, untracked: present, ids: mut done } = settle_failed(task, &mut failed)?;
         let ids: Vec<u32> = failed.keys().copied().collect();
         // One that CurseForge no longer serves is not among them, and keeps its row.
         let mut files = resolve_project_files(&ids, &state.curseforge_api_key(), &state.http_client).await?;
@@ -190,16 +192,50 @@ impl PackSite for CurseForge {
         let mut entries = download_project_files(files.clone(), dir, &state.http_client).await?;
 
         let mut untracked = untracked_files(dir);
+        untracked.extend(present);
         untracked.extend(untracked_arrivals(&files, &entries));
         write_untracked_files(dir, &untracked)?;
         for entry in &mut entries {
             if let Some(before) = entry.source.curseforge_ids().and_then(|(_, id)| failed.get(&id)) {
-                settle_retried(dir, before, entry)?;
+                let relative = format!("{}/{}", entry.target.directory(), entry.file_name);
+                settle_retried(dir, &relative, before, entry);
             }
         }
-        let tried: Vec<u32> = files.iter().filter_map(|file| Some(file.source.curseforge_ids()?.1)).collect();
-        replace_modlist_entries_for_file_ids(dir, &tried, &[], entries)
+        entries.extend(settled);
+        done.extend(files.iter().filter_map(|file| Some(file.source.curseforge_ids()?.1)));
+        replace_modlist_entries_for_file_ids(dir, &done, &[], entries)
     }
+}
+
+/// The failed files that are there by now, by their CurseForge file ids.
+#[derive(Default)]
+struct Settled {
+    entries: Vec<ModListEntry>,
+    /// Those that get no row, as file id → path.
+    untracked: HashMap<u32, String>,
+    ids: Vec<u32>,
+}
+
+/// Take the files out of `failed` that the user has put into the instance since.
+fn settle_failed(task: &PackTask<'_>, failed: &mut HashMap<u32, ModListEntry>) -> Result<Settled, Error> {
+    let recorded: Vec<String> = read_json_or_default(pack_files_file(task.dir))?;
+    let claimed: HashSet<String> = recorded.iter().map(|path| path_key(path)).collect();
+    let mut settled = Settled::default();
+    failed.retain(|id, row| {
+        let relative = format!("{}/{}", row.target.directory(), row.file_name);
+        if task.keeps(&relative) {
+            return true;
+        }
+        let Some(entry) = settle_present(task.dir, &relative, row, &claimed) else { return true };
+        settled.ids.push(*id);
+        if entry.target.tracks_modlist() {
+            settled.entries.push(entry);
+        } else {
+            settled.untracked.insert(*id, relative);
+        }
+        false
+    });
+    Ok(settled)
 }
 
 /// The pack's own blurb. It is cosmetic, so a failed lookup leaves it empty
