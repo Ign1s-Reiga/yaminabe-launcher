@@ -5,8 +5,8 @@ use super::super::backup::{Checksum, PackBackup};
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
     align_states, failed_entries, installed_entries, owned_names, pack_files_file, path_key, recorded_entry,
-    relative_path, remove_dropped, safe_destination, settle_entry, settle_retried, target_for, toggle_twin,
-    Keep, ModStates,
+    relative_path, remove_dropped, safe_destination, settle_entry, settle_present, settle_retried, target_for,
+    toggle_twin, Keep, ModStates,
 };
 use super::super::site::{PackGame, PackSite, PackTask, StagedZip};
 use super::super::download_each;
@@ -216,7 +216,7 @@ impl PackSite for Modrinth {
 }
 
 /// Download the files of `index` again whose row in the mod list says that they did
-/// not arrive. Those that the user has linked since stay as they are.
+/// not arrive. What the user has linked or put there since stays as it is.
 async fn retry_failed(
     mut index: MrpackIndex,
     dir: &Path,
@@ -225,23 +225,32 @@ async fn retry_failed(
 ) -> Result<(), Error> {
     let failed = failed_entries(dir);
     let claimed = claimed_paths(&index, dir, overrides);
+    let mut settled = Vec::new();
     index.files.retain(|file| {
         let row = failed.get(&file_name_of(Path::new(&file.path)));
-        let did_not_arrive =
-            row.is_some_and(|row| row.sha1 == file.hashes.sha1 && Some(row.target) == target_for(&file.path));
-        did_not_arrive && !file.downloads.is_empty()
+        let did_not_arrive = |row: &&ModListEntry| {
+            row.sha1 == file.hashes.sha1 && Some(row.target) == target_for(&file.path) && file.wanted_by_client()
+        };
+        let Some(row) = row.filter(did_not_arrive) else { return false };
+        let present = settle_present(dir, &file.path, row, &claimed);
+        let is_missing = present.is_none();
+        settled.extend(present);
+        is_missing && !file.downloads.is_empty()
     });
-    let tried: Vec<String> = index.files.iter().map(|file| file_name_of(Path::new(&file.path))).collect();
+    let mut done: Vec<String> = index.files.iter().map(|file| file_name_of(Path::new(&file.path))).collect();
+    done.extend(settled.iter().map(|entry| entry.file_name.clone()));
     let (previous, states) = (HashMap::new(), ModStates::default());
     let sync = PackSync { index: &index, instance_path: dir, previous: &previous, states: &states, claimed: &claimed, client };
-    let mut entries: Vec<ModListEntry> = sync.run(|_, _| {}).await?.entries.into_iter().map(|(_, entry)| entry).collect();
+    let (paths, mut entries): (Vec<Option<String>>, Vec<ModListEntry>) =
+        sync.run(|_, _| {}).await?.entries.into_iter().unzip();
     name_entries_by_project(&mut entries, client).await;
-    for entry in &mut entries {
-        if let Some(before) = failed.get(&entry.file_name) {
-            settle_retried(dir, before, entry)?;
+    for (relative, entry) in paths.iter().zip(&mut entries) {
+        if let (Some(relative), Some(before)) = (relative, failed.get(&entry.file_name)) {
+            settle_retried(dir, relative, before, entry);
         }
     }
-    replace_modlist_entries_for_file_ids(dir, &[], &tried, entries)
+    entries.extend(settled.into_iter().filter(|entry| entry.target.tracks_modlist()));
+    replace_modlist_entries_for_file_ids(dir, &[], &done, entries)
 }
 
 /// The trees a pack's overrides ship in, in the order they are applied:
@@ -680,8 +689,12 @@ mod upgrade_tests {
             file("mods/linked-too.jar", "", &dead),
             file("mods/missing.jar", "aa", &dead),
             file("mods/off.jar", &arrived, &dead),
+            file("mods/by-hand.jar", "", &dead),
+            file("mods/patched.jar", "bb", &dead),
+            file("mods/sub/nested.jar", "cc", &dead),
         ]);
-        for name in ["linked.jar", "linked-too.jar", "off.jar"] {
+        std::fs::create_dir(dir.join("mods/sub")).unwrap();
+        for name in ["linked.jar", "linked-too.jar", "off.jar", "by-hand.jar", "patched.jar", "sub/nested.jar"] {
             std::fs::write(dir.join("mods").join(name), "here").unwrap();
         }
         let failed = ModState::DownloadFailed;
@@ -690,9 +703,12 @@ mod upgrade_tests {
             entry("linked-too.jar", "", ModState::Enabled),
             entry("missing.jar", "aa", failed),
             ModListEntry { disabled_when_linked: true, ..entry("off.jar", &arrived, failed) },
+            entry("by-hand.jar", "", failed),
+            entry("patched.jar", "bb", failed),
+            ModListEntry { disabled_when_linked: true, ..entry("nested.jar", "cc", failed) },
         ];
         crate::commands::instance::replace_modlist_entries(&dir, rows).unwrap();
-        super::retry_failed(index, &dir, &[], &reqwest::Client::new()).await.unwrap();
+        super::retry_failed(index, &dir, &["mods/patched.jar".to_string()], &reqwest::Client::new()).await.unwrap();
 
         let states = super::installed_entries(&dir);
         let state = |name: &str| states[name].state;
@@ -700,6 +716,12 @@ mod upgrade_tests {
         assert!(dir.join("mods/linked.jar").exists() && dir.join("mods/linked-too.jar").exists());
         assert_eq!(state("off.jar"), ModState::Disabled, "the user had it off");
         assert!(dir.join("mods/off.jar.disabled").exists() && !dir.join("mods/off.jar").exists());
+        for name in ["by-hand.jar", "patched.jar"] {
+            assert!(dir.join("mods").join(name).exists(), "{name}");
+            assert_eq!((state(name), &states[name].sha1), (ModState::Enabled, &arrived), "{name}");
+        }
+        assert_eq!(state("nested.jar"), ModState::Disabled);
+        assert!(dir.join("mods/sub/nested.jar.disabled").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
