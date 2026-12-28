@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use yaminabe_launcher_shared::datamodels::{DownloadSource, InstanceMeta, LocalModpackInfo, ModLoader};
 use yaminabe_launcher_shared::error::Error;
 
+use super::backup::PackBackup;
 use super::pack_files::is_kept;
 use crate::AppState;
 use crate::commands::instance::create_instance_dir;
@@ -142,7 +143,8 @@ pub trait PackSite {
         async move {
             task.job.step("Downloading modpack");
             let zip = StagedZip(Self::download_zip(&task, &source).await?);
-            Self::upgrade_zip(&task, &zip.0, source).await
+            Self::upgrade_zip(&task, &zip.0, source).await?;
+            PackBackup::of(task.dir).finish()
         }
     }
 }

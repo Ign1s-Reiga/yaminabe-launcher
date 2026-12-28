@@ -15,12 +15,14 @@ use yaminabe_launcher_shared::datamodels::{
 };
 use yaminabe_launcher_shared::error::Error;
 
+mod backup;
 mod curseforge;
 mod modrinth;
 mod overrides;
 mod pack_files;
 mod site;
 
+pub use backup::PackBackup;
 use curseforge::CurseForge;
 use modrinth::Modrinth;
 use overrides::open_zip;

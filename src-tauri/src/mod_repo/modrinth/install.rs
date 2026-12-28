@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::super::backup::PackBackup;
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
     align_states, installed_entries, is_kept, owned_names, pack_files_file, path_key, recorded_entry,
@@ -80,7 +81,7 @@ impl PackSite for Modrinth {
         // match — so extracting first would let the stock jar overwrite a patched
         // one the pack deliberately ships.
         job.step("Extracting files");
-        pack.overrides().extract(dir, task.keep)?;
+        pack.overrides().extract(dir, task.keep, None)?;
 
         job.step("Finalizing");
         let mut entries: Vec<ModListEntry> = synced.entries.into_iter().map(|(_, entry)| entry).collect();
@@ -130,6 +131,12 @@ impl PackSite for Modrinth {
             align_states(dir, pack_paths.iter().map(|path| (path.as_str(), None)), &states, &claimed);
         };
 
+        // A pack can also list settings among its downloads.
+        let backup = PackBackup::of(dir);
+        for file in &pack.index.files {
+            backup.save(&file.path, |own| sha1_hex(own).eq_ignore_ascii_case(&file.hashes.sha1))?;
+        }
+
         job.step("Updating mods");
         let sync = PackSync {
             index: &pack.index,
@@ -153,7 +160,7 @@ impl PackSite for Modrinth {
         recorded.append(&mut pack.kept);
 
         job.step("Extracting files");
-        let extracted = pack.overrides().extract(dir, task.keep);
+        let extracted = pack.overrides().extract(dir, task.keep, Some(&backup));
         keep_off();
         extracted?;
 

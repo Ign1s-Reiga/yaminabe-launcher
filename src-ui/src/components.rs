@@ -8,6 +8,7 @@ pub mod log_viewer;
 pub mod mod_manager;
 pub mod modal;
 pub mod open_in_file_manager;
+pub mod pack_backup;
 pub mod pagination;
 pub mod project_search;
 pub mod ui;
