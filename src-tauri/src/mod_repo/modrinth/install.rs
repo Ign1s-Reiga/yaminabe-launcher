@@ -4,16 +4,17 @@ use std::path::{Path, PathBuf};
 use super::super::backup::{Checksum, PackBackup};
 use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, installed_entries, is_kept, owned_names, pack_files_file, path_key, recorded_entry,
-    relative_path, remove_dropped, safe_destination, settle_entry, target_for, toggle_twin,
+    align_states, failed_entries, installed_entries, is_kept, owned_names, pack_files_file, path_key, recorded_entry,
+    relative_path, remove_dropped, safe_destination, settle_entry, settle_retried, target_for, toggle_twin,
     ModStates,
 };
-use super::super::site::{PackGame, PackSite, PackTask};
+use super::super::site::{PackGame, PackSite, PackTask, StagedZip};
 use super::super::download_each;
 use super::api::{name_entries_by_project, selected_file, ResolvedFiles, Version};
 use super::mrpack::{read_index, read_local_modpack, resolve_loader, MrpackFile, MrpackIndex, INDEX_NAME};
 use crate::commands::instance::{
-    instance_meta_file, is_bare_file_name, replace_modlist_entries, upsert_modlist_entries,
+    instance_meta_file, is_bare_file_name, replace_modlist_entries, replace_modlist_entries_for_file_ids,
+    upsert_modlist_entries,
 };
 use crate::http_utils::{download_resource, fetch_json, sha1_hex};
 use crate::json::{read_json, write_json};
@@ -201,6 +202,44 @@ impl PackSite for Modrinth {
         info!("Upgraded '{}' (MC {}, {})", job.name, pack.game.mc_version, pack.game.mod_loader);
         Ok(())
     }
+
+    async fn retry(task: &PackTask<'_>, source: DownloadSource) -> Result<(), Error> {
+        let zip = StagedZip(Self::download_zip(task, &source).await?);
+        let mut archive = open_zip(&zip.0)?;
+        let mut index = read_index(&mut archive)?;
+        let mut overrides = Overrides::new(&mut archive, &OVERRIDE_TREES).paths(task.dir)?;
+        leave_out_kept(&mut index, &mut overrides, task.dir, task.keep);
+        retry_failed(index, task.dir, &overrides, &task.state.http_client).await
+    }
+}
+
+/// Download the files of `index` again whose row in the mod list says that they did
+/// not arrive. Those that the user has linked since stay as they are.
+async fn retry_failed(
+    mut index: MrpackIndex,
+    dir: &Path,
+    overrides: &[String],
+    client: &reqwest::Client,
+) -> Result<(), Error> {
+    let failed = failed_entries(dir);
+    let claimed = claimed_paths(&index, dir, overrides);
+    index.files.retain(|file| {
+        let row = failed.get(&file_name_of(Path::new(&file.path)));
+        let did_not_arrive =
+            row.is_some_and(|row| row.sha1 == file.hashes.sha1 && Some(row.target) == target_for(&file.path));
+        did_not_arrive && !file.downloads.is_empty()
+    });
+    let tried: Vec<String> = index.files.iter().map(|file| file_name_of(Path::new(&file.path))).collect();
+    let (previous, states) = (HashMap::new(), ModStates::default());
+    let sync = PackSync { index: &index, instance_path: dir, previous: &previous, states: &states, claimed: &claimed, client };
+    let mut entries: Vec<ModListEntry> = sync.run(|_, _| {}).await?.entries.into_iter().map(|(_, entry)| entry).collect();
+    name_entries_by_project(&mut entries, client).await;
+    for entry in &mut entries {
+        if let Some(before) = failed.get(&entry.file_name) {
+            settle_retried(dir, before, entry)?;
+        }
+    }
+    replace_modlist_entries_for_file_ids(dir, &[], &tried, entries)
 }
 
 /// The trees a pack's overrides ship in, in the order they are applied:
@@ -621,6 +660,45 @@ mod upgrade_tests {
     ) -> Result<super::SyncedPack, Error> {
         let client = &reqwest::Client::new();
         super::PackSync { index, instance_path: dir, previous, states, claimed, client }.run(|_, _| {}).await
+    }
+
+    /// Nothing listens on the port of the URL, so each download fails.
+    #[tokio::test]
+    async fn a_retry_leaves_what_the_user_linked_alone() {
+        let dir = temp_dir("retry");
+        let file = |path: &str, sha1: &str, downloads: &[&str]| MrpackFile {
+            path: path.to_string(),
+            downloads: downloads.iter().map(|url| url.to_string()).collect(),
+            ..indexed(sha1)
+        };
+        let dead = ["http://127.0.0.1:9/x.jar"];
+        let arrived = crate::http_utils::sha1_hex(b"here");
+        let mut index = index_with(file("mods/linked.jar", "", &[]));
+        index.files.extend([
+            file("mods/linked-too.jar", "", &dead),
+            file("mods/missing.jar", "aa", &dead),
+            file("mods/off.jar", &arrived, &dead),
+        ]);
+        for name in ["linked.jar", "linked-too.jar", "off.jar"] {
+            std::fs::write(dir.join("mods").join(name), "here").unwrap();
+        }
+        let failed = ModState::DownloadFailed;
+        let rows = vec![
+            entry("linked.jar", "", ModState::Enabled),
+            entry("linked-too.jar", "", ModState::Enabled),
+            entry("missing.jar", "aa", failed),
+            ModListEntry { disabled_when_linked: true, ..entry("off.jar", &arrived, failed) },
+        ];
+        crate::commands::instance::replace_modlist_entries(&dir, rows).unwrap();
+        super::retry_failed(index, &dir, &[], &reqwest::Client::new()).await.unwrap();
+
+        let states = super::installed_entries(&dir);
+        let state = |name: &str| states[name].state;
+        assert_eq!([state("linked.jar"), state("linked-too.jar"), state("missing.jar")], [ModState::Enabled, ModState::Enabled, failed]);
+        assert!(dir.join("mods/linked.jar").exists() && dir.join("mods/linked-too.jar").exists());
+        assert_eq!(state("off.jar"), ModState::Disabled, "the user had it off");
+        assert!(dir.join("mods/off.jar.disabled").exists() && !dir.join("mods/off.jar").exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn index_with(file: MrpackFile) -> super::MrpackIndex {

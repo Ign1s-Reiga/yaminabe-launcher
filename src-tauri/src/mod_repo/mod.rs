@@ -109,6 +109,16 @@ pub async fn upgrade_modpack(task: PackTask<'_>, source: DownloadSource) -> Resu
     }
 }
 
+/// Download the files of an instance's modpack that did not arrive before.
+pub async fn retry_modpack(task: PackTask<'_>, source: DownloadSource) -> Result<(), Error> {
+    task.job.step("Downloading missing mods");
+    match source {
+        DownloadSource::CurseForge { .. } => CurseForge::retry(&task, source).await,
+        DownloadSource::Modrinth { .. } => Modrinth::retry(&task, source).await,
+        DownloadSource::Manual => Err(no_site()),
+    }
+}
+
 fn no_site() -> Error {
     Error::Unsupported("a modpack without a site cannot be downloaded".to_string())
 }

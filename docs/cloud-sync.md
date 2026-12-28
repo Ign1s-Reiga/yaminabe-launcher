@@ -126,8 +126,8 @@ first. Each computer gets them from CurseForge or Modrinth instead:
 - **Another version of the pack later:** after the download, the launcher installs that
   version over the instance, as an upgrade does. What is synced stays as it arrived,
   and so do the usual folders that are not synced, such as `config`, but not `mods`
-  and `resourcepacks`. Mods that could not be downloaded are tried again at the next
-  launch or sync.
+  and `resourcepacks`. At the next launch or sync only the mods that could not be
+  downloaded are tried again, and the sync counts as done also if that fails.
 
 An instance without a modpack is only downloaded. Until another version is installed,
 the instance does not launch, as worlds lose the items of missing mods. If the mods are
