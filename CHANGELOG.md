@@ -3,6 +3,28 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.0.0-beta.1 — 2026-12-29
+
+- **This is a beta:** the sandbox is complete but not yet tried on many computers.
+  Back up worlds you care about before you turn it on.
+- New: run an instance's game in a sandbox, so a malicious mod can do less harm. It
+  is off by default. Turn it on in the instance's Settings tab.
+- A sandboxed game can change only its own instance. It cannot open your other
+  files, other instances, saved passwords or other programs.
+- Choose what it may connect to. Standard allows the whole internet, Strict only
+  the sites Minecraft and the mod loaders need, and Custom also your own domains.
+- Strict and Custom do not support voice chat mods. To join a server with Custom,
+  add its address first.
+- If the sandbox cannot be set up, the game does not start. You can turn the sandbox
+  off again at any time. It has only been tried on Windows 11.
+- The installers of Forge and NeoForge now always run in a sandbox where the
+  computer supports it.
+- Launcher 1.7.5 turns an instance's sandbox off when it saves that instance on
+  another computer. Update all computers that sync it.
+- A modpack that would unpack to a huge size is now refused before it fills the disk.
+- Fixed: an instance's sync settings could jump back to the old choice when changed
+  right after the Settings tab was opened.
+
 ## 1.7.5 — 2026-12-28
 
 - **Before you update:** let 1.7.4 finish its sync on every computer. Then update
