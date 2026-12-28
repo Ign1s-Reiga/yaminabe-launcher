@@ -618,6 +618,31 @@ async fn what_1_7_1_synced_goes_on() {
     assert_eq!(SyncState::load(&desktop.0).unwrap().folders.unwrap()[..], ["saves", "mods", "config", OTHER_FILES, "kubejs", "servers.dat"]);
 }
 
+/// It is no change that would be uploaded, or asked about on a second computer.
+#[tokio::test]
+async fn the_mod_records_that_1_7_1_compared_are_no_change() {
+    let fake = FakeDrive::start().await;
+    let desktop = Computer::new("old-records", "desktop");
+    desktop.write("saves/a", "a");
+    desktop.write(".launcher/modlist.json", "[1]");
+    SyncState::save_settings(&desktop.0, None, Some(vec!["saves".into()])).unwrap();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    let as_1_7_1 = || {
+        let mut state = SyncState::load(&desktop.0).unwrap();
+        let records = fingerprints::of_records(&desktop.0, true).unwrap();
+        state.synced.as_mut().unwrap().fingerprints.set(LAUNCHER_DIR, Some(records));
+        state.save(&desktop.0).unwrap();
+    };
+    as_1_7_1();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+    desktop.write(".launcher/modlist.json", "[2]");
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate, "not compared any more");
+
+    as_1_7_1();
+    desktop.set_meta(|meta| meta.description = "new".into());
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded, "a real change");
+}
+
 #[tokio::test]
 async fn the_mod_list_stays_with_mods_that_are_not_synced() {
     let fake = FakeDrive::start().await;
