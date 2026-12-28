@@ -694,6 +694,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_agent_needs_no_visual_c_runtime() {
+        let agent = String::from_utf8_lossy(AGENT).to_lowercase();
+        assert!(agent.contains("kernel32.dll"));
+        assert!(!agent.contains("vcruntime") && !agent.contains("api-ms-win-crt"));
+    }
+
     /// A Java that can run a source file, which Java 8 cannot. GitHub's runners have
     /// one, so there a missing one fails the test. Elsewhere it is only skipped.
     fn java() -> Option<String> {

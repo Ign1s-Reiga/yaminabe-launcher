@@ -76,7 +76,8 @@ fn build_sandbox_agent() {
         .arg("--target-dir").arg(out.join("agent"))
         // Meant for the launcher itself, such as Clippy's wrapper.
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        // Java 8 has no Visual C++ runtime of its own, and not every computer has one.
+        .env("CARGO_ENCODED_RUSTFLAGS", "-Ctarget-feature=+crt-static")
         .status().expect("cannot run Cargo for the sandbox agent");
     assert!(status.success(), "the sandbox agent does not build");
     let built = out.join("agent").join(target).join("release").join("yaminabe_sandbox_agent.dll");
