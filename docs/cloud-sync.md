@@ -55,7 +55,9 @@ appDataFolder/
 
 Up to 1.7.4 it was a normal folder, `Yaminabe Launcher`. Google cannot move files from
 there into the hidden one, so after the new sign-in each instance is uploaded again.
-The old folder stays until the user deletes it.
+A revision of the old folder, or of another account, does not count any more. A computer
+that has one asks once which version to keep. The old folder stays until the user
+deletes it.
 
 In return the user cannot take a world out in the browser, only with a launcher. If
 they remove the app from their Google Drive, or delete its hidden data in the settings

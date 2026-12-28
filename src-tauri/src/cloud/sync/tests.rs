@@ -365,6 +365,28 @@ async fn a_deleted_cloud_copy_is_uploaded_again() {
     }
 }
 
+/// As after 1.7.5 moved the cloud's files, where the old numbers mean nothing.
+#[tokio::test]
+async fn a_revision_of_another_cloud_does_not_count() {
+    let (before, now) = (FakeDrive::start().await, FakeDrive::start().await);
+    let (desktop, laptop) = in_step("other-cloud", &before).await;
+    desktop.write("saves/World/level.dat", "day 9");
+    assert_eq!(desktop.sync(&before).await, SyncOutcome::Uploaded);
+    for computer in [&desktop, &laptop] {
+        SyncState { cloud: None, ..SyncState::load(&computer.0).unwrap() }.save(&computer.0).unwrap();
+    }
+    for day in ["day 2", "day 3", "day 4 "] {
+        laptop.write("saves/World/level.dat", day);
+        assert_eq!(laptop.sync(&now).await, SyncOutcome::Uploaded);
+    }
+    assert!(matches!(desktop.sync(&now).await, SyncOutcome::Conflict(_)), "the older world has the higher number");
+    assert_eq!(desktop.read("saves/World/level.dat").unwrap(), "day 9");
+
+    // Without a note of the cloud, one that holds the revision is the right one.
+    assert_eq!(desktop.sync(&before).await, SyncOutcome::UpToDate);
+    assert!(SyncState::load(&desktop.0).unwrap().cloud.is_some());
+}
+
 /// Stop the swap after each of its steps, as a crash would, and finish it.
 #[test]
 fn a_swap_cut_short_is_finished() {

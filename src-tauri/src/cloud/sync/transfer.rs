@@ -172,6 +172,7 @@ impl Transfer<'_> {
             enabled: state.enabled,
             folders: Some(folders),
             synced: Some(Revision { manifest: manifest.clone(), fingerprints }),
+            cloud: Some(self.cloud.id().to_string()),
             publishing: None,
             pack,
         };

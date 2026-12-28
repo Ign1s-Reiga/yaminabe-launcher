@@ -152,6 +152,11 @@ impl<'a> CloudFolder<'a> {
         Ok(CloudFolder { drive, instances })
     }
 
+    /// Tells this cloud from others, such as another account's.
+    pub fn id(&self) -> &str {
+        &self.instances
+    }
+
     /// The ID of the folder that holds an instance's archives and manifests.
     pub async fn instance_folder(&self, id: &str) -> Result<String, Error> {
         self.drive.ensure_folder(&self.instances, id).await

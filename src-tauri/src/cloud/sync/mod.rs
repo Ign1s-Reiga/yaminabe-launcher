@@ -109,6 +109,9 @@ impl SyncRun<'_> {
         let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
         let mut state = SyncState::load(dir)?;
         let newest = self.in_time(cloud.newest(&meta.id)).await?;
+        if state.settle_cloud(cloud.id(), &newest) {
+            state.save(dir)?;
+        }
         self.settle_publishing(&mut state, &newest).await?;
 
         let folders = state.folders_of(&meta, self.excluded).without_links(dir).with_other_files(dir)?;

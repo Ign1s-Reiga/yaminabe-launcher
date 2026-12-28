@@ -7,8 +7,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 
 - **Before you update:** let 1.7.4 finish its sync on every computer. Then update
   all of them, as this version does not sync with older ones.
-- **Update first the computer that has your newest worlds.** The first one to
-  sync fills the new place in Google Drive.
+- The first computer to sync fills the new place in Google Drive. The others ask
+  once for each instance which version to keep, so nothing is replaced unasked.
 - Cloud Sync now keeps its files in a hidden folder of your Google Drive, so they
   no longer show up between your own files. Sign out and in again for this in
   Settings → Cloud Sync.
