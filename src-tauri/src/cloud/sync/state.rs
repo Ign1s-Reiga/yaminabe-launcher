@@ -4,7 +4,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, OTHER_FILES, SyncFolder, SyncSettings};
 use yaminabe_launcher_shared::error::Error;
-use super::fingerprints::Fingerprints;
+use super::fingerprints::{Fingerprints, of_records};
 use super::folders::{Folders, OLD_DEFAULT_FOLDERS, is_link, other_files, size};
 use crate::cloud::registry::{ArchiveRef, Manifest};
 use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
@@ -98,6 +98,18 @@ impl SyncState {
     /// for, as that takes long.
     pub fn is_behind(&self, cloud: &CloudInstance) -> bool {
         self.synced.as_ref().is_none_or(|synced| synced.manifest.instance.revision < cloud.revision)
+    }
+
+    /// 1.7.1 also compared the records of mods that it did not sync. Compare without
+    /// them from now on, if nothing has changed since. Returns whether it did so.
+    pub(super) fn forget_mod_records(&mut self, dir: &Path, current: &Fingerprints) -> Result<bool, Error> {
+        let Some(synced) = &mut self.synced else { return Ok(false) };
+        let (before, now) = (synced.fingerprints.get(LAUNCHER_DIR), current.get(LAUNCHER_DIR));
+        if before == now || before != Some(&of_records(dir, true)?) {
+            return Ok(false);
+        }
+        synced.fingerprints.set(LAUNCHER_DIR, now.cloned());
+        Ok(true)
     }
 
     pub fn pack(&self) -> PackState {
