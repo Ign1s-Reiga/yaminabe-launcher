@@ -121,7 +121,8 @@ An instance installed from a modpack also leaves out `mods` and `resourcepacks` 
 first. Each computer gets them from CurseForge or Modrinth instead:
 
 - **New on this computer:** the launcher first installs the modpack, and then puts what
-  the cloud holds over it. If either fails, nothing stays, and it can be tried again.
+  the cloud holds over it. If the cloud's part fails, nothing stays, and it can be tried
+  again. If only the modpack fails, the next launch tries that again.
 - **Another version of the pack later:** after the download, the launcher installs that
   version over the instance, as an upgrade does. What is synced stays as it arrived,
   and so do the usual folders that are not synced, such as `config`, but not `mods`

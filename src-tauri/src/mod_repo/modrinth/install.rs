@@ -61,7 +61,7 @@ impl PackSite for Modrinth {
         zip: &Path,
         source: DownloadSource,
         category: String,
-    ) -> Result<(), Error> {
+    ) -> Result<InstanceMeta, Error> {
         let PackTask { job, dir, state, .. } = *task;
         let mut pack = Pack::open(task, zip).await?;
         let claimed = pack.claimed(dir);
@@ -100,7 +100,6 @@ impl PackSite for Modrinth {
             ..InstanceMeta::default()
         };
         pack.game.record_in(&mut meta);
-        write_json(instance_meta_file(dir), &meta)?;
 
         info!(
             "Installed '{}' from {} (MC {}, {})",
@@ -109,7 +108,7 @@ impl PackSite for Modrinth {
             pack.game.mc_version,
             pack.game.mod_loader
         );
-        Ok(())
+        Ok(meta)
     }
 
     /// Files the new version still ships are downloaded, unless their hash says

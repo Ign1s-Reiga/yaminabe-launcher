@@ -210,7 +210,7 @@ impl SyncRun<'_> {
 
 impl Transfer<'_> {
     /// The revision to download of an instance this computer does not have, and its
-    /// settings, which say what modpack to install first. Its new folder stays empty.
+    /// settings, which say what modpack to install first. Its new folder stays as it is.
     pub async fn find_new(&self, id: &str) -> Result<(Manifest, InstanceMeta), Error> {
         // Of several after uploads at once, the next sync asks which to keep.
         let manifest = self.cloud.newest(id).await?.into_iter().max_by_key(|m| m.instance.synced_at);
@@ -226,9 +226,13 @@ impl Transfer<'_> {
     pub async fn download_new(&self, manifest: &Manifest, own: InstanceMeta, pack: PackState) -> Result<(), Error> {
         let state = SyncState { enabled: Some(true), pack, ..Default::default() };
         self.download(&Local { meta: own, state, current: Fingerprints::default() }, manifest).await?;
-        // Only what the modpack had just brought, and nothing of the user.
+        // Only what the modpack had just brought, and nothing of the user. The instance
+        // is complete, so this is no failure.
         let dir = self.dir.to_path_buf();
-        blocking(move || SwapFolders::of(&dir).drop_backup()).await
+        if let Err(e) = blocking(move || SwapFolders::of(&dir).drop_backup()).await {
+            warn!("cannot remove what the cloud's files replaced in {}: {e}", self.dir.display());
+        }
+        Ok(())
     }
 }
 
