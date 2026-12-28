@@ -30,7 +30,7 @@ use crate::commands::minecraft::{
     VersionManifest, get_minecraft_versions, get_modloader_versions, minecraft_versions,
 };
 use crate::commands::modfile::{
-    download_mods, get_pack_backup, get_popular_modpacks, install_modpack, install_modpack_from_file,
+    download_mods, get_modpack_description, get_pack_backup, get_popular_modpacks, install_modpack, install_modpack_from_file,
     link_mods, list_project_files, open_project_page, read_modpack_file,
     search_projects, swap_pack_backup, upgrade_modpack,
 };
@@ -409,6 +409,7 @@ pub fn run() {
             install_modpack_from_file,
             pick_modpack_file,
             open_project_page,
+            get_modpack_description,
             pick_mod_files,
             create_instance,
             get_instances,

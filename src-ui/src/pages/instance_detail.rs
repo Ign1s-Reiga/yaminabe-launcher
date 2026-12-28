@@ -2,6 +2,7 @@ use crate::components::instance_sync::{InstanceSync, InstanceSyncSection, SyncNo
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::pack_backup::PackBackupSection;
+use crate::components::pack_description::PackDescription;
 use crate::components::activity_dock::RunningRegistry;
 use crate::components::card::managed_notice_card::ManagedNoticeCard;
 use crate::components::modal::upgrade_modal::UpgradeModpackModal;
@@ -17,7 +18,7 @@ use leptos::{component, view, IntoView};
 use leptos_router::hooks::{use_navigate, use_params, use_query_map};
 use leptos_router::params::Params;
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, JavaInstall, LaunchMode, ModLoader};
+use yaminabe_launcher_shared::datamodels::{DownloadSource, InstanceMeta, JavaInstall, LaunchMode, ModLoader};
 
 /// Detail-page tabs, in order; the first is the default. Single source for both
 /// the TabBar and the `?tab=` deep-link validation.
@@ -26,6 +27,11 @@ const TABS: [&str; 3] = ["Description", "Mods", "Settings"];
 #[derive(Params, PartialEq, Clone)]
 struct InstanceParams {
     id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SourceArgs {
+    source: DownloadSource,
 }
 
 #[derive(Serialize)]
@@ -111,6 +117,14 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
 
     let java_installs = LocalResource::new(|| async move {
         ipc::call_noargs::<Vec<JavaInstall>>("get_java_installs").await.unwrap_or_default()
+    });
+
+    // Here and not in its tab, so that switching tabs does not load it again.
+    let pack_page = instance.origin.is_managed().then(|| {
+        let source = instance.origin.clone();
+        LocalResource::new(move || {
+            ipc::call::<_, String>("get_modpack_description", SourceArgs { source: source.clone() })
+        })
     });
 
     let description_sig = RwSignal::new(instance.description.clone());
@@ -206,12 +220,15 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
         <Show when=move || active_tab.get() == "Description">
             {move || {
                 let desc = description_sig.get();
-                if desc.is_empty() {
+                if !desc.is_empty() {
+                    view! { <p class=desc_text>{desc}</p> }.into_any()
+                } else if pack_page.is_none() {
                     view! { <p class=desc_empty>"No description provided."</p> }.into_any()
                 } else {
-                    view! { <p class=desc_text>{desc}</p> }.into_any()
+                    ().into_any()
                 }
             }}
+            {pack_page.map(|page| view! { <div style="margin-top: 20px;"><PackDescription page=page /></div> })}
         </Show>
 
         // ── Mods tab ──────────────────────────────────────────────────────────

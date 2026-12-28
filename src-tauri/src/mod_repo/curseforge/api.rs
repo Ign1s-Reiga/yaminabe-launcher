@@ -370,6 +370,17 @@ pub async fn fetch_project_summaries(
 }
 
 
+#[derive(Deserialize)]
+struct DescriptionResponse {
+    data: String,
+}
+
+/// What the project's page says, as its author's HTML.
+pub async fn project_description(project_id: u32, api_key: &str, client: &reqwest::Client) -> Result<String, Error> {
+    let url = format!("https://api.curseforge.com/v1/mods/{project_id}/description");
+    Ok(fetch_json(client, &url).header("x-api-key", api_key).send::<DescriptionResponse>().await?.data)
+}
+
 /// The page a user can download `file_id` from by hand, resolved from the
 /// project's own `websiteUrl` rather than assembled from an id — CurseForge
 /// addresses projects by slug, which nothing in the modlist records. For a file
