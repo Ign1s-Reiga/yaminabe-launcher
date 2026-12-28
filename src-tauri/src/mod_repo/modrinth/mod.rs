@@ -8,5 +8,5 @@ mod api;
 mod install;
 mod mrpack;
 
-pub use api::{download_file_by_sha1, list_project_files, search_projects};
+pub use api::{download_file_by_sha1, list_project_files, project_description, search_projects};
 pub use install::Modrinth;

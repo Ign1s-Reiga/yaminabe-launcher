@@ -261,6 +261,12 @@ pub async fn open_project_page(
         .map_err(|e| Error::ChildProcess(e.to_string()))
 }
 
+/// What the page of an instance's modpack says on its site, as safe HTML.
+#[tauri::command]
+pub async fn get_modpack_description(source: DownloadSource, state: State<'_, AppState>) -> Result<String, Error> {
+    mod_repo::project_description(&source, &state.curseforge_api_key(), &state.http_client).await
+}
+
 /// How long a cached page of popular modpacks is served without asking
 /// CurseForge again. They move on the order of days; the Home page asks on
 /// every visit.

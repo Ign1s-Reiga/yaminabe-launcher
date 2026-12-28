@@ -17,6 +17,7 @@ use yaminabe_launcher_shared::error::Error;
 
 mod backup;
 mod curseforge;
+mod description;
 mod modrinth;
 mod overrides;
 mod pack_files;
@@ -24,6 +25,7 @@ mod site;
 
 pub use backup::PackBackup;
 use curseforge::CurseForge;
+pub use description::project_description;
 use modrinth::Modrinth;
 use overrides::open_zip;
 pub use pack_files::{Keep, untracked_files, write_untracked_files};

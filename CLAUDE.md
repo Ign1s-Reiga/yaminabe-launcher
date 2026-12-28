@@ -94,6 +94,7 @@ src-tauri/src/
     │                        # every site shares; `PackTask`, `PackGame`
     ├── overrides.rs         # `Overrides`: the files a pack's zip holds itself
     ├── backup.rs            # `PackBackup`: the settings that the last upgrade replaced
+    ├── description.rs       # A project's page from its site, as HTML that is safe to show
     ├── curseforge.rs        # CurseForge API: modpack search/files, modpack install,
     │                        # mod parallel download
     └── modrinth.rs          # Modrinth API: mod download by version id
@@ -155,6 +156,7 @@ src-ui/src/
 │   │                        # auto-scroll until a window-level mouseup fires.
 │   ├── open_in_file_manager.rs
 │   ├── pack_backup.rs       # Instance settings: put back what a modpack upgrade replaced
+│   ├── pack_description.rs  # Description tab: the modpack's page from its site
 │   ├── pagination.rs        # Numeric pager with first/last/current ± 1 visible,
 │   │                        # ellipsis gaps elsewhere
 │   └── settings.rs          # SettingsSection / SettingsProp / SaveState scaffolding

@@ -292,6 +292,17 @@ async fn fetch_project(project_id: &str, client: &reqwest::Client) -> Option<Pro
     }
 }
 
+#[derive(Deserialize)]
+struct ProjectBody {
+    body: String,
+}
+
+/// What the project's page says, as its author's Markdown.
+pub async fn project_description(project_id: &str, client: &reqwest::Client) -> Result<String, Error> {
+    let url = format!("https://api.modrinth.com/v2/project/{project_id}");
+    Ok(fetch_json(client, &url).send::<ProjectBody>().await?.body)
+}
+
 pub fn selected_file(version: &Version) -> Option<&VersionFile> {
     version
         .files
