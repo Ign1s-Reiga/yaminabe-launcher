@@ -1,3 +1,4 @@
+use super::super::overrides::open_zip;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -95,10 +96,7 @@ pub fn resolve_loader(dependencies: &HashMap<String, String>) -> (ModLoader, Opt
 
 /// Describe a `.mrpack` without installing it.
 pub fn read_local_modpack(zip_path: &Path) -> Result<LocalModpackInfo, Error> {
-    let file = std::fs::File::open(zip_path)
-        .map_err(|e| Error::Invalid(format!("cannot open {}: {e}", zip_path.display())))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|_| Error::Invalid(format!("{} is not a zip file", zip_path.display())))?;
+    let mut archive = open_zip(zip_path)?;
     let index = read_index(&mut archive)?;
     let (mod_loader, mod_loader_version) = resolve_loader(&index.dependencies);
     Ok(LocalModpackInfo {

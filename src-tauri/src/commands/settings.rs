@@ -73,7 +73,7 @@ pub async fn pick_modpack_file(app: tauri::AppHandle) -> Option<String> {
 /// plus whatever this returns). Extend the array here to offer more folders.
 #[tauri::command]
 pub fn get_instance_subfolders(id: String, state: State<'_, AppState>) -> Vec<String> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    let install_dir = state.install_dir();
     let Ok(dir) = find_instance_dir(Path::new(&install_dir), &id) else {
         return Vec::new();
     };
@@ -86,8 +86,7 @@ pub fn get_instance_subfolders(id: String, state: State<'_, AppState>) -> Vec<St
 
 #[tauri::command]
 pub fn open_instance_subfolder(id: String, subfolder: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), Error> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    let dir = find_instance_dir(Path::new(&install_dir), &id)?;
+    let dir = state.instance_dir(&id)?;
     let path = if subfolder.is_empty() { dir } else { dir.join(&subfolder) };
     app.opener().open_path(path.to_string_lossy().as_ref(), Option::<String>::None)
         .map_err(|e| Error::ChildProcess(e.to_string()))

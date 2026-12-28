@@ -1,3 +1,4 @@
+use super::super::overrides::open_zip;
 use serde::Deserialize;
 use std::io::Read;
 use std::str::FromStr;
@@ -93,10 +94,7 @@ pub fn manifest_file_ids(manifest: &ModpackManifest) -> Vec<u32> {
 /// confirm the file they picked and a zip that is not a CurseForge modpack is
 /// rejected before an instance directory exists.
 pub fn read_local_modpack(zip_path: &Path) -> Result<LocalModpackInfo, Error> {
-    let file = std::fs::File::open(zip_path)
-        .map_err(|e| Error::Invalid(format!("cannot open {}: {e}", zip_path.display())))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|_| Error::Invalid(format!("{} is not a zip file", zip_path.display())))?;
+    let mut archive = open_zip(zip_path)?;
     let manifest = read_manifest(&mut archive)?;
     let (mod_loader, mod_loader_version) = resolve_loader(&manifest)?;
     Ok(LocalModpackInfo {

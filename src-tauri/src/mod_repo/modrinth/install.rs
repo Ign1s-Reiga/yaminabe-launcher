@@ -1,262 +1,247 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
+use super::super::overrides::{open_zip, Overrides};
 use super::super::pack_files::{
-    align_states, installed_entries, is_kept, override_paths, owned_names, pack_files_file, path_key,
-    recorded_entry, relative_path, remove_dropped, safe_destination, settle_entry, target_for,
-    toggle_twin, ModStates,
+    align_states, installed_entries, owned_names, pack_files_file, path_key, recorded_entry,
+    relative_path, remove_dropped, safe_destination, settle_entry, target_for, toggle_twin,
+    ModStates,
 };
+use super::super::site::{PackGame, PackSite, PackTask};
+use super::super::download_each;
 use super::api::{name_entries_by_project, selected_file, ResolvedFiles, Version};
-use super::mrpack::{read_index, resolve_loader, MrpackFile, MrpackIndex, INDEX_NAME};
+use super::mrpack::{read_index, read_local_modpack, resolve_loader, MrpackFile, MrpackIndex, INDEX_NAME};
 use crate::commands::instance::{
-    create_instance_dir, instance_meta_file, is_bare_file_name, replace_modlist_entries,
-    upsert_modlist_entries,
+    instance_meta_file, is_bare_file_name, replace_modlist_entries, upsert_modlist_entries,
 };
-use crate::emit_progress;
 use crate::http_utils::{download_resource, fetch_json, sha1_hex};
-use crate::install_task::ensure_game_and_loader;
 use crate::json::{read_json, write_json};
-use crate::AppState;
 use log::{info, warn};
-use tauri::State;
-use tokio::sync::Semaphore;
 use yaminabe_launcher_shared::datamodels::{
-    DownloadSource, InstanceMeta, ModListEntry, ModLoader, ModState, ProjectFileTarget,
+    DownloadSource, InstanceMeta, LocalModpackInfo, ModListEntry, ModState, ProjectFileTarget,
 };
 use yaminabe_launcher_shared::error::Error;
 
-/// The name a path ends in, for the modlist.
-fn file_name_of(dest: &Path) -> String {
-    dest.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
+/// Modrinth, whose packs are `.mrpack` files. Each file of one is fetched straight
+/// from the URLs that its index lists, so nothing here needs an API key. A file
+/// that cannot be fetched is recorded rather than ending the install.
+pub struct Modrinth;
 
-/// A modlist row for a file that was never fetched, so the Mods tab can offer
-/// to link it by hand.
-fn unfetched_entry(file: &MrpackFile, target: ProjectFileTarget) -> ModListEntry {
-    ModListEntry {
-        file_name: file_name_of(Path::new(&file.path)),
-        project_name: String::new(),
-        icon_url: None,
-        sha1: file.hashes.sha1.clone(),
-        source: DownloadSource::Manual,
-        target,
-        size: file.file_size,
-        state: ModState::DownloadFailed,
-        disabled_when_linked: false,
+impl PackSite for Modrinth {
+    fn read_local(zip: &Path) -> Result<LocalModpackInfo, Error> {
+        read_local_modpack(zip)
     }
-}
 
-/// Try each URL the index lists in turn. They are mirrors of one file, so the
-/// first that works wins and only the last error is worth reporting.
-async fn download_from_mirrors(
-    planned: &PlannedDownload,
-    client: &reqwest::Client,
-) -> Result<(), Error> {
-    let mut last = Error::Invalid(format!("no download URL for {}", planned.path));
-    for url in &planned.downloads {
-        match download_resource(client, url, &planned.sha1, planned.dest.clone()).await {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                warn!("mirror {url} failed for {}: {e}", planned.path);
-                last = e;
-            }
+    async fn download_zip(task: &PackTask<'_>, source: &DownloadSource) -> Result<PathBuf, Error> {
+        let DownloadSource::Modrinth { version_id, .. } = source else {
+            return Err(Error::Unsupported("not a Modrinth modpack source".to_string()));
+        };
+        let client = &task.state.http_client;
+        let url = format!("https://api.modrinth.com/v2/version/{version_id}");
+        let version = fetch_json(client, &url).send::<Version>().await?;
+        let file = selected_file(&version)
+            .ok_or_else(|| Error::NotExists(format!("Modrinth version {version_id} lists no file")))?;
+
+        // The name comes from the API, not from us; refuse one that would stage the
+        // zip outside the instance's cache directory.
+        if !is_bare_file_name(&file.filename) {
+            return Err(Error::Invalid(format!(
+                "Modrinth version {version_id} names its file '{}'",
+                file.filename
+            )));
         }
-    }
-    Err(last)
-}
-
-/// One file's worth of work, owned so it can be handed to a task of its own.
-struct PlannedDownload {
-    /// The index's own path, for logging.
-    path: String,
-    /// Where it goes, spelled as [`claimed_paths`] spells it.
-    relative: String,
-    dest: PathBuf,
-    /// `None` when the mod list does not model where this file goes.
-    target: Option<ProjectFileTarget>,
-    sha1: String,
-    downloads: Vec<String>,
-    file_size: u64,
-}
-
-/// How many files to fetch at once. Matches what the CurseForge path allows, so
-/// neither install is markedly harder on a connection than the other.
-const DOWNLOAD_CONCURRENCY: usize = 3;
-
-/// Fetch the planned files a few at a time, in the order planned.
-///
-/// Only the network work is concurrent. What each result then does to the
-/// instance — renaming a mod back to disabled, clearing what a failure
-/// superseded — stays with the caller, in order, so two files never race over
-/// the same directory and a failure still stops the run.
-async fn run_downloads(
-    planned: Vec<PlannedDownload>,
-    client: &reqwest::Client,
-    report: impl Fn(usize, usize),
-) -> Result<Vec<(PlannedDownload, Result<(), Error>)>, Error> {
-    let total = planned.len();
-    let semaphore = Arc::new(Semaphore::new(DOWNLOAD_CONCURRENCY));
-    let mut handles = Vec::with_capacity(total);
-
-    for file in planned {
-        let client = client.clone();
-        let semaphore = Arc::clone(&semaphore);
-        handles.push(tokio::spawn(async move {
-            let permit = semaphore
-                .acquire_owned()
-                .await
-                .map_err(|e| Error::ChildProcess(format!("semaphore acquire: {e}")))?;
-            let outcome = download_from_mirrors(&file, &client).await;
-            drop(permit);
-            Ok::<_, Error>((file, outcome))
-        }));
+        let cache_path = task.dir.join(ProjectFileTarget::Modpack.directory()).join(&file.filename);
+        download_resource(client, &file.url, &file.hashes.sha1, cache_path.clone()).await?;
+        Ok(cache_path)
     }
 
-    let mut finished = Vec::with_capacity(total);
-    for handle in handles {
-        finished.push(
-            handle
-                .await
-                .map_err(|e| Error::ChildProcess(format!("download task panicked: {e}")))??,
+    async fn install_zip(
+        task: &PackTask<'_>,
+        zip: &Path,
+        source: DownloadSource,
+        category: String,
+    ) -> Result<(), Error> {
+        let PackTask { job, dir, state, .. } = *task;
+        let mut pack = Pack::open(task, zip).await?;
+        let claimed = pack.claimed(dir);
+        let sync = PackSync {
+            index: &pack.index,
+            instance_path: dir,
+            previous: &HashMap::new(),
+            states: &ModStates::default(),
+            claimed: &claimed,
+            client: &state.http_client,
+        };
+        job.step("Downloading mods");
+        let synced = sync.run(|done, total| job.step(&format!("Downloading mods ({done}/{total})"))).await?;
+
+        // After the downloads, not before: the format has overrides win over what a
+        // pack lists, and download_resource replaces a file whose hash does not
+        // match — so extracting first would let the stock jar overwrite a patched
+        // one the pack deliberately ships.
+        job.step("Extracting files");
+        pack.overrides().extract(dir, task.keep)?;
+
+        job.step("Finalizing");
+        let mut entries: Vec<ModListEntry> = synced.entries.into_iter().map(|(_, entry)| entry).collect();
+        name_entries_by_project(&mut entries, &state.http_client).await;
+        upsert_modlist_entries(dir, entries)?;
+        write_json(pack_files_file(dir), &with_overrides(synced.paths, &pack.shipped_overrides))?;
+
+        let mut meta = InstanceMeta {
+            id: job.id.to_string(),
+            name: job.name.to_string(),
+            description: pack.description(),
+            category,
+            origin: source,
+            ..InstanceMeta::default()
+        };
+        pack.game.record_in(&mut meta);
+        write_json(instance_meta_file(dir), &meta)?;
+
+        info!(
+            "Installed '{}' from {} (MC {}, {})",
+            job.name,
+            zip.display(),
+            pack.game.mc_version,
+            pack.game.mod_loader
         );
-        report(finished.len(), total);
+        Ok(())
     }
-    Ok(finished)
+
+    /// Files the new version still ships are downloaded, unless their hash says
+    /// they are unchanged, and files it no longer ships are deleted. The user's
+    /// saves, configs and screenshots stay.
+    async fn upgrade_zip(task: &PackTask<'_>, zip: &Path, source: DownloadSource) -> Result<(), Error> {
+        let PackTask { job, dir, state, .. } = *task;
+        let mut pack = Pack::open(task, zip).await?;
+
+        // Read before anything is written: this is the record of what the instance
+        // had, and it is only replaced once the new files are on disk.
+        let previous = installed_entries(dir);
+        let installed_before = installed_before(dir, &previous)?;
+        let states = ModStates::read(dir, &previous, &installed_before);
+        let pack_paths = pack.paths(dir);
+        let claimed = pack.claimed(dir);
+        // An upgrade that stops partway is tried again, and that try reads off disk
+        // which mods are off, so a new file beside its disabled copy is turned off.
+        let keep_off = || {
+            align_states(dir, pack_paths.iter().map(|path| (path.as_str(), None)), &states, &claimed);
+        };
+
+        job.step("Updating mods");
+        let sync = PackSync {
+            index: &pack.index,
+            instance_path: dir,
+            previous: &previous,
+            states: &states,
+            claimed: &claimed,
+            client: &state.http_client,
+        };
+        let synced = sync
+            .run(|done, total| job.step(&format!("Updating mods ({done}/{total})")))
+            .await
+            .inspect_err(|_| keep_off())?;
+
+        // Only now that the new files are down: a failure before this point leaves
+        // the old instance intact rather than stripped of mods it still lists.
+        // Before the overrides, which may put a folder where a dropped file was.
+        let installed_paths = with_overrides(synced.paths, &pack.shipped_overrides);
+        let recorded = remove_dropped(dir, &installed_before, installed_paths, &claimed, &synced.kept);
+
+        job.step("Extracting files");
+        let extracted = pack.overrides().extract(dir, task.keep);
+        keep_off();
+        extracted?;
+
+        // The lookup that names the new files also says which project each comes
+        // from, which is how a mod's new version, under a new name, is matched to
+        // the old one the user turned off.
+        job.step("Finalizing");
+        let resolved = ResolvedFiles::of(synced.entries.iter().map(|(_, entry)| entry), &state.http_client).await;
+        let placed = synced.entries.iter().filter_map(|(relative, entry)| {
+            Some((relative.as_deref()?, resolved.project(&entry.sha1)))
+        });
+        let overridden = pack.shipped_overrides.iter().map(|path| (path.as_str(), None));
+        let turned_off = align_states(dir, placed.chain(overridden), &states, &claimed);
+        let mut entries: Vec<ModListEntry> = synced
+            .entries
+            .into_iter()
+            .map(|(relative, mut entry)| {
+                let project = resolved.project(&entry.sha1);
+                settle_entry(&mut entry, relative.as_deref(), project.as_ref(), &turned_off, &states);
+                entry
+            })
+            .collect();
+        resolved.name(&mut entries);
+        // The new pack defines the mod set outright, so the list is replaced rather
+        // than merged — a merge would keep rows for jars just deleted.
+        replace_modlist_entries(dir, entries)?;
+        write_json(pack_files_file(dir), &recorded)?;
+
+        let mut meta: InstanceMeta = read_json(instance_meta_file(dir))?;
+        meta.description = pack.description();
+        meta.origin = source;
+        pack.game.record_in(&mut meta);
+        write_json(instance_meta_file(dir), &meta)?;
+
+        info!("Upgraded '{}' (MC {}, {})", job.name, pack.game.mc_version, pack.game.mod_loader);
+        Ok(())
+    }
 }
 
-/// The trees a pack's overrides ship in, in the order they are applied.
+/// The trees a pack's overrides ship in, in the order they are applied:
+/// `client-overrides/` exists precisely to win on a client.
 const OVERRIDE_TREES: [&str; 2] = ["overrides/", "client-overrides/"];
 
-/// Extract every `overrides/` tree the pack ships. `client-overrides/` is
-/// applied after `overrides/`, since it exists precisely to win on a client.
-/// Nothing in `keep` is written.
-fn extract_overrides<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    instance_path: &Path,
-    keep: &[String],
-) -> Result<(), Error> {
-    for prefix in OVERRIDE_TREES {
-        for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| Error::Invalid(format!("reading zip entry at index {i}: {e}")))?;
-            let name = entry.name().to_string();
-            let Some(relative) = name.strip_prefix(prefix) else {
-                continue;
-            };
-            if relative.is_empty() || is_kept(relative, keep) {
-                continue;
-            }
-            let Some(dest) = safe_destination(instance_path, relative) else {
-                warn!("skipping override with an unusable path: {name}");
-                continue;
-            };
-            if name.ends_with('/') {
-                std::fs::create_dir_all(&dest)?;
-                continue;
-            }
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out = std::fs::File::create(&dest)?;
-            std::io::copy(&mut entry, &mut out)?;
-        }
-    }
-    Ok(())
-}
-
-/// Install a `.mrpack` from disk. Each file is fetched straight from the URLs
-/// the index lists and verified against its hash, so nothing here needs an API
-/// key. A file that cannot be fetched is recorded rather than aborting the
-/// install, matching how a CurseForge pack handles a file it cannot get.
-pub async fn install_modpack_from_file(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    zip_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    // Nothing usable exists until the instance record is written, so a failure
-    // partway through drops `instance_dir` unfinished, clearing the folder
-    // rather than leaving one that blocks retrying the same name.
-    let instance_dir = create_instance_dir(&install_dir, instance_name)?;
-    install_into(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        zip_path,
-        DownloadSource::Manual,
-        instance_dir.path(),
-        state,
-    )
-    .await?;
-    instance_dir.finish();
-    Ok(())
-}
-
-/// A staged `.mrpack` with its game and loader already installed. Shared by
-/// install and upgrade, which differ only in what they do with the files.
-struct PreparedPack {
+/// An opened `.mrpack` with its game and loader already installed.
+struct Pack {
     archive: zip::ZipArchive<std::fs::File>,
     index: MrpackIndex,
-    mc_version: String,
-    mod_loader: ModLoader,
-    loader_version: Option<String>,
-    version_id: String,
+    game: PackGame,
+    /// What the overrides write into the directories a pack owns. Known before the
+    /// downloads, as it is part of what this version claims, which is what tells a
+    /// `.disabled` file of the pack's own from a mod's twin.
+    shipped_overrides: Vec<String>,
 }
 
-async fn prepare_pack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    zip_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<PreparedPack, Error> {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip_path)?)
-        .map_err(|e| Error::Invalid(format!("modpack zip is invalid: {e}")))?;
-    let index = read_index(&mut archive)?;
-    let mc_version = index
-        .dependencies
-        .get("minecraft")
-        .cloned()
-        .ok_or_else(|| Error::Invalid(format!("{INDEX_NAME} names no Minecraft version")))?;
-    let (mod_loader, loader_version) = resolve_loader(&index.dependencies);
+impl Pack {
+    async fn open(task: &PackTask<'_>, zip: &Path) -> Result<Self, Error> {
+        let mut archive = open_zip(zip)?;
+        let index = read_index(&mut archive)?;
+        let mc_version = index
+            .dependencies
+            .get("minecraft")
+            .cloned()
+            .ok_or_else(|| Error::Invalid(format!("{INDEX_NAME} names no Minecraft version")))?;
+        let (mod_loader, loader_version) = resolve_loader(&index.dependencies);
+        let game = task.ensure_game(mc_version, mod_loader, loader_version).await?;
+        let shipped_overrides = Overrides::new(&mut archive, &OVERRIDE_TREES).paths(task.dir)?;
+        Ok(Self { archive, index, game, shipped_overrides })
+    }
 
-    let version_id = ensure_game_and_loader(
-        app_handle,
-        id,
-        instance_name,
-        &mc_version,
-        &mod_loader,
-        &loader_version,
-        state,
-    )
-    .await?;
+    fn overrides(&mut self) -> Overrides<'_, std::fs::File> {
+        Overrides::new(&mut self.archive, &OVERRIDE_TREES)
+    }
 
-    Ok(PreparedPack {
-        archive,
-        index,
-        mc_version,
-        mod_loader,
-        loader_version,
-        version_id,
-    })
-}
+    fn paths(&self, instance_path: &Path) -> Vec<String> {
+        pack_paths(&self.index, instance_path, &self.shipped_overrides)
+    }
 
-/// Whether `previous` is the same file the index now lists. Compared by hash,
-/// not by name: a pack can ship a different jar under a name it used before.
-fn is_unchanged(previous: &ModListEntry, file: &MrpackFile) -> bool {
-    !previous.sha1.is_empty() && previous.sha1.eq_ignore_ascii_case(&file.hashes.sha1)
+    fn claimed(&self, instance_path: &Path) -> HashSet<String> {
+        claimed_paths(&self.index, instance_path, &self.shipped_overrides)
+    }
+
+    /// The pack's own blurb where it ships one; its name is all a pack without a
+    /// summary offers.
+    fn description(&self) -> String {
+        let MrpackIndex { name, summary, .. } = &self.index;
+        if summary.is_empty() { name.clone() } else { summary.clone() }
+    }
 }
 
 /// What this version installs through its index or its overrides. The index is
-/// resolved as [`sync_pack_files`] resolves each path, so the spellings compare.
+/// resolved as [`PackSync`] resolves each path, so the spellings compare.
 fn pack_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]) -> Vec<String> {
     index
         .files
@@ -271,6 +256,52 @@ fn pack_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]) -
 /// The [`pack_paths`], keyed by [`path_key`].
 fn claimed_paths(index: &MrpackIndex, instance_path: &Path, overrides: &[String]) -> HashSet<String> {
     pack_paths(index, instance_path, overrides).iter().map(|path| path_key(path)).collect()
+}
+
+/// `paths` and those of the `overrides` that are not among them.
+fn with_overrides(mut paths: Vec<String>, overrides: &[String]) -> Vec<String> {
+    for path in overrides {
+        if !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    paths
+}
+
+/// What the previous version of the pack put on disk.
+///
+/// Absence of the record is the test, not emptiness: a pack that ships nothing a
+/// client wants writes `[]`, and reading that as "no record" would fall back to
+/// the mod list and delete mods the user added themselves. A record that cannot be
+/// read is an error, as taking it for empty would orphan everything it named.
+fn installed_before(instance_path: &Path, previous: &HashMap<String, ModListEntry>) -> Result<Vec<String>, Error> {
+    let record = pack_files_file(instance_path);
+    if record.exists() { read_json(record) } else { Ok(paths_from_modlist(previous)) }
+}
+
+/// The mod list read as pack paths, for an instance predating `pack_files.json`.
+/// This is the last moment to read it, as the upgrade replaces the list.
+///
+/// A mod list holds bare file names, so the directory is the one its target
+/// names. That is exact for the mods it tracks, which live flat under `mods/`.
+fn paths_from_modlist(previous: &HashMap<String, ModListEntry>) -> Vec<String> {
+    previous
+        .values()
+        .map(|entry| format!("{}/{}", entry.target.directory(), entry.file_name))
+        .collect()
+}
+
+/// The name a path ends in, for the modlist.
+fn file_name_of(dest: &Path) -> String {
+    dest.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Whether `previous` is the same file the index now lists. Compared by hash,
+/// not by name: a pack can ship a different jar under a name it used before.
+fn is_unchanged(previous: &ModListEntry, file: &MrpackFile) -> bool {
+    !previous.sha1.is_empty() && previous.sha1.eq_ignore_ascii_case(&file.hashes.sha1)
 }
 
 /// Remove what the previous version left at a path this run claims but could
@@ -289,57 +320,138 @@ fn clear_stale(
 ) -> Result<(), Error> {
     for path in owned_names(dest, relative, target, claimed) {
         if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| {
-                Error::Invalid(format!(
-                    "cannot remove the superseded {}: {e}",
-                    path.display()
-                ))
-            })?;
+            std::fs::remove_file(&path)
+                .map_err(|e| Error::Invalid(format!("cannot remove the superseded {}: {e}", path.display())))?;
         }
     }
     Ok(())
 }
 
-/// Put the files the index lists into the instance under their plain names,
-/// and report what a mod list should say about them. Turning mods off is left
-/// to [`align_states`], once the old version is gone — except that a mod
-/// `states` has off whose hash has not changed is kept where it sits, under its
-/// `.disabled` name, rather than fetched again beside it.
-///
-/// It also returns the path of every file the pack installed, which is what
-/// tells a later upgrade that a version has dropped one: the mod list holds
-/// only mods, keyed on bare names that two directories can share.
-async fn sync_pack_files(
-    index: &MrpackIndex,
-    instance_path: &Path,
-    previous: &HashMap<String, ModListEntry>,
-    states: &ModStates,
-    claimed: &HashSet<String>,
-    client: &reqwest::Client,
-    report: impl Fn(usize, usize),
-) -> Result<SyncedPack, Error> {
-    let mut entries: Vec<(Option<String>, ModListEntry)> = Vec::new();
-    let mut paths: Vec<String> = Vec::new();
-    let mut kept: Vec<String> = Vec::new();
-    let mut planned: Vec<PlannedDownload> = Vec::new();
+/// One file's worth of work, owned so it can be handed to a task of its own.
+struct PlannedDownload {
+    /// The index's own path, for logging.
+    path: String,
+    /// Where it goes, spelled as [`claimed_paths`] spells it.
+    relative: String,
+    dest: PathBuf,
+    /// `None` when the mod list does not model where this file goes.
+    target: Option<ProjectFileTarget>,
+    sha1: String,
+    downloads: Vec<String>,
+    file_size: u64,
+}
 
-    // Planned first, so every file that will not be fetched is settled before
-    // any is, and each task owns what it needs.
-    for file in index.files.iter().filter(|file| file.wanted_by_client()) {
-        let target = target_for(&file.path);
-        // A file that cannot even be attempted is recorded the same way a failed
-        // download is, so the Mods tab offers to link it rather than the install
-        // reporting success with the file quietly absent.
-        let mut record_failure = |reason: String| {
-            warn!("{}: {reason}", file.path);
-            if let Some(target) = target {
-                entries.push((None, unfetched_entry(file, target)));
+impl PlannedDownload {
+    /// Try each URL the index lists in turn. They are mirrors of one file, so the
+    /// first that works wins and only the last error is worth reporting.
+    async fn fetch(&self, client: &reqwest::Client) -> Result<(), Error> {
+        let mut last = Error::Invalid(format!("no download URL for {}", self.path));
+        for url in &self.downloads {
+            match download_resource(client, url, &self.sha1, self.dest.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    warn!("mirror {url} failed for {}: {e}", self.path);
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+}
+
+/// What one pass over a pack's index put on disk.
+#[derive(Default)]
+struct SyncedPack {
+    /// Mod-list rows — the mods, plus any file awaiting a hand-supplied copy —
+    /// each with the path its file was put at, `None` for one never placed.
+    entries: Vec<(Option<String>, ModListEntry)>,
+    /// Instance-relative path of every file installed, which is what tells a later
+    /// upgrade that a version has dropped one: the mod list holds only mods, keyed
+    /// on bare names that two directories can share.
+    paths: Vec<String>,
+    /// The `.disabled` paths of unchanged mods kept where they sat, which no
+    /// clean-up may take for a file the old version dropped.
+    kept: Vec<String>,
+}
+
+impl SyncedPack {
+    /// Record a file that cannot even be attempted the same way as a failed
+    /// download, so the Mods tab offers to link it rather than the install
+    /// reporting success with the file quietly absent.
+    fn record_unfetched(&mut self, file: &MrpackFile, reason: &str) {
+        warn!("{}: {reason}", file.path);
+        let Some(target) = target_for(&file.path) else { return };
+        let (name, sha1) = (file_name_of(Path::new(&file.path)), file.hashes.sha1.clone());
+        self.entries.push((None, unnamed_entry(name, sha1, target, file.file_size, ModState::DownloadFailed)));
+    }
+}
+
+/// A mod-list row for a file whose project is not looked up yet.
+fn unnamed_entry(file_name: String, sha1: String, target: ProjectFileTarget, size: u64, state: ModState) -> ModListEntry {
+    ModListEntry {
+        file_name,
+        project_name: String::new(),
+        icon_url: None,
+        sha1,
+        source: DownloadSource::Manual,
+        target,
+        size,
+        state,
+        disabled_when_linked: false,
+    }
+}
+
+/// Puts the files the index lists into the instance under their plain names, and
+/// tells what a mod list should say about them. Turning mods off is left to
+/// [`align_states`], once the old version is gone — except that a mod `states`
+/// has off whose hash has not changed is kept where it sits, under its
+/// `.disabled` name, rather than fetched again beside it.
+struct PackSync<'a> {
+    index: &'a MrpackIndex,
+    instance_path: &'a Path,
+    /// The mod list before, by file name.
+    previous: &'a HashMap<String, ModListEntry>,
+    states: &'a ModStates,
+    /// The [`claimed_paths`].
+    claimed: &'a HashSet<String>,
+    client: &'a reqwest::Client,
+}
+
+impl PackSync<'_> {
+    /// `report` gets how many of how many files are downloaded.
+    ///
+    /// Only the network work is concurrent. What each result then does to the
+    /// instance stays in order, so two files never race over the same directory
+    /// and a failure still stops the run.
+    async fn run(&self, report: impl Fn(usize, usize)) -> Result<SyncedPack, Error> {
+        let mut synced = SyncedPack::default();
+        let mut planned = Vec::new();
+        // Planned first, so every file that will not be fetched is settled before
+        // any is, and each task owns what it needs.
+        for file in self.index.files.iter().filter(|file| file.wanted_by_client()) {
+            planned.extend(self.plan(file, &mut synced)?);
+        }
+        let fetch = |file: PlannedDownload| {
+            let client = self.client.clone();
+            async move {
+                let outcome = file.fetch(&client).await;
+                (file, outcome)
             }
         };
+        for (file, outcome) in download_each(planned, fetch, report).await? {
+            self.record(file, outcome, &mut synced)?;
+        }
+        Ok(synced)
+    }
 
-        let Some(dest) = safe_destination(instance_path, &file.path) else {
-            record_failure("unusable path".to_string());
-            continue;
+    /// The download that `file` needs, or `None` once it is settled without one.
+    fn plan(&self, file: &MrpackFile, synced: &mut SyncedPack) -> Result<Option<PlannedDownload>, Error> {
+        let target = target_for(&file.path);
+        let placed = safe_destination(self.instance_path, &file.path)
+            .and_then(|dest| relative_path(self.instance_path, &dest).map(|relative| (dest, relative)));
+        let Some((dest, relative)) = placed else {
+            synced.record_unfetched(file, "unusable path");
+            return Ok(None);
         };
 
         // Recorded here rather than after a successful fetch, so that no branch
@@ -348,55 +460,32 @@ async fn sync_pack_files(
         // disabled mod would mean deleting the very file being kept.
         //
         // A file this run could not fetch is recorded too: the user may supply
-        // it by hand later, and it is the pack's file either way. Removing one
-        // that never landed is a no-op.
-        let Some(relative) = relative_path(instance_path, &dest) else {
-            record_failure("unusable path".to_string());
-            continue;
-        };
-        paths.push(relative.clone());
-
-        if file.downloads.is_empty() {
-            clear_stale(&dest, &relative, target, claimed)?;
-            record_failure("no download URL".to_string());
-            continue;
-        }
+        // it by hand later, and it is the pack's file either way.
+        synced.paths.push(relative.clone());
 
         // `download_resource` treats an absent hash as "whatever is there is
         // fine" and skips the fetch, so a previous version's jar sitting at
-        // this name would be kept and reported as the new one.
-        //
-        // Clearing it first is what makes the fetch happen. Refusing the file
-        // instead leaves it on disk and missing from the mod list at once —
-        // still loading, and impossible to remove or toggle, since the tab has
-        // it recorded as absent. With no hash to compare, fetching what the
-        // index names is the only answer that keeps disk and record agreeing.
-        if file.hashes.sha1.is_empty() {
-            clear_stale(&dest, &relative, target, claimed)?;
+        // this name would be kept and reported as the new one. Clearing it first
+        // is what makes the fetch happen, and keeps disk and record agreeing.
+        if file.downloads.is_empty() || file.hashes.sha1.is_empty() {
+            clear_stale(&dest, &relative, target, self.claimed)?;
+        }
+        if file.downloads.is_empty() {
+            synced.record_unfetched(file, "no download URL");
+            return Ok(None);
         }
 
-        let installed = recorded_entry(previous, &relative);
-        // A mod turned off sits under its twin. Unchanged, it is kept there and
-        // recorded off rather than fetched again beside it, once the twin's bytes
-        // match too: a failed upgrade may have left another build under the name.
-        let unchanged_off = installed.filter(|entry| {
-            is_unchanged(entry, file)
-                && states.was_disabled(&relative, None)
-                && toggle_twin(&dest, &relative, target, claimed).is_some_and(|twin| {
-                    std::fs::read(twin).is_ok_and(|bytes| sha1_hex(&bytes).eq_ignore_ascii_case(&file.hashes.sha1))
-                })
-        });
-        if let Some(entry) = unchanged_off {
-            kept.push(format!("{relative}.disabled"));
+        if let Some(entry) = self.unchanged_off(file, &dest, &relative) {
+            synced.kept.push(format!("{relative}.disabled"));
             let entry = ModListEntry { state: ModState::Disabled, ..entry.clone() };
-            entries.push((Some(relative), entry));
-            continue;
+            synced.entries.push((Some(relative), entry));
+            return Ok(None);
         }
 
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        planned.push(PlannedDownload {
+        Ok(Some(PlannedDownload {
             path: file.path.clone(),
             relative,
             dest,
@@ -404,435 +493,47 @@ async fn sync_pack_files(
             sha1: file.hashes.sha1.clone(),
             downloads: file.downloads.clone(),
             file_size: file.file_size,
-        });
+        }))
     }
 
-    for (file, outcome) in run_downloads(planned, client, report).await? {
-        let mod_state = match outcome {
+    /// The row of a mod that is turned off and has not changed. It sits under its
+    /// twin, and that one's bytes have to match too: a failed upgrade may have left
+    /// another build under the name.
+    fn unchanged_off(&self, file: &MrpackFile, dest: &Path, relative: &str) -> Option<&ModListEntry> {
+        let entry = recorded_entry(self.previous, relative)?;
+        if !is_unchanged(entry, file) || !self.states.was_disabled(relative, None) {
+            return None;
+        }
+        let twin = std::fs::read(toggle_twin(dest, relative, target_for(&file.path), self.claimed)?).ok()?;
+        sha1_hex(&twin).eq_ignore_ascii_case(&file.hashes.sha1).then_some(entry)
+    }
+
+    /// Note how a download went, and clear what a failed one was to replace.
+    fn record(&self, file: PlannedDownload, outcome: Result<(), Error>, synced: &mut SyncedPack) -> Result<(), Error> {
+        let state = match outcome {
             Ok(()) => ModState::Enabled,
             Err(e) => {
                 warn!("download failed for {}: {e}; marking for manual install", file.path);
-                clear_stale(&file.dest, &file.relative, file.target, claimed)?;
+                clear_stale(&file.dest, &file.relative, file.target, self.claimed)?;
                 ModState::DownloadFailed
             }
         };
-        let Some(target) = file.target else { continue };
         // Only mods are tracked once installed; anything else is tracked solely
         // to drive the link prompt when it could not be fetched.
-        if target.tracks_modlist() || mod_state == ModState::DownloadFailed {
-            // The index states a size; fall back to the file itself when it does
-            // not, so a mod never lists as 0 B once it is on disk.
-            let size = match (file.file_size, mod_state) {
-                (0, ModState::DownloadFailed) => 0,
-                (0, _) => std::fs::metadata(&file.dest).map(|m| m.len()).unwrap_or(0),
-                (size, _) => size,
-            };
-            let entry = ModListEntry {
-                file_name: file_name_of(&file.dest),
-                project_name: String::new(),
-                icon_url: None,
-                sha1: file.sha1,
-                source: DownloadSource::Manual,
-                target,
-                size,
-                state: mod_state,
-                disabled_when_linked: false,
-            };
-            entries.push((Some(file.relative), entry));
-        }
-    }
-    Ok(SyncedPack { entries, paths, kept })
-}
-
-/// What one pass over a pack's index put on disk.
-struct SyncedPack {
-    /// Mod-list rows — the mods, plus any file awaiting a hand-supplied copy —
-    /// each with the path its file was put at, `None` for one never placed.
-    entries: Vec<(Option<String>, ModListEntry)>,
-    /// Instance-relative path of every file installed, for the next upgrade.
-    paths: Vec<String>,
-    /// The `.disabled` paths of unchanged mods kept where they sat, which no
-    /// clean-up may take for a file the old version dropped.
-    kept: Vec<String>,
-}
-
-/// The mod list read as pack paths, for an instance predating `pack_files.json`.
-///
-/// A mod list holds bare file names, so the directory is the one its target
-/// names. That is exact for the mods it tracks, which live flat under `mods/`.
-fn paths_from_modlist(previous: &HashMap<String, ModListEntry>) -> Vec<String> {
-    previous
-        .values()
-        .map(|entry| format!("{}/{}", entry.target.directory(), entry.file_name))
-        .collect()
-}
-
-/// The pack's own blurb where it ships one; its name is all a pack without a
-/// summary offers.
-fn pack_description(index: &MrpackIndex) -> String {
-    if index.summary.is_empty() {
-        index.name.clone()
-    } else {
-        index.summary.clone()
+        let is_tracked = |target: &ProjectFileTarget| target.tracks_modlist() || state == ModState::DownloadFailed;
+        let Some(target) = file.target.filter(is_tracked) else { return Ok(()) };
+        // The index states a size; fall back to the file itself when it does
+        // not, so a mod never lists as 0 B once it is on disk.
+        let size = match (file.file_size, state) {
+            (0, ModState::DownloadFailed) => 0,
+            (0, _) => std::fs::metadata(&file.dest).map(|m| m.len()).unwrap_or(0),
+            (size, _) => size,
+        };
+        let entry = unnamed_entry(file_name_of(&file.dest), file.sha1, target, size, state);
+        synced.entries.push((Some(file.relative), entry));
+        Ok(())
     }
 }
-
-/// Install a `.mrpack` already on disk into `instance_path`. `origin` is what
-/// the instance records as its provenance: `Manual` for a zip the user picked,
-/// or the Modrinth version it was fetched from.
-#[allow(clippy::too_many_arguments)]
-async fn install_into(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    zip_path: &Path,
-    origin: DownloadSource,
-    instance_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let mut prepared = prepare_pack(app_handle, id, instance_name, zip_path, state).await?;
-
-    // Read before the downloads, though extracted well after them: what the
-    // overrides ship is part of what this version claims, which is what tells a
-    // `.disabled` file of the pack's own from a mod's twin.
-    let shipped_overrides = override_paths(&mut prepared.archive, &OVERRIDE_TREES, instance_path)?;
-    let claimed = claimed_paths(&prepared.index, instance_path, &shipped_overrides);
-
-    emit_progress(app_handle, id, instance_name, "Downloading mods", false, None);
-    let synced = sync_pack_files(
-        &prepared.index,
-        instance_path,
-        &HashMap::new(),
-        &ModStates::default(),
-        &claimed,
-        &state.http_client,
-        |done, total| {
-            emit_progress(
-                app_handle,
-                id,
-                instance_name,
-                &format!("Downloading mods ({done}/{total})"),
-                false,
-                None,
-            );
-        },
-    )
-    .await?;
-    let mut modlist_entries: Vec<ModListEntry> =
-        synced.entries.into_iter().map(|(_, entry)| entry).collect();
-
-    // After the downloads, not before: the format has overrides win over what a
-    // pack lists, and download_resource replaces a file whose hash does not
-    // match — so extracting first would let the stock jar overwrite a patched
-    // one the pack deliberately ships.
-    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    let mut installed_paths = synced.paths;
-    for path in shipped_overrides {
-        if !installed_paths.contains(&path) {
-            installed_paths.push(path);
-        }
-    }
-    extract_overrides(&mut prepared.archive, instance_path, &[])?;
-
-    emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
-    name_entries_by_project(&mut modlist_entries, &state.http_client).await;
-    upsert_modlist_entries(instance_path, modlist_entries)?;
-    write_json(pack_files_file(instance_path), &installed_paths)?;
-
-    let meta = InstanceMeta {
-        id: id.to_string(),
-        name: instance_name.to_string(),
-        description: pack_description(&prepared.index),
-        game_version: prepared.mc_version.clone(),
-        mod_loader: prepared.mod_loader.clone(),
-        mod_loader_version: prepared.loader_version,
-        version_id: prepared.version_id,
-        category,
-        origin,
-        ..InstanceMeta::default()
-    };
-    write_json(instance_meta_file(instance_path), &meta)?;
-
-    info!(
-        "Installed '{}' from {} (MC {}, {})",
-        instance_name,
-        zip_path.display(),
-        prepared.mc_version,
-        prepared.mod_loader
-    );
-    Ok(())
-}
-
-/// Install a modpack named by a Modrinth version id.
-///
-/// The version's `.mrpack` is staged in the instance's cache directory and then
-/// installed by the same code that handles a pack the user picked off disk — the
-/// file is identical either way. What differs is the origin recorded: an install
-/// from here knows the project and version it came from.
-pub async fn install_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    source: DownloadSource,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let DownloadSource::Modrinth { version_id, .. } = &source else {
-        return Err(Error::Unsupported(
-            "not a Modrinth modpack source".to_string(),
-        ));
-    };
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-    // Nothing usable exists until the instance record is written, so a failure
-    // drops `instance_dir` unfinished, clearing the folder rather than leaving
-    // one that blocks retrying the same name.
-    let instance_dir = create_instance_dir(&install_dir, instance_name)?;
-    install_by_version(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        &source,
-        version_id,
-        instance_dir.path(),
-        state,
-    )
-    .await?;
-    instance_dir.finish();
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn install_by_version(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    source: &DownloadSource,
-    version_id: &str,
-    instance_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    emit_progress(app_handle, id, instance_name, "Downloading modpack", false, None);
-    let cache_path = stage_version(version_id, instance_path, &state.http_client).await?;
-
-    let installed = install_into(
-        app_handle,
-        id,
-        instance_name,
-        category,
-        &cache_path,
-        source.clone(),
-        instance_path,
-        state,
-    )
-    .await;
-
-    // Always drop the staged zip: its overrides are in the instance now and its
-    // files were fetched from the URLs the index carries.
-    std::fs::remove_file(&cache_path).ok();
-    installed
-}
-
-/// Upgrade an instance to another version of the Modrinth pack it came from.
-///
-/// The new `.mrpack` is staged and installed over the instance: files it still
-/// ships are downloaded (unchanged ones are skipped by their hash), files it no
-/// longer ships are deleted, and the user's saves, configs and screenshots are
-/// left untouched, and so is all in `keep` by the overrides.
-pub async fn upgrade_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    instance_path: PathBuf,
-    source: DownloadSource,
-    keep: &[String],
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let DownloadSource::Modrinth { version_id, .. } = &source else {
-        return Err(Error::Unsupported(
-            "not a Modrinth modpack source".to_string(),
-        ));
-    };
-
-    emit_progress(app_handle, id, instance_name, "Downloading modpack", false, None);
-    let cache_path = stage_version(version_id, &instance_path, &state.http_client).await?;
-    let upgraded = upgrade_into(
-        app_handle,
-        id,
-        instance_name,
-        &instance_path,
-        &cache_path,
-        &source,
-        keep,
-        state,
-    )
-    .await;
-    std::fs::remove_file(&cache_path).ok();
-    upgraded
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn upgrade_into(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    instance_path: &Path,
-    zip_path: &Path,
-    source: &DownloadSource,
-    keep: &[String],
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
-    let mut prepared = prepare_pack(app_handle, id, instance_name, zip_path, state).await?;
-
-    // Read before anything is written: this is the record of what the instance
-    // had, and it is only replaced once the new files are on disk.
-    let previous = installed_entries(instance_path);
-
-    // What the previous version put on disk. Absence of the record is the test,
-    // not emptiness: a pack that ships nothing a client wants writes `[]`, and
-    // reading that as "no record" would fall back to the mod list and delete
-    // mods the user added themselves.
-    let record = pack_files_file(instance_path);
-    let installed_before: Vec<String> = if record.exists() {
-        // A record that cannot be parsed is not an empty one. Reading it as
-        // empty would skip every deletion and then overwrite the file, orphaning
-        // everything it named; refusing leaves the instance as it was.
-        read_json(record)?
-    } else {
-        // An instance installed before this record existed has none. Its mod
-        // list is the only account of what the old pack put there, and this is
-        // the last moment it exists — the list is replaced below. Falling back
-        // to it removes the mods a new version drops; anything the list never
-        // tracked stays, which is what the old behaviour did with everything.
-        paths_from_modlist(&previous)
-    };
-
-    // Read before the downloads: what the overrides ship is part of what this
-    // version claims, which the downloads, the clean-up and the states consult.
-    let shipped_overrides = override_paths(&mut prepared.archive, &OVERRIDE_TREES, instance_path)?;
-    let pack_paths = pack_paths(&prepared.index, instance_path, &shipped_overrides);
-    let claimed = claimed_paths(&prepared.index, instance_path, &shipped_overrides);
-    let states = ModStates::read(instance_path, &previous, &installed_before);
-    // An upgrade that stops partway is tried again, and that try reads off disk
-    // which mods are off, so a new file beside its disabled copy is turned off.
-    let keep_off = || {
-        align_states(instance_path, pack_paths.iter().map(|path| (path.as_str(), None)), &states, &claimed);
-    };
-
-    emit_progress(app_handle, id, instance_name, "Updating mods", false, None);
-    let synced = sync_pack_files(
-        &prepared.index,
-        instance_path,
-        &previous,
-        &states,
-        &claimed,
-        &state.http_client,
-        |done, total| {
-            emit_progress(
-                app_handle,
-                id,
-                instance_name,
-                &format!("Updating mods ({done}/{total})"),
-                false,
-                None,
-            );
-        },
-    )
-    .await
-    .inspect_err(|_| keep_off())?;
-
-    // Only now that the new files are down: a failure before this point leaves
-    // the old instance intact rather than stripped of mods it still lists.
-    // Before the overrides, which may put a folder where a dropped file was.
-    let mut installed_paths = synced.paths;
-    for path in &shipped_overrides {
-        if !installed_paths.contains(path) {
-            installed_paths.push(path.clone());
-        }
-    }
-    let kept_paths = remove_dropped(
-        instance_path,
-        &installed_before,
-        installed_paths,
-        &claimed,
-        &synced.kept,
-    );
-
-    emit_progress(app_handle, id, instance_name, "Extracting files", false, None);
-    let extracted = extract_overrides(&mut prepared.archive, instance_path, keep);
-    keep_off();
-    extracted?;
-
-    // The lookup that names the new files also says which project each comes
-    // from, which is how a mod's new version, under a new name, is matched to
-    // the old one the user turned off.
-    emit_progress(app_handle, id, instance_name, "Finalizing", false, None);
-    let resolved = ResolvedFiles::of(synced.entries.iter().map(|(_, entry)| entry), &state.http_client).await;
-    let placed = synced.entries.iter().filter_map(|(relative, entry)| {
-        Some((relative.as_deref()?, resolved.project(&entry.sha1)))
-    });
-    let overridden = shipped_overrides.iter().map(|path| (path.as_str(), None));
-    let turned_off = align_states(instance_path, placed.chain(overridden), &states, &claimed);
-    let mut modlist_entries: Vec<ModListEntry> = synced
-        .entries
-        .into_iter()
-        .map(|(relative, mut entry)| {
-            let project = resolved.project(&entry.sha1);
-            settle_entry(&mut entry, relative.as_deref(), project.as_ref(), &turned_off, &states);
-            entry
-        })
-        .collect();
-    resolved.name(&mut modlist_entries);
-    // The new pack defines the mod set outright, so the list is replaced rather
-    // than merged — a merge would keep rows for jars just deleted.
-    replace_modlist_entries(instance_path, modlist_entries)?;
-    write_json(pack_files_file(instance_path), &kept_paths)?;
-
-    let mut meta: InstanceMeta = read_json(instance_meta_file(instance_path))?;
-    meta.description = pack_description(&prepared.index);
-    meta.game_version = prepared.mc_version.clone();
-    meta.mod_loader = prepared.mod_loader.clone();
-    meta.mod_loader_version = prepared.loader_version;
-    meta.version_id = prepared.version_id;
-    meta.origin = source.clone();
-    write_json(instance_meta_file(instance_path), &meta)?;
-
-    info!(
-        "Upgraded '{}' (MC {}, {})",
-        instance_name, prepared.mc_version, prepared.mod_loader
-    );
-    Ok(())
-}
-
-/// Download a version's `.mrpack` into the instance's cache directory.
-async fn stage_version(
-    version_id: &str,
-    instance_path: &Path,
-    client: &reqwest::Client,
-) -> Result<PathBuf, Error> {
-    let url = format!("https://api.modrinth.com/v2/version/{version_id}");
-    let version = fetch_json(client, &url).send::<Version>().await?;
-    let file = selected_file(&version).ok_or_else(|| {
-        Error::NotExists(format!("Modrinth version {version_id} lists no file"))
-    })?;
-
-    // The name comes from the API, not from us; refuse one that would stage the
-    // zip outside the instance's cache directory.
-    if !is_bare_file_name(&file.filename) {
-        return Err(Error::Invalid(format!(
-            "Modrinth version {version_id} names its file '{}'",
-            file.filename
-        )));
-    }
-    let cache_path = instance_path
-        .join(ProjectFileTarget::Modpack.directory())
-        .join(&file.filename);
-    download_resource(client, &file.url, &file.hashes.sha1, cache_path.clone()).await?;
-    Ok(cache_path)
-}
-
 
 #[cfg(test)]
 mod upgrade_tests {
@@ -842,10 +543,11 @@ mod upgrade_tests {
     use super::super::mrpack::{MrpackFile, MrpackHashes};
     use super::is_unchanged;
     use std::collections::{HashMap, HashSet};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use yaminabe_launcher_shared::datamodels::{
         DownloadSource, ModListEntry, ModState, ProjectFileTarget, ProjectId,
     };
+    use yaminabe_launcher_shared::error::Error;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("yaminabe-upgrade-{name}"));
@@ -877,6 +579,17 @@ mod upgrade_tests {
             },
             ..entry
         }
+    }
+
+    async fn sync(
+        index: &super::MrpackIndex,
+        dir: &Path,
+        previous: &HashMap<String, ModListEntry>,
+        states: &ModStates,
+        claimed: &HashSet<String>,
+    ) -> Result<super::SyncedPack, Error> {
+        let client = &reqwest::Client::new();
+        super::PackSync { index, instance_path: dir, previous, states, claimed, client }.run(|_, _| {}).await
     }
 
     fn index_with(file: MrpackFile) -> super::MrpackIndex {
@@ -948,7 +661,7 @@ mod upgrade_tests {
             entry("a.jar", "aaaa", ModState::Enabled),
         )]);
 
-        let synced = super::sync_pack_files(&index, &dir, &previous, &ModStates::default(), &HashSet::new(), &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &previous, &ModStates::default(), &HashSet::new())
             .await
             .expect("sync");
 
@@ -984,7 +697,7 @@ mod upgrade_tests {
         )]);
         let states = ModStates::read(&dir, &previous, &[]);
 
-        let synced = super::sync_pack_files(&index, &dir, &previous, &states, &HashSet::new(), &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &previous, &states, &HashSet::new())
             .await
             .expect("sync");
 
@@ -1018,7 +731,7 @@ mod upgrade_tests {
         )]);
         let states = ModStates::read(&dir, &previous, &[]);
 
-        let synced = super::sync_pack_files(&index, &dir, &previous, &states, &HashSet::new(), &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &previous, &states, &HashSet::new())
             .await
             .expect("sync");
 
@@ -1096,7 +809,7 @@ mod upgrade_tests {
             file_size: 0,
         });
 
-        let synced = super::sync_pack_files(&index, &dir, &HashMap::new(), &ModStates::default(), &HashSet::new(), &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &HashMap::new(), &ModStates::default(), &HashSet::new())
             .await
             .expect("sync");
 
@@ -1129,7 +842,7 @@ mod upgrade_tests {
             file_size: 0,
         });
 
-        let synced = super::sync_pack_files(&index, &dir, &HashMap::new(), &ModStates::default(), &HashSet::new(), &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &HashMap::new(), &ModStates::default(), &HashSet::new())
             .await
             .expect("sync");
 
@@ -1173,7 +886,7 @@ mod upgrade_tests {
         )]);
         let states = ModStates::read(&dir, &previous, &[]);
 
-        let synced = super::sync_pack_files(&index, &dir, &previous, &states, &HashSet::new(), &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &previous, &states, &HashSet::new())
             .await
             .expect("sync");
 
@@ -1234,7 +947,7 @@ mod upgrade_tests {
         });
         let claimed = super::claimed_paths(&index, &dir, &[]);
 
-        let synced = super::sync_pack_files(&index, &dir, &HashMap::new(), &ModStates::default(), &claimed, &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &HashMap::new(), &ModStates::default(), &claimed)
             .await
             .expect("sync");
 
@@ -1306,7 +1019,7 @@ mod upgrade_tests {
         let states = ModStates::read(&dir, &previous, &installed_before);
         let claimed = super::claimed_paths(&index, &dir, &[]);
 
-        let synced = super::sync_pack_files(&index, &dir, &previous, &states, &claimed, &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &previous, &states, &claimed)
             .await
             .expect("sync");
         let record = super::remove_dropped(&dir, &installed_before, synced.paths.clone(), &claimed, &synced.kept);
@@ -1340,7 +1053,7 @@ mod upgrade_tests {
         let states = ModStates::read(&dir, &previous, &installed_before);
         let claimed = super::claimed_paths(&index, &dir, &[]);
 
-        let synced = super::sync_pack_files(&index, &dir, &previous, &states, &claimed, &reqwest::Client::new(), |_, _| {})
+        let synced = sync(&index, &dir, &previous, &states, &claimed)
             .await
             .expect("sync");
 

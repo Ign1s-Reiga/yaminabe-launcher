@@ -40,6 +40,7 @@ src-tauri/src/
 ├── lib.rs                   # Tauri init, AppState, IPC handler registration
 ├── main.rs
 ├── archive.rs               # Pack / unpack one folder of an instance as .tar.gz
+├── job.rs                   # `Job`: one instance's long work, shown in the activity dock
 ├── http_utils.rs            # Shared HTTP+sha1: download_resource,
 │                            # fetch_and_verify, verify_sha1, download_from_maven
 ├── cloud/
@@ -81,7 +82,10 @@ src-tauri/src/
 │   └── installer_archive.rs # Zip-read helpers for installer jars (one-shot reads
 │                            # use `read_entry_*`; multi-entry loops call `open` directly)
 └── mod_repo/                # External mod-repository clients
-    ├── mod.rs
+    ├── mod.rs               # Picks the site of a pack or file
+    ├── site.rs              # `PackSite` trait: the steps of a modpack install / upgrade that
+    │                        # every site shares; `PackTask`, `PackGame`
+    ├── overrides.rs         # `Overrides`: the files a pack's zip holds itself
     ├── curseforge.rs        # CurseForge API: modpack search/files, modpack install,
     │                        # mod parallel download
     └── modrinth.rs          # Modrinth API: mod download by version id

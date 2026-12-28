@@ -11,15 +11,16 @@ use log::info;
 use tauri::{AppHandle, Emitter, State};
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode};
 use yaminabe_launcher_shared::error::Error;
-use yaminabe_launcher_shared::ipc::{InstallProgress, EVT_INSTALL_PROGRESS, LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
+use yaminabe_launcher_shared::ipc::{LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
 use yaminabe_launcher_shared::datamodels::ClientManifest;
-use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, ActivityGuard, AppState, InstanceActivity};
+use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, AppState, InstanceActivity};
 use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::commands::cloud::sync_after_launch;
-use crate::commands::instance::{find_instance_dir, instance_meta_file};
+use crate::commands::instance::instance_meta_file;
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
+use crate::job::Job;
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -67,14 +68,9 @@ pub async fn launch_instance(
     // duplicate IPC call (e.g. after a WebView reload, whose registry no longer
     // remembers the live process) must not disturb the existing entry. The guard
     // frees only our own claim, and only on paths that reach here after claiming it.
-    let Some(activity) = ActivityGuard::claim(
-        &state.instance_activity, &instance_id, InstanceActivity::Preparing,
-    ) else {
-        return Err(Error::Busy(format!("instance '{instance_id}' is already busy")));
-    };
-    let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
+    let activity = state.claim(&instance_id, InstanceActivity::Preparing)?;
     // A second copy would share the first one's worlds.
-    refuse_while_game_runs(&find_instance_dir(Path::new(&install_dir), &instance_id)?, true).await?;
+    refuse_while_game_runs(&state.instance_dir(&instance_id)?, true).await?;
     let launched = run_launch(app_handle.clone(), instance_id.clone(), launch_mode, launch_anyway, state).await;
     // In the background, as the page need not wait for the upload. It keeps the
     // claim, so nothing else gets at the instance before.
@@ -90,12 +86,7 @@ async fn run_launch(
     launch_anyway: bool,
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
-    let instance_location = {
-        let install_dir = state.settings.read().unwrap().instance_install_dir.clone();
-        find_instance_dir(Path::new(&install_dir), &instance_id)?
-            .to_string_lossy()
-            .into_owned()
-    };
+    let instance_location = state.instance_dir(&instance_id)?.to_string_lossy().into_owned();
     // A sync that broke off may have left it without its worlds.
     crate::cloud::sync::finish_swap(Path::new(&instance_location))?;
     if crate::cloud::sync::is_pack_missing(Path::new(&instance_location))? {
@@ -189,8 +180,9 @@ async fn run_launch(
             fail!(Error::Invalid("The required versions for launch could not be found.".to_string()));
         };
         log!(format!("Minecraft {} is not installed on this computer; installing it...", meta.game_version));
+        let job = Job { app: &app_handle, id: &instance_id, name: &meta.name };
         let installed = ensure_game_and_loader(
-            &app_handle, &instance_id, &meta.name, &meta.game_version, &meta.mod_loader, &meta.mod_loader_version, &state,
+            job, &meta.game_version, &meta.mod_loader, &meta.mod_loader_version, &state,
         ).await;
         let installed = installed.and_then(|id| if id == version_id {
             Ok(())
@@ -198,12 +190,10 @@ async fn run_launch(
             Err(Error::Invalid(format!("installing it gave version '{id}', not '{version_id}'")))
         });
         if let Err(e) = installed {
-            crate::emit_progress(&app_handle, &instance_id, &meta.name, "Failed", false, Some(e.to_string()));
+            job.fail(&e);
             fail!(e);
         }
-        app_handle.emit(EVT_INSTALL_PROGRESS, InstallProgress {
-            id: instance_id.clone(), name: meta.name.clone(), step: "Done".to_string(), done: true, error: None, unchanged: true,
-        }).ok();
+        job.done(true);
     }
     let child_manifest = match load_manifest(&version_id) {
         Ok(m) => m,

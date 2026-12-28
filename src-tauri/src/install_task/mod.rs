@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 use log::{info, warn};
-use tauri::State;
 use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
 use crate::commands::java::download_java_runtime;
 use crate::commands::launch::kill_process_tree;
 use crate::commands::minecraft::minecraft_versions;
-use crate::{emit_progress, libraries_dir, versions_dir, AppState};
+use crate::job::Job;
+use crate::{libraries_dir, versions_dir, AppState};
 use crate::http_utils::download_resource;
 use crate::maven::MavenCoords;
 
@@ -24,7 +24,7 @@ use crate::maven::MavenCoords;
 
 pub async fn ensure_vanilla(
     mc_version: &str,
-    state: &State<'_, AppState>,
+    state: &AppState,
 ) -> Result<String, Error> {
     let version_dir = versions_dir().join(mc_version);
     std::fs::create_dir_all(&version_dir)?;
@@ -104,23 +104,21 @@ async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::
 /// `mc_version` are installed, returning the `versions/<id>` the launch path should use. Shared
 /// by instance creation, modpack install, and modpack upgrade.
 pub async fn ensure_game_and_loader(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
+    job: Job<'_>,
     mc_version: &str,
     mod_loader: &ModLoader,
     loader_version: &Option<String>,
-    state: &State<'_, AppState>,
+    state: &AppState,
 ) -> Result<String, Error> {
     let _install = match INSTALL_LOCK.try_lock() {
         Ok(guard) => guard,
         Err(_) => {
-            emit_progress(app_handle, id, instance_name, "Waiting for another install", false, None);
+            job.step("Waiting for another install");
             INSTALL_LOCK.lock().await
         }
     };
     let http_client = &state.http_client;
-    emit_progress(app_handle, id, instance_name, &format!("Downloading Minecraft {mc_version}"), false, None);
+    job.step(&format!("Downloading Minecraft {mc_version}"));
     let vanilla_version_id = ensure_vanilla(mc_version, state).await?;
 
     // Before the loader, as Forge's installer steps run on it.
@@ -128,7 +126,7 @@ pub async fn ensure_game_and_loader(
         .map(|v| v.component)
         .filter(|c| !c.is_empty())
         .unwrap_or_else(|| "java-runtime-epsilon".to_string());
-    emit_progress(app_handle, id, instance_name, &format!("Downloading Java ({java_component})"), false, None);
+    job.step(&format!("Downloading Java ({java_component})"));
     let java = download_java_runtime(&java_component, http_client).await
         .map_err(|e| Error::Invalid(format!("failed to download recommended JRE '{java_component}': {e}")))?
         .with_file_name("java.exe");
@@ -137,19 +135,19 @@ pub async fn ensure_game_and_loader(
         .ok_or_else(|| Error::Invalid(format!("Mod loader version required for {mod_loader}")));
     let loader_version_id = match mod_loader {
         ModLoader::Fabric => {
-            emit_progress(app_handle, id, instance_name, "Installing Fabric", false, None);
+            job.step("Installing Fabric");
             Some(ensure_fabric(mc_version, require_loader_version()?, http_client).await?)
         }
         ModLoader::Quilt => {
-            emit_progress(app_handle, id, instance_name, "Installing Quilt", false, None);
+            job.step("Installing Quilt");
             Some(ensure_quilt(mc_version, require_loader_version()?, http_client).await?)
         }
         ModLoader::Forge => {
-            emit_progress(app_handle, id, instance_name, "Installing Forge", false, None);
+            job.step("Installing Forge");
             Some(ensure_forge(mc_version, require_loader_version()?, &java, http_client).await?)
         }
         ModLoader::NeoForge => {
-            emit_progress(app_handle, id, instance_name, "Installing NeoForge", false, None);
+            job.step("Installing NeoForge");
             Some(ensure_neoforge(mc_version, require_loader_version()?, &java, http_client).await?)
         }
         ModLoader::Vanilla => None,

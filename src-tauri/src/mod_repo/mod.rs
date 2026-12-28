@@ -1,12 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::AppState;
 use crate::commands::instance::is_bare_file_name;
 use crate::http_utils::download_resource;
+use crate::job::Job;
 use log::warn;
 use reqwest::Client;
-use tauri::State;
+use tokio::sync::Semaphore;
 use yaminabe_launcher_shared::datamodels::ModState;
 use yaminabe_launcher_shared::datamodels::{
     DownloadSource, LocalModpackInfo, ModListEntry, ModLoader, ModProjectSearchResults,
@@ -16,9 +17,16 @@ use yaminabe_launcher_shared::error::Error;
 
 mod curseforge;
 mod modrinth;
+mod overrides;
 mod pack_files;
+mod site;
 
+use curseforge::CurseForge;
+use modrinth::Modrinth;
+use overrides::open_zip;
 pub use pack_files::{untracked_files, write_untracked_files};
+use site::PackSite;
+pub use site::PackTask;
 
 pub async fn search_projects(
     option: &SearchOptions,
@@ -70,52 +78,56 @@ pub async fn list_project_files(
     }
 }
 
-pub async fn install_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    source: DownloadSource,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
+/// Install the modpack version `source` as a new instance.
+pub async fn install_modpack(job: Job<'_>, category: String, source: DownloadSource, state: &AppState) -> Result<(), Error> {
     match source {
-        DownloadSource::CurseForge { .. } => {
-            curseforge::install_modpack(app_handle, id, instance_name, category, source, state)
-                .await
-        }
-        DownloadSource::Modrinth { .. } => {
-            modrinth::install_modpack(app_handle, id, instance_name, category, source, state).await
-        }
-        DownloadSource::Manual => Err(Error::Unsupported(
-            "manual modpack installation is not yet supported".to_string(),
-        )),
+        DownloadSource::CurseForge { .. } => CurseForge::install(job, category, source, state).await,
+        DownloadSource::Modrinth { .. } => Modrinth::install(job, category, source, state).await,
+        DownloadSource::Manual => Err(no_site()),
     }
 }
 
-/// Install another version of an instance's modpack over it, or the same one
-/// again. The pack's own files are not written to the files and folders `keep`.
-pub async fn upgrade_modpack(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    instance_path: PathBuf,
-    source: DownloadSource,
-    keep: &[String],
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
+/// Install another version of an instance's modpack over it, or the same one again.
+pub async fn upgrade_modpack(task: PackTask<'_>, source: DownloadSource) -> Result<(), Error> {
     match source {
-        DownloadSource::CurseForge { .. } => {
-            curseforge::upgrade_modpack(app_handle, id, instance_name, instance_path, source, keep, state)
-                .await
-        }
-        DownloadSource::Modrinth { .. } => {
-            modrinth::upgrade_modpack(app_handle, id, instance_name, instance_path, source, keep, state)
-                .await
-        }
-        DownloadSource::Manual => Err(Error::Unsupported(
-            "manual modpack upgrade is not yet supported".to_string(),
-        )),
+        DownloadSource::CurseForge { .. } => CurseForge::upgrade(task, source).await,
+        DownloadSource::Modrinth { .. } => Modrinth::upgrade(task, source).await,
+        DownloadSource::Manual => Err(no_site()),
     }
+}
+
+fn no_site() -> Error {
+    Error::Unsupported("a modpack without a site cannot be downloaded".to_string())
+}
+
+/// Do `download` for each item, three at a time and each in a task of its own.
+/// The results come in the items' order. `report` gets how many of how many are
+/// done. Only a task that panics makes this fail.
+async fn download_each<T, R, F>(
+    items: Vec<T>,
+    download: impl Fn(T) -> F,
+    report: impl Fn(usize, usize),
+) -> Result<Vec<R>, Error>
+where
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    let semaphore = Arc::new(Semaphore::new(3));
+    let start = |item| {
+        let (semaphore, download) = (Arc::clone(&semaphore), download(item));
+        tokio::spawn(async move {
+            let _permit = semaphore.acquire_owned().await;
+            download.await
+        })
+    };
+    let tasks: Vec<_> = items.into_iter().map(start).collect();
+    let total = tasks.len();
+    let mut results = Vec::with_capacity(total);
+    for task in tasks {
+        results.push(task.await.map_err(|e| Error::ChildProcess(format!("download task panicked: {e}")))?);
+        report(results.len(), total);
+    }
+    Ok(results)
 }
 
 /// Download already-resolved project files into the instance, three at a time.
@@ -128,39 +140,12 @@ pub async fn download_project_files(
     instance_path: &Path,
     client: &Client,
 ) -> Result<Vec<ModListEntry>, Error> {
-    if files.is_empty() {
-        return Ok(vec![]);
-    }
-
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(3));
-    let mut handles: Vec<tokio::task::JoinHandle<Result<Option<ModListEntry>, Error>>> = Vec::new();
-
-    for file in files {
-        let instance_path = instance_path.to_path_buf();
-        let client = client.clone();
-        let semaphore = Arc::clone(&semaphore);
-
-        handles.push(tokio::spawn(async move {
-            let permit = semaphore
-                .acquire_owned()
-                .await
-                .map_err(|e| Error::ChildProcess(format!("semaphore acquire: {e}")))?;
-            let result = download_project_file(file, &instance_path, &client).await;
-            drop(permit);
-            result
-        }));
-    }
-
-    let mut modlist = Vec::new();
-    for handle in handles {
-        if let Some(entry) = handle
-            .await
-            .map_err(|e| Error::ChildProcess(format!("download task panicked: {e}")))??
-        {
-            modlist.push(entry);
-        }
-    }
-    Ok(modlist)
+    let download = |file| {
+        let (instance_path, client) = (instance_path.to_path_buf(), client.clone());
+        async move { download_project_file(file, &instance_path, &client).await }
+    };
+    let entries = download_each(files, download, |_, _| {}).await?;
+    entries.into_iter().filter_map(Result::transpose).collect()
 }
 
 /// Download one resolved file to its type-appropriate subdir. A missing SHA-1,
@@ -254,10 +239,7 @@ pub async fn project_page_url(
 /// its extension — a `.mrpack` is a zip, and either format may reach us under
 /// either name.
 fn detect_format(zip_path: &Path) -> Result<ModpackFormat, Error> {
-    let file = std::fs::File::open(zip_path)
-        .map_err(|e| Error::Invalid(format!("cannot open {}: {e}", zip_path.display())))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|_| Error::Invalid(format!("{} is not a zip file", zip_path.display())))?;
+    let mut archive = open_zip(zip_path)?;
     if archive.by_name("modrinth.index.json").is_ok() {
         return Ok(ModpackFormat::Modrinth);
     }
@@ -274,42 +256,15 @@ fn detect_format(zip_path: &Path) -> Result<ModpackFormat, Error> {
 /// turns out to be.
 pub fn read_local_modpack(zip_path: &Path) -> Result<LocalModpackInfo, Error> {
     match detect_format(zip_path)? {
-        ModpackFormat::CurseForge => curseforge::read_local_modpack(zip_path),
-        ModpackFormat::Modrinth => modrinth::read_local_modpack(zip_path),
+        ModpackFormat::CurseForge => CurseForge::read_local(zip_path),
+        ModpackFormat::Modrinth => Modrinth::read_local(zip_path),
     }
 }
 
 /// Install from a zip the user already has, rather than one fetched by id.
-pub async fn install_modpack_from_file(
-    app_handle: &tauri::AppHandle,
-    id: &str,
-    instance_name: &str,
-    category: String,
-    zip_path: &Path,
-    state: &State<'_, AppState>,
-) -> Result<(), Error> {
+pub async fn install_modpack_from_file(job: Job<'_>, category: String, zip_path: &Path, state: &AppState) -> Result<(), Error> {
     match detect_format(zip_path)? {
-        ModpackFormat::CurseForge => {
-            curseforge::install_modpack_from_file(
-                app_handle,
-                id,
-                instance_name,
-                category,
-                zip_path,
-                state,
-            )
-            .await
-        }
-        ModpackFormat::Modrinth => {
-            modrinth::install_modpack_from_file(
-                app_handle,
-                id,
-                instance_name,
-                category,
-                zip_path,
-                state,
-            )
-            .await
-        }
+        ModpackFormat::CurseForge => CurseForge::install_file(job, category, zip_path, state).await,
+        ModpackFormat::Modrinth => Modrinth::install_file(job, category, zip_path, state).await,
     }
 }
