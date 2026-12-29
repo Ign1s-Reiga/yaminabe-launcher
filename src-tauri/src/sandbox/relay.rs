@@ -17,6 +17,12 @@ const LONGEST_REQUEST: usize = 300;
 /// Longer than the head of any HTTP request that the game makes.
 const LONGEST_HEAD: usize = 64 * 1024;
 
+/// Longer than the first packet of a player who joins, with what Forge adds to it.
+const LONGEST_JOIN: usize = 4096;
+
+/// How the versions before 1.7 ask a server for its state. Later ones try it as well.
+const LEGACY_PING: u8 = 0xfe;
+
 /// How closely the relay looks at what the game sends to an address. Many sites
 /// can be behind one address, and only what is sent tells which one is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,6 +51,11 @@ impl Allowed {
 
     fn has_domain(&self, host: &str) -> bool {
         is_below(host, self.domains.iter().map(String::as_str))
+    }
+
+    /// Whether `host` is allowed, also as the address that the game was told.
+    fn has_server(&self, host: &str) -> bool {
+        self.has_domain(host) || host.parse().is_ok_and(|address| self.check_of(address).is_some())
     }
 
     /// How to check what is sent to `address`, or `None` if it is refused. One in the
@@ -132,30 +143,35 @@ impl Allowed {
     }
 
     /// Pass on what the game sends, if it is meant for an allowed site. That is told
-    /// by its first bytes, which name the site in both TLS and HTTP.
+    /// by its first bytes, which name the site in TLS, HTTP and Minecraft's own protocol.
     /// shortcut: inside TLS another site can be asked for, which CDNs commonly turn
     /// down. Seeing that would take a certificate of the launcher's own.
     async fn upload(
         &self, mut from: impl AsyncBufRead + Unpin, to: &mut (impl AsyncWrite + Unpin), check: Check,
     ) -> std::io::Result<()> {
         if check != Check::Nothing {
-            let mut start = vec![from.read_u8().await?];
-            // No text starts like this, but a binary protocol such as Minecraft's does.
-            if start[0] < 0x80 {
-                start.push(from.read_u8().await?);
+            let first = from.read_u8().await?;
+            if first == LEGACY_PING && check == Check::NamedSite {
+                return ping_legacy(from, to).await;
             }
-            if start[0] >= 0x80 || start[1] == 0 {
+            let mut start = vec![first, from.read_u8().await?];
+            // No text starts like this, but Minecraft's length and number of a packet do.
+            if first >= 0x80 || start[1] == 0 {
                 if check == Check::WebOnly {
                     return Err(refused("not a web connection"));
                 }
-                // Also the start of TLS with a wrong version, which some servers accept.
-                // A player who joins sends a part of the server's name as the sixth byte.
-                if start == [0x16, 0] {
-                    start.resize(6, 0);
-                    from.read_exact(&mut start[2..]).await?;
-                    if start[5] < 0x20 {
-                        return Err(refused("a TLS connection with a wrong version"));
-                    }
+                let (before, length) = match first {
+                    0x80.. => (2, (first & 0x7f) as usize | (start[1] as usize) << 7),
+                    _ => (1, first as usize),
+                };
+                if !(1..=LONGEST_JOIN).contains(&length) {
+                    return Err(refused("no connection to a Minecraft server"));
+                }
+                start.resize(before + length, 0);
+                from.read_exact(&mut start[2..]).await?;
+                match joined_server(&start[before..]) {
+                    Some(host) if self.has_server(host) => {}
+                    host => return Err(refused(&format!("a connection to {}", host.unwrap_or("no Minecraft server")))),
                 }
             } else if start == [0x16, 3] {
                 start.resize(5, 0);
@@ -193,6 +209,15 @@ impl Allowed {
         tokio::io::copy(&mut (&mut from).take(request.length), to).await?;
         tokio::io::copy(&mut from, &mut tokio::io::sink()).await.map(|_| ())
     }
+}
+
+/// Pass on only the ping itself. What can follow it names a server, and no server needs it.
+async fn ping_legacy(mut from: impl AsyncBufRead + Unpin, to: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<()> {
+    // The oldest versions send nothing more, and later ones both at once.
+    let second = tokio::time::timeout(Duration::from_millis(200), from.read_u8()).await;
+    let ping = if matches!(second, Ok(Ok(1))) { &[LEGACY_PING, 1][..] } else { &[LEGACY_PING] };
+    to.write_all(ping).await?;
+    tokio::io::copy(&mut from, &mut tokio::io::sink()).await.map(|_| ())
 }
 
 fn refused(what: &str) -> std::io::Error {
@@ -251,7 +276,7 @@ impl Request {
     }
 }
 
-/// Takes a message of TLS apart.
+/// Takes a binary message apart.
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
@@ -266,6 +291,39 @@ impl<'a> Fields<'a> {
         let length = self.take(size)?.iter().fold(0, |length, byte| length << 8 | *byte as usize);
         self.take(length).map(Fields)
     }
+
+    /// A number as Minecraft sends it, with seven bits in each byte.
+    fn varint(&mut self) -> Option<usize> {
+        let mut number = 0;
+        for i in 0..5 {
+            let byte = self.take(1)?[0];
+            number |= ((byte & 0x7f) as usize) << (7 * i);
+            if byte < 0x80 {
+                return Some(number);
+            }
+        }
+        None
+    }
+}
+
+/// The server that the first packet of Minecraft 1.7 and later names, or `None` if it
+/// is not such a packet.
+fn joined_server(packet: &[u8]) -> Option<&str> {
+    let mut packet = Fields(packet);
+    if packet.varint()? != 0 {
+        return None;
+    }
+    // The version of the protocol.
+    packet.varint()?;
+    let length = packet.varint()?;
+    let host = std::str::from_utf8(packet.take(length)?).ok()?;
+    // The port, then whether to ask for the state, join or be transferred.
+    packet.take(2)?;
+    if !(1..=3).contains(&packet.varint()?) || !packet.0.is_empty() {
+        return None;
+    }
+    // Forge adds its own mark after a zero.
+    host.split('\0').next()
 }
 
 /// The site that a TLS greeting asks for. `None` if it does not say, or if it may
@@ -430,26 +488,41 @@ mod tests {
 
     #[tokio::test]
     async fn the_games_own_protocol_needs_a_domain_of_the_users() {
-        let joining = b"\x20\x00\xff\x05\x18play.example.org";
-        assert_eq!(uploaded(Check::NamedSite, joining).await.as_deref(), Some(&joining[..]));
-        assert_eq!(uploaded(Check::WebOnly, joining).await, None);
-        // One as long as TLS's first byte says, from versions with a protocol number of
-        // one, two and five bytes. TLS itself may not pass as one.
+        let join = |version: &[u8], host: &str, next: u8| {
+            let packet = [b"\0", version, &[host.len() as u8], host.as_bytes(), b"\x63\xdd", &[next]].concat();
+            let length = match packet.len() {
+                short @ ..0x80 => vec![short as u8],
+                long => vec![long as u8 | 0x80, (long >> 7) as u8],
+            };
+            [length, packet, b"more".to_vec()].concat()
+        };
+        let long = format!("play.example.org\0FML3\0{}", "x".repeat(100));
         for version in [&b"\x05"[..], b"\xff\x05", b"\xff\xff\xff\xff\x0f"] {
-            let joining = [b"\x16\x00", version, b"\x0fmc.example.org.\x63\xdd\x02"].concat();
-            assert_eq!(uploaded(Check::NamedSite, &joining).await, Some(joining));
+            for host in ["play.example.org", "mc.example.org.", "play.example.org\0FML\0", &long] {
+                let joining = join(version, host, 2);
+                assert_eq!(uploaded(Check::NamedSite, &joining).await.as_ref(), Some(&joining), "{host}");
+                assert_eq!(uploaded(Check::WebOnly, &joining).await, None);
+            }
         }
         let mut disguised = greeting(&[named("evil.net")]);
         disguised[1] = 0;
-        assert_eq!(uploaded(Check::NamedSite, &disguised).await, None);
-        // The ping of the first versions is this one byte.
-        assert_eq!(uploaded(Check::NamedSite, b"\xfe").await.as_deref(), Some(&b"\xfe"[..]));
+        let alert = [b"\x15\x00\x03\x00\x02\x01\x5a".to_vec(), greeting(&[named("evil.net")])].concat();
+        for refused in [
+            join(b"\x05", "evil.net", 2), join(b"\x05", "evil.net\0play.example.org", 2), join(b"\x05", "93.184.216.34", 2),
+            join(b"\x05", "play.example.org", 0x5a), disguised, alert, vec![0; 9], vec![0xff; 9], vec![0x80; 9],
+        ] {
+            assert_eq!(uploaded(Check::NamedSite, &refused).await, None, "{refused:?}");
+        }
+        for (ping, passed) in [(&b"\xfe"[..], &b"\xfe"[..]), (b"\xfe\x01", b"\xfe\x01"), (b"\xfe\x01\xfa\0\x0b", b"\xfe\x01")] {
+            assert_eq!(uploaded(Check::NamedSite, ping).await.as_deref(), Some(passed));
+        }
         let allowed = allowed(&["mojang.com", "example.org"]);
         let shared: IpAddr = "93.184.216.34".parse().unwrap();
         allowed.allow_address(shared, "api.mojang.com");
         assert_eq!(allowed.check_of(shared), Some(Check::WebOnly));
         allowed.allow_address(shared, "play.example.org");
         assert_eq!(allowed.check_of(shared), Some(Check::NamedSite));
+        assert!(allowed.has_server("93.184.216.34") && !allowed.has_server("93.184.216.35"));
     }
 
     #[tokio::test]

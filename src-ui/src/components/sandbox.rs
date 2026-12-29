@@ -27,7 +27,7 @@ const LEVELS: [(NetworkLevel, &str, &str, &str); 3] = [
     ),
     (
         NetworkLevel::Custom, "custom", "Custom",
-        "The game can connect to the sites of Strict and to your own list. Voice chat and other mods that use UDP do not work.",
+        "The game can connect to the sites of Strict and to your own list, for websites and for servers of Minecraft 1.7 or later. Voice chat and other mods with their own kind of connection do not work.",
     ),
 ];
 

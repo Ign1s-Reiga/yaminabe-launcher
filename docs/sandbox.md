@@ -22,7 +22,7 @@ The network has three levels:
 |---|---|---|
 | Standard | the whole internet | On a network that Windows treats as public, also other devices in it. Whether voice chat mods can use the microphone has not been tried. |
 | Strict | `STRICT_DOMAINS` | No UDP, no SRV records. |
-| Custom | `STRICT_DOMAINS` and the user's own | As Strict. A server in the own network has to be entered as an address. |
+| Custom | `STRICT_DOMAINS` and the user's own | As Strict, and Minecraft servers from 1.7 on. A mod's own protocol only works with an address that the user entered, as does a server in the own network. |
 
 What it does not protect: the instance's own worlds and settings, the Minecraft
 session of the launch (mods need it, and can send it away where the network allows),
@@ -55,8 +55,8 @@ so none of them outlives the game or the launcher.
   Java's connections through a pipe to the launcher (`relay.rs`), which resolves the
   name and decides. A mod that goes around the library reaches nothing. As many sites
   can share an address, the relay also reads the site's name in what is sent first, in
-  TLS or HTTP. It cannot see into TLS, where a mod could still ask for another site of
-  the same CDN. CDNs commonly turn that down. Text protocols other than HTTP are
+  TLS, HTTP or, with Custom, the packet that joins a Minecraft server. It cannot see into TLS, where a mod could still ask for another site of
+  the same CDN. CDNs commonly turn that down. All other protocols are
   refused, except to an address that the user entered.
 - **Handle checks:** containers end a program that uses an invalid handle. NVIDIA's
   OpenGL driver does, so this check is switched off, as it is for any normal program.
