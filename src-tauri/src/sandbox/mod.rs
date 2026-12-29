@@ -17,8 +17,7 @@ use crate::caches_dir;
 use crate::commands::instance::instance_meta_file;
 
 pub use self::links::{
-    forget as forget_links, forget_beta_1, remember as remember_links, remove_new as remove_new_links,
-    unknown_since_beta_1,
+    forget as forget_links, remember as remember_links, remove_new as remove_new_links,
 };
 pub use self::windows::{delete_game_container, is_supported};
 use self::windows::{Access, Container};

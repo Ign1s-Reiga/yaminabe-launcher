@@ -274,7 +274,6 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
     let cancel = move |_| {
         let Some((id, _, question, _)) = held.get_untracked() else { return };
         push_log(registry, &id, match question {
-            LaunchQuestion::LinksFound(_) => "Not launched: links in its folder have to be checked.".to_string(),
             LaunchQuestion::RunningElsewhere(marker) => format!("Not launched: it is running on {}.", marker.computer),
             LaunchQuestion::UploadingElsewhere(marker) => {
                 format!("Not launched: {} has not finished uploading it.", marker.computer)
@@ -353,16 +352,6 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
             _ => answers,
         };
         let (heading, about, answers) = match question {
-            LaunchQuestion::LinksFound(links) => (
-                "Did you make these links?",
-                format!(
-                    "The folder of \"{name}\" has links to other folders: {}. A mod may have left them while the \
-                     sandbox of 2.0.0-beta.1 was on, to get at files outside. Cancel and delete each one that you \
-                     did not make. This deletes only the link. Go on once all that are left are yours.",
-                    listed(&links),
-                ),
-                cancel_or(id, "They are mine, launch", LaunchAnswers { links_checked: true, ..answers }).into_any(),
-            ),
             LaunchQuestion::RunningElsewhere(marker) => (
                 "Running on another computer",
                 format!(

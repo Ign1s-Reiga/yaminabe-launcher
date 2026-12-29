@@ -8,9 +8,9 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 - **This is the last release candidate:** 2.0.0 follows if no serious problem turns up.
   The sandbox for an instance's game is off by default. Back up worlds you care about
   before you turn it on.
-- If a sandboxed game of beta 1 ended together with the launcher, it may have left
-  links to other folders. The launcher now asks about them before it uses the
-  instance, until you confirm that they are yours.
+- If you used the sandbox in beta 1, look through the folders of those instances once
+  and delete links to other folders that you did not make. The launcher no longer warns
+  about them. Later versions remove such links themselves.
 - With Custom, websites are reached only at ports 80 and 443 since the first release
   candidate. For another port, add it to your entry, such as example.org:8443. Betas
   dropped it when you saved.
