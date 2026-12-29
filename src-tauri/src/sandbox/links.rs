@@ -68,19 +68,29 @@ pub fn forget(dir: &Path) -> Result<(), Error> {
 
 /// The links that are not in the record of 2.0.0-beta.1, which stayed if the launcher
 /// ended together with a sandboxed game. They can be a mod's, but also the user's, or
-/// those of a computer that shares the instance, so the user has to decide. The record
-/// is removed, to tell them once.
-pub fn take_unknown_since_beta_1(dir: &Path) -> Result<Vec<PathBuf>, Error> {
-    let record = dir.join(LAUNCHER_DIR).join("sandbox-links.json");
-    let before: HashSet<(PathBuf, PathBuf)> = match read_json(&record) {
+/// those of a computer that shares the instance, so the user has to decide.
+pub fn unknown_since_beta_1(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let before: HashSet<(PathBuf, PathBuf)> = match read_json(record_of_beta_1(dir)) {
         Ok(before) => before,
         Err(Error::IO(e)) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        // Nothing is known then.
+        Err(Error::ParseJson(_)) => HashSet::new(),
         Err(e) => return Err(e),
     };
     let (links, searched) = links(dir);
     searched?;
-    crate::json::remove_file(&record)?;
-    Ok(links.difference(&before).map(|(path, _)| path.clone()).collect())
+    let mut unknown: Vec<PathBuf> = links.difference(&before).map(|(path, _)| path.clone()).collect();
+    unknown.sort();
+    Ok(unknown)
+}
+
+/// The user has looked at what [`unknown_since_beta_1`] found.
+pub fn forget_beta_1(dir: &Path) -> Result<(), Error> {
+    Ok(crate::json::remove_file(&record_of_beta_1(dir))?)
+}
+
+fn record_of_beta_1(dir: &Path) -> PathBuf {
+    dir.join(LAUNCHER_DIR).join("sandbox-links.json")
 }
 
 /// Remove the links that a sandboxed game made in its instance `dir`. The launcher
@@ -165,10 +175,16 @@ mod tests {
 
         // Left by a game that 2.0.0-beta.1 started.
         remember(&dir).unwrap();
-        fs::rename(record_file(&dir, &crate::computer_name()), dir.join(LAUNCHER_DIR).join("sandbox-links.json")).unwrap();
+        fs::rename(record_file(&dir, &crate::computer_name()), record_of_beta_1(&dir)).unwrap();
+        assert!(unknown_since_beta_1(&dir).unwrap().is_empty());
         link(&dir.join("planted"), &outside);
-        assert_eq!(take_unknown_since_beta_1(&dir).unwrap(), [PathBuf::from("planted")]);
-        assert!(take_unknown_since_beta_1(&dir).unwrap().is_empty() && dir.join("planted/file").exists());
+        for _ in 0..2 {
+            assert_eq!(unknown_since_beta_1(&dir).unwrap(), [PathBuf::from("planted")], "until the user has seen it");
+        }
+        fs::write(record_of_beta_1(&dir), "{").unwrap();
+        assert_eq!(unknown_since_beta_1(&dir).unwrap().len(), 3);
+        forget_beta_1(&dir).unwrap();
+        assert!(unknown_since_beta_1(&dir).unwrap().is_empty() && dir.join("planted/file").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }

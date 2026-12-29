@@ -116,11 +116,16 @@ pub struct LaunchAnswers {
     pub without_mods: bool,
     /// To play without what [`LaunchQuestion::PackMissing`] is about.
     pub without_pack: bool,
+    /// That the user has looked at the links of [`LaunchQuestion::LinksFound`].
+    pub links_checked: bool,
 }
 
 /// What the user has to decide before a launch goes on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LaunchQuestion {
+    /// These links in the instance may be from a mod in a sandboxed game of
+    /// 2.0.0-beta.1. The launcher would follow them.
+    LinksFound(Vec<String>),
     /// It cannot be told whether the instance's last game on this computer is over,
     /// and a sync would read or replace its world.
     MaybeRunning,

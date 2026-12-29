@@ -15,8 +15,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
   instance.
 - Sandboxed mods can use your microphone, as voice chat needs it. The settings now say
   so. No voice chat mod has been tried yet.
-- If a sandboxed game of beta 1 ended together with the launcher, the next launch lists
-  the links to other folders that it may have left.
+- If a sandboxed game of beta 1 ended together with the launcher, the launcher now asks
+  about links to other folders that it may have left, before it uses the instance.
 - Fixed: a sandboxed mod could write made-up lines into the launcher's log.
 
 ## 2.0.0-beta.4 — 2026-12-29
