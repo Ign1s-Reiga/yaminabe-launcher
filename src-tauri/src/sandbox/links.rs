@@ -96,7 +96,8 @@ pub fn remove_new(dir: &Path) -> Result<(), Error> {
     };
     let (links, mut result) = links(dir);
     for (path, target) in links.difference(&before) {
-        log::warn!("removing the link {} to {}, made by a sandboxed game", path.display(), target.display());
+        // Escaped, as the game chose both names.
+        log::warn!("removing the link {path:?} to {target:?}, made by a sandboxed game");
         let path = dir.join(path);
         if let Err(e) = remove_link(&path) {
             result = result.and(Err(cannot("remove the link", &path, e)));
