@@ -95,7 +95,7 @@ impl Allowed {
             Some(("resolve", host)) => {
                 let address = self.resolve(host).await;
                 if address.is_none() {
-                    warn!("refused a sandboxed game, or found no address for it: {host}");
+                    warn!("refused a sandboxed game, or found no address for it: {host:?}");
                 }
                 game.write_all(format!("{}\n", address.map(|a| a.to_string()).unwrap_or_default()).as_bytes()).await?;
                 game.flush().await
@@ -103,7 +103,7 @@ impl Allowed {
             Some(("connect", to)) => {
                 let to = to.parse::<SocketAddr>().ok().and_then(|to| Some((to, self.check_of(to.ip())?)));
                 let Some((to, check)) = to else {
-                    warn!("refused a sandboxed game: {request}");
+                    warn!("refused a sandboxed game: {request:?}");
                     return game.write_all(b"no\n").await;
                 };
                 // At once, as Java's thread waits for it. A server that cannot be
@@ -171,7 +171,8 @@ impl Allowed {
                 from.read_exact(&mut start[2..]).await?;
                 match joined_server(&start[before..]) {
                     Some(host) if self.has_server(host) => {}
-                    host => return Err(refused(&format!("a connection to {}", host.unwrap_or("no Minecraft server")))),
+                    Some(host) => return Err(refused(&format!("a connection to the Minecraft server {host:?}"))),
+                    None => return Err(refused("no connection to a Minecraft server")),
                 }
             } else if start == [0x16, 3] {
                 start.resize(5, 0);
@@ -181,7 +182,8 @@ impl Allowed {
                 from.read_exact(&mut start[5..]).await?;
                 match server_name(&start[5..]) {
                     Some(host) if self.has_domain(host) => {}
-                    host => return Err(refused(&format!("a TLS connection to {}", host.unwrap_or("an unnamed site")))),
+                    Some(host) => return Err(refused(&format!("a TLS connection to {host:?}"))),
+                    None => return Err(refused("a TLS connection to an unnamed site")),
                 }
             } else {
                 return self.upload_request(start, from, to).await;
@@ -203,7 +205,7 @@ impl Allowed {
         }
         let request = std::str::from_utf8(&head).ok().and_then(Request::parse).ok_or_else(|| refused("no plain HTTP request"))?;
         if !self.has_domain(&request.host) {
-            return Err(refused(&format!("an HTTP request to {}", request.host)));
+            return Err(refused(&format!("an HTTP request to {:?}", request.host)));
         }
         to.write_all(request.head.as_bytes()).await?;
         tokio::io::copy(&mut (&mut from).take(request.length), to).await?;
@@ -483,6 +485,17 @@ mod tests {
             "POST / HTTP/1.1\r\nHost: mojang.com\r\nTransfer-Encoding: chunked\r\n\r\n", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
         ] {
             assert_eq!(uploaded(Check::WebOnly, refused.as_bytes()).await, None, "{refused:?}");
+        }
+    }
+
+    /// The refusal goes into the log, where the name could look like a line of its own.
+    #[tokio::test]
+    async fn a_refused_name_stays_on_its_line() {
+        let host = "evil.net\n[INFO] fine";
+        let packet = [b"\0\x05", &[host.len() as u8][..], host.as_bytes(), b"\x63\xdd\x02"].concat();
+        for sent in [[vec![packet.len() as u8], packet].concat(), greeting(&[named(host)])] {
+            let refused = allowed(&["example.org"]).upload(&sent[..], &mut Vec::new(), Check::NamedSite).await.unwrap_err();
+            assert!(refused.to_string().contains(r"evil.net\n[INFO]"), "{refused}");
         }
     }
 
