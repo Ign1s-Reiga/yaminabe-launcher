@@ -239,7 +239,8 @@ fn permit_moved(dir: &Path, sid: &Sid) -> io::Result<()> {
             }
             // The game does without this one file, as it is refused.
             if let Err(e) = permit(&path, sid, &[(WRITE, if kind.is_dir() { INHERITED } else { 0 })]) {
-                warn!("cannot let the sandbox use {}: {e}", path.display());
+                // Escaped, as the game may have chosen the name.
+                warn!("cannot let the sandbox use {path:?}: {e}");
             }
             if kind.is_dir() {
                 folders.push(path);
