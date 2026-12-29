@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.0.1 — 2026-12-29
+
+- Fixed: an installer of Forge or NeoForge that prints errors without end could use up
+  the computer's memory and fill the launcher's log.
+- Fixed: one more invisible character in file names could change the order of the text
+  in the launcher's log.
+- New since 1.7.5: an instance's game can run in a sandbox. Read the notes of 2.0.0
+  before you turn it on.
+
 ## 2.0.0 — 2026-12-29
 
 - New: run an instance's game in a sandbox, so a malicious mod can do less harm. It
