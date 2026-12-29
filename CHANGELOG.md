@@ -3,6 +3,19 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.0.0-rc.1 — 2026-12-29
+
+- **This is a release candidate:** 2.0.0 follows if no serious problem turns up. The
+  sandbox for an instance's game is off by default. Back up worlds you care about
+  before you turn it on.
+- With Custom, a Minecraft server is now reached only at port 25565. If yours uses
+  another one, add it to your entry, such as play.example.org:25570.
+- Sandboxed mods can use your microphone, as voice chat needs it. The settings now say
+  so. No voice chat mod has been tried yet.
+- If a sandboxed game of beta 1 ended together with the launcher, the next launch lists
+  the links to other folders that it may have left.
+- Fixed: a sandboxed mod could write made-up lines into the launcher's log.
+
 ## 2.0.0-beta.4 — 2026-12-29
 
 - **This is a beta** of the sandbox for an instance's game, which is off by default.
