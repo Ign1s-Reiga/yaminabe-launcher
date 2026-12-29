@@ -29,7 +29,7 @@ fn links(dir: &Path) -> (HashSet<(PathBuf, PathBuf)>, Result<(), Error>) {
 }
 
 fn cannot(what: &str, path: &Path, e: std::io::Error) -> Error {
-    std::io::Error::new(e.kind(), format!("cannot {what} {}: {e}", path.display())).into()
+    std::io::Error::new(e.kind(), format!("cannot {what} {path:?}: {e}")).into()
 }
 
 fn links_in(
