@@ -16,7 +16,9 @@ use yaminabe_launcher_shared::error::Error;
 use crate::caches_dir;
 use crate::commands::instance::instance_meta_file;
 
-pub use self::links::{forget as forget_links, remember as remember_links, remove_new as remove_new_links};
+pub use self::links::{
+    forget as forget_links, remember as remember_links, remove_new as remove_new_links, take_unknown_since_beta_1,
+};
 pub use self::windows::{delete_game_container, is_supported};
 use self::windows::{Access, Container};
 
