@@ -249,7 +249,7 @@ pub fn logs_dir() -> &'static PathBuf {
 fn on_one_line(line: &str) -> String {
     line.chars().fold(String::with_capacity(line.len()), |mut text, c| {
         match c {
-            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => text.extend(c.escape_default()),
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => text.extend(c.escape_default()),
             c if c.is_control() => text.extend(c.escape_default()),
             c => text.push(c),
         }
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn a_log_entry_stays_on_its_line_and_is_else_as_it_was() {
-        assert_eq!(on_one_line("a\r\nb\u{85}c\u{2028}d\u{202e}e"), r"a\r\nb\u{85}c\u{2028}d\u{202e}e");
+        assert_eq!(on_one_line("a\r\nb\u{85}c\u{2028}d\u{202e}e\u{61c}f"), r"a\r\nb\u{85}c\u{2028}d\u{202e}e\u{61c}f");
         assert_eq!(on_one_line(r"C:\Übung\闇鍋 'mod'.jar"), r"C:\Übung\闇鍋 'mod'.jar");
     }
 }
