@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 use log::{info, warn};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use yaminabe_launcher_shared::datamodels::ModLoader;
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::datamodels::ClientManifest;
@@ -101,6 +102,22 @@ async fn run_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::
     Err(std::io::Error::other(format!("stopped, not finished after {} s", limit.as_secs())))
 }
 
+/// Most of a failed installer step's error output that goes into the log.
+const ERROR_OUTPUT_LIMIT: usize = 64 * 1024;
+
+/// Read `output` to its end, and return only its last `limit` bytes.
+async fn read_last(mut output: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<Vec<u8>> {
+    let (mut last, mut chunk) = (Vec::new(), [0; 8192]);
+    loop {
+        let read = output.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(last);
+        }
+        last.extend_from_slice(&chunk[..read]);
+        last.drain(..last.len().saturating_sub(limit));
+    }
+}
+
 /// Run one step of a mod loader's installer to its end, and return its exit code.
 async fn run_installer_step(sandbox: Option<&Sandbox>, java: &Path, args: &[String]) -> Result<i32, Error> {
     let Some(sandbox) = sandbox else {
@@ -110,16 +127,17 @@ async fn run_installer_step(sandbox: Option<&Sandbox>, java: &Path, args: &[Stri
         cmd.creation_flags(0x08000000);
         return Ok(run_within(&mut cmd, INSTALLER_TIME_LIMIT).await?.code().unwrap_or(-1));
     };
-    let Process { mut stdout, mut stderr, mut exit, stop, .. } = sandbox.spawn(&java.to_string_lossy(), args, libraries_dir())?;
+    let Process { mut stdout, stderr, mut exit, stop, .. } = sandbox.spawn(&java.to_string_lossy(), args, libraries_dir())?;
     let run = async {
-        let (mut quiet, mut errors) = (tokio::io::sink(), Vec::new());
+        let mut quiet = tokio::io::sink();
         // Both at once, as the step waits while its output is not read.
-        let (out, err, exit) = tokio::join!(
+        let (out, errors, exit) = tokio::join!(
             tokio::io::copy(&mut stdout, &mut quiet),
-            tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut errors),
+            read_last(stderr, ERROR_OUTPUT_LIMIT),
             &mut exit,
         );
-        out.and(err.map(|_| 0))?;
+        out?;
+        let errors = errors?;
         let exit_code = exit?;
         if exit_code != 0 {
             warn!("installer step failed in the sandbox: {}", String::from_utf8_lossy(&errors));
@@ -291,7 +309,7 @@ pub fn maven_coord_to_path(coord: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_game_files, run_within};
+    use super::{has_game_files, read_last, run_within};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
     use tokio::process::Command;
@@ -314,6 +332,13 @@ mod tests {
         assert!(has_game_files(&versions, "fabric-1.21", "1.21"));
         assert!(!has_game_files(&versions, "quilt-1.21", "1.21"));
         std::fs::remove_dir_all(&versions).ok();
+    }
+
+    #[tokio::test]
+    async fn only_the_end_of_a_long_output_is_kept() {
+        let output = [vec![b'a'; 20_000], b"the end".to_vec()].concat();
+        assert_eq!(read_last(&output[..], 7).await.expect("read"), b"the end");
+        assert_eq!(read_last(&b"short"[..], 7).await.expect("read"), b"short");
     }
 
     /// Every other install waits for the running one, so a process that hangs
