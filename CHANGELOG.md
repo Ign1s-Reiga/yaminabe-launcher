@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.0.0-beta.4 — 2026-12-29
+
+- **This is a beta** of the sandbox for an instance's game, which is off by default.
+  Back up worlds you care about before you turn it on.
+- Fixed: after an update from beta 1, the launcher could remove links to other folders
+  that you had made in an instance. The files behind them were not touched.
+- With Custom, a sandboxed game can now only open websites and join servers of
+  Minecraft 1.7 or later on your list. Mods could get around the list before.
+
 ## 2.0.0-beta.3 — 2026-12-29
 
 - **This is a beta:** the sandbox is complete but not yet tried on many computers.
