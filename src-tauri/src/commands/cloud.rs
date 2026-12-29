@@ -23,7 +23,7 @@ use crate::commands::launch::{asks_about_last_game, emit_log, last_elsewhere, re
 use crate::job::Job;
 use crate::json::{read_json, write_json};
 use crate::mod_repo::{self, Keep, PackTask};
-use crate::sandbox::{forget_beta_1, remove_new_links, unknown_since_beta_1};
+use crate::sandbox::remove_new_links;
 
 /// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
@@ -214,12 +214,6 @@ pub async fn prepare_launch(
     state: State<'_, AppState>,
 ) -> Result<Option<LaunchQuestion>, Error> {
     let dir = state.instance_dir(&id)?;
-    let links = if answers.links_checked { Vec::new() } else { unknown_since_beta_1(&dir)? };
-    if !links.is_empty() {
-        return Ok(Some(LaunchQuestion::LinksFound(links.iter().map(|link| link.display().to_string()).collect())));
-    }
-    // Also if all are known, as those that the user makes later are no matter for it.
-    forget_beta_1(&dir)?;
     if !answers.despite_others && let Some(marker) = running_elsewhere(&dir) {
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
