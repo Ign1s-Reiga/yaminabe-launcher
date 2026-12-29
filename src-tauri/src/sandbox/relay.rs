@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -7,7 +7,7 @@ use std::time::Duration;
 use log::warn;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use yaminabe_launcher_shared::datamodels::STRICT_DOMAINS;
+use yaminabe_launcher_shared::datamodels::{STRICT_DOMAINS, split_port};
 
 const TIME_LIMIT: Duration = Duration::from_secs(15);
 
@@ -23,57 +23,71 @@ const LONGEST_JOIN: usize = 4096;
 /// How the versions before 1.7 ask a server for its state. Later ones try it as well.
 const LEGACY_PING: u8 = 0xfe;
 
+/// Where every allowed domain can be reached, but only for the web.
+const WEB_PORTS: [u16; 2] = [80, 443];
+
+/// Where a server is unless the user's entry says otherwise.
+const MINECRAFT_PORT: u16 = 25565;
+
 /// How closely the relay looks at what the game sends to an address. Many sites
 /// can be behind one address, and only what is sent tells which one is meant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Check {
     /// The user allowed the address itself.
     Nothing,
-    /// Of a domain of the user's, so the game's own protocol is fine as well.
+    /// A port of a domain of the user's, so the game's own protocol is fine as well.
     NamedSite,
-    /// Of a domain that every game may use, which is only for the web.
+    /// One of [`WEB_PORTS`].
     WebOnly,
 }
 
 /// What one sandboxed game may connect to. The sandbox refuses it every direct
 /// connection, so it has to ask here.
 pub struct Allowed {
-    domains: Vec<String>,
+    /// The domains and addresses, each with the port that the user gave it.
+    domains: Vec<(String, Option<u16>)>,
     /// The addresses of allowed domains, as told to the game, which then connects
-    /// by address.
-    addresses: Mutex<HashMap<IpAddr, Check>>,
+    /// by address, and the ports there that can be a game's server.
+    addresses: Mutex<HashMap<IpAddr, HashSet<u16>>>,
 }
 
 impl Allowed {
     pub fn new(domains: Vec<String>) -> Arc<Self> {
-        Arc::new(Self { domains, addresses: Mutex::default() })
+        Arc::new(Self { domains: domains.iter().map(|domain| split_port(domain)).collect(), addresses: Mutex::default() })
     }
 
     fn has_domain(&self, host: &str) -> bool {
-        is_below(host, self.domains.iter().map(String::as_str))
+        is_below(host, self.domains.iter().map(|(domain, _)| domain.as_str()))
     }
 
     /// Whether `host` is allowed, also as the address that the game was told.
     fn has_server(&self, host: &str) -> bool {
-        self.has_domain(host) || host.parse().is_ok_and(|address| self.check_of(address).is_some())
+        self.has_domain(host) || host.parse().is_ok_and(|address| self.addresses.lock().unwrap().contains_key(&address))
     }
 
     /// How to check what is sent to `address`, or `None` if it is refused. One in the
     /// user's own network is allowed only if they named it themselves, as an allowed
-    /// domain could be made to lead there.
-    fn check_of(&self, address: IpAddr) -> Option<Check> {
-        if self.domains.contains(&address.to_string()) {
+    /// domain could be made to lead there. Other ports can be someone else's server.
+    fn check_of(&self, to: SocketAddr) -> Option<Check> {
+        let (address, port) = (to.ip().to_string(), to.port());
+        if self.domains.iter().any(|(domain, only)| *domain == address && only.is_none_or(|only| only == port)) {
             return Some(Check::Nothing);
         }
-        self.addresses.lock().unwrap().get(&address).copied().filter(|_| is_public(address))
+        let addresses = self.addresses.lock().unwrap();
+        let ports = addresses.get(&to.ip()).filter(|_| is_public(to.ip()))?;
+        if ports.contains(&port) {
+            return Some(Check::NamedSite);
+        }
+        WEB_PORTS.contains(&port).then_some(Check::WebOnly)
     }
 
     /// Note that `address` belongs to the allowed domain `host`.
     fn allow_address(&self, address: IpAddr, host: &str) {
-        let check = if is_below(host, STRICT_DOMAINS) { Check::WebOnly } else { Check::NamedSite };
-        let mut addresses = self.addresses.lock().unwrap();
-        let known = addresses.entry(address).or_insert(check);
-        *known = check.min(*known);
+        let of_games = self.domains.iter().filter(|(domain, _)| {
+            !is_below(host, STRICT_DOMAINS) && is_below(host, [domain.as_str()])
+        });
+        let ports = of_games.map(|(_, port)| port.unwrap_or(MINECRAFT_PORT));
+        self.addresses.lock().unwrap().entry(address).or_default().extend(ports);
     }
 
     async fn resolve(&self, host: &str) -> Option<IpAddr> {
@@ -101,7 +115,7 @@ impl Allowed {
                 game.flush().await
             }
             Some(("connect", to)) => {
-                let to = to.parse::<SocketAddr>().ok().and_then(|to| Some((to, self.check_of(to.ip())?)));
+                let to = to.parse::<SocketAddr>().ok().and_then(|to| Some((to, self.check_of(to)?)));
                 let Some((to, check)) = to else {
                     warn!("refused a sandboxed game: {request:?}");
                     return game.write_all(b"no\n").await;
@@ -419,14 +433,15 @@ mod tests {
     fn an_address_needs_an_allowed_domain_and_the_own_network_the_users_word() {
         let allowed = allowed(&["example.org", "192.168.1.5"]);
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
-        assert_eq!(allowed.check_of(ip("93.184.216.34")), None);
+        let check_of = |text: &str| allowed.check_of((ip(text), 25565).into());
+        assert_eq!(check_of("93.184.216.34"), None);
         for address in ["93.184.216.34", "10.0.0.1", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:10.0.0.1"] {
             allowed.allow_address(ip(address), "example.org");
         }
-        assert_eq!(allowed.check_of(ip("93.184.216.34")), Some(Check::NamedSite));
-        assert_eq!(allowed.check_of(ip("192.168.1.5")), Some(Check::Nothing));
+        assert_eq!(check_of("93.184.216.34"), Some(Check::NamedSite));
+        assert_eq!(check_of("192.168.1.5"), Some(Check::Nothing));
         for address in ["10.0.0.1", "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:10.0.0.1", "192.168.1.6"] {
-            assert_eq!(allowed.check_of(ip(address)), None, "{address}");
+            assert_eq!(check_of(address), None, "{address}");
         }
     }
 
@@ -529,12 +544,22 @@ mod tests {
         for (ping, passed) in [(&b"\xfe"[..], &b"\xfe"[..]), (b"\xfe\x01", b"\xfe\x01"), (b"\xfe\x01\xfa\0\x0b", b"\xfe\x01")] {
             assert_eq!(uploaded(Check::NamedSite, ping).await.as_deref(), Some(passed));
         }
-        let allowed = allowed(&["mojang.com", "example.org"]);
+    }
+
+    #[test]
+    fn only_the_ports_of_the_web_and_of_the_users_servers_are_allowed() {
+        let allowed = allowed(&["mojang.com", "example.org", "example.net:25570", "10.0.0.1", "10.0.0.2:25570"]);
         let shared: IpAddr = "93.184.216.34".parse().unwrap();
+        let checks = |address: IpAddr| [80, 443, 25565, 25570, 25571].map(|port| allowed.check_of((address, port).into()));
+        let (web, game) = (Some(Check::WebOnly), Some(Check::NamedSite));
         allowed.allow_address(shared, "api.mojang.com");
-        assert_eq!(allowed.check_of(shared), Some(Check::WebOnly));
+        assert_eq!(checks(shared), [web, web, None, None, None]);
+        allowed.allow_address(shared, "play.example.net");
+        assert_eq!(checks(shared), [web, web, None, game, None]);
         allowed.allow_address(shared, "play.example.org");
-        assert_eq!(allowed.check_of(shared), Some(Check::NamedSite));
+        assert_eq!(checks(shared), [web, web, game, game, None]);
+        assert_eq!(checks("10.0.0.1".parse().unwrap()), [Some(Check::Nothing); 5]);
+        assert_eq!(checks("10.0.0.2".parse().unwrap()), [None, None, None, Some(Check::Nothing), None]);
         assert!(allowed.has_server("93.184.216.34") && !allowed.has_server("93.184.216.35"));
     }
 
