@@ -72,11 +72,6 @@ pub fn forget(dir: &Path) -> Result<(), Error> {
 /// the rest, and is tried again the next time.
 pub fn remove_new(dir: &Path) -> Result<(), Error> {
     let record = record_file(dir, &crate::computer_name());
-    // 2.0.0-beta.1 had one for all computers.
-    let of_beta_1 = dir.join(LAUNCHER_DIR).join("sandbox-links.json");
-    if !record.exists() && of_beta_1.exists() {
-        fs::rename(of_beta_1, &record)?;
-    }
     let before: HashSet<(PathBuf, PathBuf)> = match read_json(&record) {
         Ok(before) => before,
         Err(Error::IO(e)) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -149,14 +144,6 @@ mod tests {
         link(&dir.join("mine"), &outside);
         remove_new(&dir).unwrap();
         assert!(dir.join("mine/file").exists() && elsewhere.exists());
-
-        // Left by a game that 2.0.0-beta.1 started.
-        remember(&dir).unwrap();
-        let of_beta_1 = dir.join(LAUNCHER_DIR).join("sandbox-links.json");
-        fs::rename(record_file(&dir, &crate::computer_name()), &of_beta_1).unwrap();
-        link(&dir.join("planted"), &outside);
-        remove_new(&dir).unwrap();
-        assert!(!dir.join("planted").exists() && dir.join("mine/file").exists() && !of_beta_1.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
