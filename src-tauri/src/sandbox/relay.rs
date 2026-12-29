@@ -148,6 +148,15 @@ impl Allowed {
                 if check == Check::WebOnly {
                     return Err(refused("not a web connection"));
                 }
+                // Also the start of TLS with a wrong version, which some servers accept.
+                // A player who joins sends a part of the server's name as the sixth byte.
+                if start == [0x16, 0] {
+                    start.resize(6, 0);
+                    from.read_exact(&mut start[2..]).await?;
+                    if start[5] < 0x20 {
+                        return Err(refused("a TLS connection with a wrong version"));
+                    }
+                }
             } else if start == [0x16, 3] {
                 start.resize(5, 0);
                 from.read_exact(&mut start[2..]).await?;
@@ -424,6 +433,15 @@ mod tests {
         let joining = b"\x20\x00\xff\x05\x18play.example.org";
         assert_eq!(uploaded(Check::NamedSite, joining).await.as_deref(), Some(&joining[..]));
         assert_eq!(uploaded(Check::WebOnly, joining).await, None);
+        // One as long as TLS's first byte says, from versions with a protocol number of
+        // one, two and five bytes. TLS itself may not pass as one.
+        for version in [&b"\x05"[..], b"\xff\x05", b"\xff\xff\xff\xff\x0f"] {
+            let joining = [b"\x16\x00", version, b"\x0fmc.example.org.\x63\xdd\x02"].concat();
+            assert_eq!(uploaded(Check::NamedSite, &joining).await, Some(joining));
+        }
+        let mut disguised = greeting(&[named("evil.net")]);
+        disguised[1] = 0;
+        assert_eq!(uploaded(Check::NamedSite, &disguised).await, None);
         // The ping of the first versions is this one byte.
         assert_eq!(uploaded(Check::NamedSite, b"\xfe").await.as_deref(), Some(&b"\xfe"[..]));
         let allowed = allowed(&["mojang.com", "example.org"]);
