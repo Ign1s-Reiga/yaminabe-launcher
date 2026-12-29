@@ -153,6 +153,11 @@ impl AppState {
         // Left there if the launcher ended together with a sandboxed game.
         if let Ok(dir) = self.instance_dir(id) {
             sandbox::remove_new_links(&dir)?;
+            if !sandbox::unknown_since_beta_1(&dir)?.is_empty() {
+                return Err(std::io::Error::other(
+                    "a mod may have left links to other folders in this instance. Launch it once to check them.",
+                ).into());
+            }
         }
         Ok(claimed)
     }

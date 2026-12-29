@@ -21,9 +21,7 @@ use crate::commands::instance::instance_meta_file;
 use crate::commands::java::download_java_runtime;
 use crate::install_task::{ensure_game_and_loader, has_game_files};
 use crate::job::Job;
-use crate::sandbox::{
-    Process, Sandbox, forget_links, remember_links, remove_new_links, spawn_unsandboxed, take_unknown_since_beta_1,
-};
+use crate::sandbox::{Process, Sandbox, forget_links, remember_links, remove_new_links, spawn_unsandboxed};
 
 use self::args::{
     LaunchVars, collect_default_jvm, dedup_preserve_order, process_args, substitute_vars,
@@ -290,15 +288,6 @@ async fn run_launch(
     let game_dir = PathBuf::from(&instance_location);
     std::fs::create_dir_all(&game_dir)?;
     let game_dir_str = game_dir.to_string_lossy().into_owned();
-    match take_unknown_since_beta_1(&game_dir) {
-        Ok(links) => for link in links {
-            log!(format!(
-                "warning: {} is a link to another folder. If you did not make it, a mod may have, so remove it.",
-                game_dir.join(link).display()
-            ));
-        },
-        Err(e) => log!(format!("warning: could not check the links that 2.0.0-beta.1 left: {e}")),
-    }
     let sandbox = match instance_meta.as_ref().filter(|meta| meta.sandbox.enabled) {
         Some(meta) => match prepare_sandbox(meta, &game_dir, &java, |line| log!(line)) {
             Ok(sandbox) => Some(sandbox),
