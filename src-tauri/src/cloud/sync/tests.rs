@@ -757,6 +757,30 @@ async fn the_mod_records_that_1_7_1_compared_are_no_change() {
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded, "a real change");
 }
 
+/// It would be uploaded, or asked about on a second computer.
+#[tokio::test]
+async fn the_unset_sandbox_that_2_0_0_beta_1_compared_is_no_change() {
+    let fake = FakeDrive::start().await;
+    let desktop = Computer::new("beta-records", "desktop");
+    desktop.write("saves/a", "a");
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    let as_beta_1 = || {
+        let meta = InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..desktop.meta() };
+        let json = serde_json::to_string(&meta).unwrap();
+        let json = format!(r#"{},"sandbox":{{"enabled":false,"network":"standard","domains":[]}}}}"#, json.strip_suffix('}').unwrap());
+        let records = format!("instance.json\n{}\n", crate::http_utils::sha1_hex(json.as_bytes()));
+        let mut state = SyncState::load(&desktop.0).unwrap();
+        let records = Some(crate::http_utils::sha1_hex(records.as_bytes()));
+        state.synced.as_mut().unwrap().fingerprints.set(LAUNCHER_DIR, records);
+        state.save(&desktop.0).unwrap();
+    };
+    as_beta_1();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+    as_beta_1();
+    desktop.set_meta(|meta| meta.description = "new".into());
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded, "a real change");
+}
+
 /// 1.7.5 knew no sandbox, and compares the same record as this version does.
 #[test]
 fn an_instance_without_a_sandbox_is_recorded_as_1_7_5_did() {

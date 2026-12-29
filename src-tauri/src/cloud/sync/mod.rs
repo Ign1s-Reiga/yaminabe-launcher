@@ -120,7 +120,7 @@ impl SyncRun<'_> {
             let (dir, paths, with_mods) = (dir.to_path_buf(), paths.clone(), folders.has("mods"));
             blocking(move || Fingerprints::of(&dir, &paths, with_mods)).await?
         };
-        if !folders.has("mods") && state.forget_mod_records(dir, &current)? {
+        if state.settle_records(dir, &current, folders.has("mods"))? {
             state.save(dir)?;
         }
         // A folder new in the cloud also counts as changed if this computer has one.

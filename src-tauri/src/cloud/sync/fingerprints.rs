@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
-use yaminabe_launcher_shared::datamodels::InstanceMeta;
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, SandboxSettings};
 use yaminabe_launcher_shared::error::Error;
 use crate::archive::is_instance_record;
 use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
@@ -63,11 +63,27 @@ pub(super) fn of_path(path: &Path, name: &str) -> Result<Option<String>, Error> 
 /// when it was last played, which also a launch that failed changes. The records
 /// of the mods only count while those are synced.
 pub(super) fn of_records(dir: &Path, with_mods: bool) -> Result<String, Error> {
+    hash_records(dir, with_mods, false)
+}
+
+/// The same as 2.0.0-beta.1 had it, which also counted a sandbox that was never set.
+pub(super) fn of_records_in_beta_1(dir: &Path, with_mods: bool) -> Result<String, Error> {
+    hash_records(dir, with_mods, true)
+}
+
+fn hash_records(dir: &Path, with_mods: bool, with_unset_sandbox: bool) -> Result<String, Error> {
     let mut listing = String::new();
     for record in records(dir)?.into_iter().filter(|r| with_mods || !MOD_RECORDS.contains(&r.as_str())) {
         let bytes = if record == "instance.json" {
             let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
-            serde_json::to_vec(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?
+            let unset = SandboxSettings::default();
+            let add_sandbox = with_unset_sandbox && meta.sandbox == unset;
+            let mut json =
+                serde_json::to_string(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?;
+            if add_sandbox {
+                json.insert_str(json.len() - 1, &format!(r#","sandbox":{}"#, serde_json::to_string(&unset)?));
+            }
+            json.into_bytes()
         } else {
             fs::read(dir.join(LAUNCHER_DIR).join(&record))?
         };
