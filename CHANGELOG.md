@@ -3,7 +3,7 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
-## 2.0.0-beta.2 — 2026-12-29
+## 2.0.0-beta.3 — 2026-12-29
 
 - **This is a beta:** the sandbox is complete but not yet tried on many computers.
   Back up worlds you care about before you turn it on.
