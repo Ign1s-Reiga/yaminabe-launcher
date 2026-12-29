@@ -23,6 +23,7 @@ use crate::commands::launch::{asks_about_last_game, emit_log, last_elsewhere, re
 use crate::job::Job;
 use crate::json::{read_json, write_json};
 use crate::mod_repo::{self, Keep, PackTask};
+use crate::sandbox::remove_new_links;
 
 /// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
@@ -254,6 +255,8 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
     let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
     sync.job.step("Checking for changes");
     let outcome = async {
+        // The launch only warns if they could not be removed, but a sync would follow them.
+        remove_new_links(&dir)?;
         let drive = state.drive()?;
         let launch_waits = async {
             tokio::time::sleep(CONNECT_TIMEOUT).await;
@@ -372,15 +375,16 @@ impl InstanceSync<'_> {
     /// upload after the last game.
     async fn claim_after_sync(&self) -> Result<ActivityGuard, Error> {
         let Job { app, id, .. } = self.job;
-        let activity = &self.state.instance_activity;
         let mut waiting = false;
         loop {
-            if let Some(claimed) = ActivityGuard::claim(activity, id, InstanceActivity::Syncing) {
-                return Ok(claimed);
-            }
-            let ends_soon = matches!(activity.lock().unwrap().get(id), None | Some(InstanceActivity::Syncing));
+            let busy = match self.state.claim(id, InstanceActivity::Syncing) {
+                Err(e @ Error::Busy(_)) => e,
+                claimed => return claimed,
+            };
+            let ends_soon =
+                matches!(self.state.instance_activity.lock().unwrap().get(id), None | Some(InstanceActivity::Syncing));
             if !ends_soon {
-                return Err(Error::Busy(format!("instance '{id}' is already busy")));
+                return Err(busy);
             }
             if !waiting {
                 waiting = true;
