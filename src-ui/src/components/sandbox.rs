@@ -169,7 +169,7 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
             <Show when=move || is_custom.get()>
                 <SettingsProp
                     label="Your domains"
-                    hint="One per line. All below a domain is included. Enter a server in your own network by its IP address."
+                    hint="One per line. All below a domain is included. Add the port of a Minecraft server that does not use 25565, such as play.example.org:25570. Enter a server in your own network by its IP address."
                 >
                     <textarea
                         class=input_class()

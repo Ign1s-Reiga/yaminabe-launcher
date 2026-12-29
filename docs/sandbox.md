@@ -21,8 +21,8 @@ The network has three levels:
 | Level | Allows | Notes |
 |---|---|---|
 | Standard | the whole internet | On a network that Windows treats as public, also other devices in it. No voice chat mod has been tried yet. |
-| Strict | `STRICT_DOMAINS` | No UDP, no SRV records. |
-| Custom | `STRICT_DOMAINS` and the user's own | As Strict, and Minecraft servers from 1.7 on. A mod's own protocol only works with an address that the user entered, as does a server in the own network. |
+| Strict | `STRICT_DOMAINS` | Only the ports 80 and 443. No UDP, no SRV records. |
+| Custom | `STRICT_DOMAINS` and the user's own | As Strict, and Minecraft servers from 1.7 on, at port 25565 or the one that the user entered. A mod's own protocol only works with an address that the user entered, as does a server in the own network. |
 
 What it does not protect: the microphone, which Windows also lets the container record
 without a capability for it (tried on Windows 11), the instance's own worlds and settings, the Minecraft
@@ -56,9 +56,10 @@ so none of them outlives the game or the launcher.
   Java's connections through a pipe to the launcher (`relay.rs`), which resolves the
   name and decides. A mod that goes around the library reaches nothing. As many sites
   can share an address, the relay also reads the site's name in what is sent first, in
-  TLS, HTTP or, with Custom, the packet that joins a Minecraft server. It cannot see into TLS, where a mod could still ask for another site of
-  the same CDN. CDNs commonly turn that down. All other protocols are
-  refused, except to an address that the user entered.
+  TLS, HTTP or, with Custom, the packet that joins a Minecraft server. Other ports of
+  the address can belong to someone else, so they are refused. It cannot see into TLS,
+  where a mod could still ask for another site of the same CDN. CDNs commonly turn that
+  down. All other protocols are refused, except to an address that the user entered.
 - **Handle checks:** containers end a program that uses an invalid handle. NVIDIA's
   OpenGL driver does, so this check is switched off, as it is for any normal program.
 

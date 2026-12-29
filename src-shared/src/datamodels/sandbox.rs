@@ -1,3 +1,5 @@
+use std::net::{IpAddr, SocketAddr};
+
 use serde::{Deserialize, Serialize};
 
 /// The domains of [`NetworkLevel::Strict`], with all below them: what the game and
@@ -19,7 +21,8 @@ pub const STRICT_DOMAINS: [&str; 8] = [
 pub struct SandboxSettings {
     pub enabled: bool,
     pub network: NetworkLevel,
-    /// What [`NetworkLevel::Custom`] allows besides [`STRICT_DOMAINS`].
+    /// What [`NetworkLevel::Custom`] allows besides [`STRICT_DOMAINS`], as
+    /// [`clean_domain`] returns it.
     pub domains: Vec<String>,
 }
 
@@ -53,21 +56,40 @@ impl SandboxSettings {
 }
 
 /// The domain or address that the user means by `text`, which can also be a web
-/// address or have a port. `None` if it is neither.
+/// address, with its port if it has one. `None` if it is neither.
 pub fn clean_domain(text: &str) -> Option<String> {
     let text = text.trim();
     let text = text.split_once("://").map_or(text, |(_, rest)| rest);
     let text = text.split(['/', '?', '#']).next()?;
     let text = text.strip_prefix("*.").unwrap_or(text).trim_end_matches('.');
-    if let Ok(address) = text.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+    if let Ok(address) = text.trim_matches(['[', ']']).parse::<IpAddr>() {
         return Some(address.to_string());
     }
-    let host = text.split(':').next()?.to_ascii_lowercase();
+    if let Ok(address) = text.parse::<SocketAddr>() {
+        return (address.port() != 0).then(|| address.to_string());
+    }
+    let (host, port) = match text.split_once(':') {
+        Some((host, port)) => (host, Some(port.parse::<u16>().ok().filter(|port| *port != 0)?)),
+        None => (text, None),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     // A single name would allow a whole top-level domain, such as `com`.
     let is_domain = host.contains('.') && host.len() <= 253 && host.split('.').all(|part| {
         !part.is_empty() && part.len() <= 63 && part.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
     });
-    is_domain.then_some(host)
+    is_domain.then(|| port.map_or(host.clone(), |port| format!("{host}:{port}")))
+}
+
+/// The domain or address in what [`clean_domain`] returned, and its port.
+pub fn split_port(domain: &str) -> (String, Option<u16>) {
+    if domain.parse::<IpAddr>().is_ok() {
+        return (domain.to_string(), None);
+    }
+    if let Ok(address) = domain.parse::<SocketAddr>() {
+        return (address.ip().to_string(), Some(address.port()));
+    }
+    let (host, port) = domain.split_once(':').unwrap_or((domain, ""));
+    (host.to_string(), port.parse().ok())
 }
 
 #[cfg(test)]
@@ -80,7 +102,13 @@ mod tests {
             ("Play.Example.org", Some("play.example.org")),
             (" https://example.org/a?b#c ", Some("example.org")),
             ("*.example.org.", Some("example.org")),
-            ("example.org:25565", Some("example.org")),
+            ("example.org:25565", Some("example.org:25565")),
+            ("https://Example.org.:8443/a", Some("example.org:8443")),
+            ("192.168.1.5:25570", Some("192.168.1.5:25570")),
+            ("[2001:db8::1]:25570", Some("[2001:db8::1]:25570")),
+            ("example.org:", None),
+            ("example.org:0", None),
+            ("example.org:70000", None),
             ("192.168.1.5", Some("192.168.1.5")),
             ("[2001:db8::1]", Some("2001:db8::1")),
             ("com", None),
@@ -89,6 +117,14 @@ mod tests {
             ("example..org", None),
         ] {
             assert_eq!(clean_domain(text).as_deref(), domain, "{text}");
+            // What was saved is checked and split again.
+            assert_eq!(domain.and_then(clean_domain).as_deref(), domain, "{text}");
+        }
+        for (domain, host, port) in [
+            ("example.org", "example.org", None), ("example.org:1", "example.org", Some(1)), ("10.0.0.1:1", "10.0.0.1", Some(1)),
+            ("10.0.0.1", "10.0.0.1", None), ("2001:db8::1", "2001:db8::1", None), ("[2001:db8::1]:1", "2001:db8::1", Some(1)),
+        ] {
+            assert_eq!(split_port(domain), (host.to_string(), port), "{domain}");
         }
     }
 
