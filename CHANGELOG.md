@@ -8,8 +8,11 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 - **This is a release candidate:** 2.0.0 follows if no serious problem turns up. The
   sandbox for an instance's game is off by default. Back up worlds you care about
   before you turn it on.
-- With Custom, a Minecraft server is now reached only at port 25565. If yours uses
-  another one, add it to your entry, such as play.example.org:25570.
+- With Custom, Minecraft servers are now reached only at port 25565, and websites at
+  80 and 443. For another port, add it to your entry, such as
+  play.example.org:25570. Earlier versions dropped it.
+- Earlier betas cannot use an entry with a port. Update all computers that sync the
+  instance.
 - Sandboxed mods can use your microphone, as voice chat needs it. The settings now say
   so. No voice chat mod has been tried yet.
 - If a sandboxed game of beta 1 ended together with the launcher, the next launch lists
