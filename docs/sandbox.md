@@ -20,11 +20,12 @@ The network has three levels:
 
 | Level | Allows | Notes |
 |---|---|---|
-| Standard | the whole internet | On a network that Windows treats as public, also other devices in it. Whether voice chat mods can use the microphone has not been tried. |
+| Standard | the whole internet | On a network that Windows treats as public, also other devices in it. No voice chat mod has been tried yet. |
 | Strict | `STRICT_DOMAINS` | No UDP, no SRV records. |
 | Custom | `STRICT_DOMAINS` and the user's own | As Strict, and Minecraft servers from 1.7 on. A mod's own protocol only works with an address that the user entered, as does a server in the own network. |
 
-What it does not protect: the instance's own worlds and settings, the Minecraft
+What it does not protect: the microphone, which Windows also lets the container record
+without a capability for it (tried on Windows 11), the instance's own worlds and settings, the Minecraft
 session of the launch (mods need it, and can send it away where the network allows),
 and against flaws in Windows or the graphics driver. A mod that was infected stays in
 the instance, and goes with it through the Cloud Sync. An installer's steps can write
