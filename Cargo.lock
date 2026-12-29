@@ -7737,7 +7737,7 @@ checksum = "fdd20c5420375476fbd4394763288da7eb0cc0b8c11deed431a91562af7335d3"
 
 [[package]]
 name = "yaminabe-launcher"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "ammonia",
  "apple-native-keyring-store",
@@ -7772,7 +7772,7 @@ dependencies = [
 
 [[package]]
 name = "yaminabe-launcher-shared"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "reqwest",
  "serde",
@@ -7782,7 +7782,7 @@ dependencies = [
 
 [[package]]
 name = "yaminabe-launcher-ui"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "bamboo-css-macro",
  "console_error_panic_hook",
@@ -7800,7 +7800,7 @@ dependencies = [
 
 [[package]]
 name = "yaminabe-sandbox-agent"
-version = "2.0.0-rc.1"
+version = "2.0.0-rc.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]

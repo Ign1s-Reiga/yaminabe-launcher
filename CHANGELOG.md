@@ -3,20 +3,34 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.0.0-rc.2 — 2026-12-29
+
+- **This is the last release candidate:** 2.0.0 follows if no serious problem turns up.
+  The sandbox for an instance's game is off by default. Back up worlds you care about
+  before you turn it on.
+- If a sandboxed game of beta 1 ended together with the launcher, it may have left
+  links to other folders. The launcher now asks about them before it uses the
+  instance, until you confirm that they are yours.
+- With Custom, websites are reached only at ports 80 and 443 since the first release
+  candidate. For another port, add it to your entry, such as example.org:8443. Betas
+  dropped it when you saved.
+- Betas cannot use an entry with a port. Update all computers that sync the instance.
+- The settings now say for every network level that sandboxed mods can use your
+  microphone.
+- Fixed: a sandboxed mod might still have written made-up lines into the launcher's
+  log, through links that it made.
+
 ## 2.0.0-rc.1 — 2026-12-29
 
 - **This is a release candidate:** 2.0.0 follows if no serious problem turns up. The
   sandbox for an instance's game is off by default. Back up worlds you care about
   before you turn it on.
-- With Custom, Minecraft servers are now reached only at port 25565, and websites at
-  80 and 443. For another port, add it to your entry, such as
-  play.example.org:25570. Earlier versions dropped it.
-- Earlier betas cannot use an entry with a port. Update all computers that sync the
-  instance.
+- With Custom, a Minecraft server is now reached only at port 25565. If yours uses
+  another one, add it to your entry, such as play.example.org:25570.
 - Sandboxed mods can use your microphone, as voice chat needs it. The settings now say
   so. No voice chat mod has been tried yet.
-- If a sandboxed game of beta 1 ended together with the launcher, the launcher now asks
-  about links to other folders that it may have left, before it uses the instance.
+- If a sandboxed game of beta 1 ended together with the launcher, the next launch lists
+  the links to other folders that it may have left.
 - Fixed: a sandboxed mod could write made-up lines into the launcher's log.
 
 ## 2.0.0-beta.4 — 2026-12-29
