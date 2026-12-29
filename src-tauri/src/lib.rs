@@ -244,23 +244,34 @@ pub fn computer_name() -> String {
 pub fn logs_dir() -> &'static PathBuf {
     LOGS_DIR.get().unwrap()
 }
+/// `line` with what a log viewer may show as the start of another line, or in another
+/// order, escaped. Names and output in it can be a mod's choice.
+fn on_one_line(line: &str) -> String {
+    line.chars().fold(String::with_capacity(line.len()), |mut text, c| {
+        match c {
+            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => text.extend(c.escape_default()),
+            c if c.is_control() => text.extend(c.escape_default()),
+            c => text.push(c),
+        }
+        text
+    })
+}
+
 /// The launcher's logger. Stdout serves development; a release build has no
 /// console, so with `to_file` the same lines also go to a file in [`logs_dir`].
 fn log_plugin<R: tauri::Runtime>(to_file: bool) -> tauri::plugin::TauriPlugin<R> {
+    let target = |kind| tauri_plugin_log::Target::new(kind)
+        .format(|out, line, _| out.finish(format_args!("{}", on_one_line(&line.to_string()))));
     let builder = tauri_plugin_log::Builder::new()
         // Filter out Trace; the builder's default is LevelFilter::Trace,
         // which surfaces every hyper/h2/reqwest trace call on stdout.
         .level(log::LevelFilter::Debug)
-        .target(tauri_plugin_log::Target::new(
-            tauri_plugin_log::TargetKind::Stdout,
-        ));
+        .target(target(tauri_plugin_log::TargetKind::Stdout));
     if !to_file {
         return builder.build();
     }
     builder
-        .target(tauri_plugin_log::Target::new(
-            tauri_plugin_log::TargetKind::Folder { path: logs_dir().clone(), file_name: None },
-        ))
+        .target(target(tauri_plugin_log::TargetKind::Folder { path: logs_dir().clone(), file_name: None }))
         // The plugin's 40 KB default would not hold one modpack install.
         .max_file_size(5_000_000)
         .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
@@ -461,4 +472,15 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_one_line;
+
+    #[test]
+    fn a_log_entry_stays_on_its_line_and_is_else_as_it_was() {
+        assert_eq!(on_one_line("a\r\nb\u{85}c\u{2028}d\u{202e}e"), r"a\r\nb\u{85}c\u{2028}d\u{202e}e");
+        assert_eq!(on_one_line(r"C:\Übung\闇鍋 'mod'.jar"), r"C:\Übung\闇鍋 'mod'.jar");
+    }
 }
