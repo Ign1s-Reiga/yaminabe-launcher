@@ -19,7 +19,7 @@ struct SaveArgs {
 const LEVELS: [(NetworkLevel, &str, &str, &str); 3] = [
     (
         NetworkLevel::Standard, "standard", "Standard",
-        "The game can connect to the whole internet. On a network that Windows treats as public, it can also reach other devices in your network. Mods can use the microphone, as voice chat needs it, so a malicious mod could record you. No voice chat mod has been tried yet.",
+        "The game can connect to the whole internet. On a network that Windows treats as public, it can also reach other devices in your network. No voice chat mod has been tried yet.",
     ),
     (
         NetworkLevel::Strict, "strict", "Strict",
@@ -140,6 +140,7 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
             "What it does not protect"
             <ul>
                 <li>"This instance's own worlds and settings"</li>
+                <li>"Your microphone, which mods can record with every network level"</li>
                 <li>"The Minecraft session of this launch, which mods can read and use until it expires"</li>
                 <li>"Against flaws in Windows or your graphics driver"</li>
             </ul>
