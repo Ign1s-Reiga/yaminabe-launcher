@@ -1,5 +1,6 @@
 use log::{error, warn};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use crate::AppState;
 
 /// The window shown from launch until the main one has its frontend mounted.
@@ -25,6 +26,10 @@ pub fn close_splashscreen(app: AppHandle) {
         if let Err(e) = splash.destroy() {
             warn!("cannot close the splash screen: {e}");
         }
+    }
+    let notice = app.state::<AppState>().reset_notice.lock().unwrap().take();
+    if let Some(text) = notice {
+        app.dialog().message(text).title("Yaminabe Launcher").kind(MessageDialogKind::Warning).parent(&main).show(|_| {});
     }
 }
 
