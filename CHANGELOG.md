@@ -3,6 +3,20 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.1.1 — 2026-12-31
+
+- Fixed: "Sandbox all instances" could leave out an instance that you never switched
+  yourself, after it was saved by 2.0, also on another computer that syncs it.
+- **An instance that you switched off in 2.0 or 2.1.0** now follows "Sandbox all
+  instances". Switch it off again in its Settings tab if it must stay out.
+- Fixed: "Sandbox all instances" went back to off without a message when the launcher
+  could not read its settings. It is now on after that, and a message tells you.
+- New in 2.1.0: "Sandbox all instances", at the end of Instance Defaults in Settings.
+- Since 2.1.0, **copy and paste do not work in sandboxed games** until you turn on
+  "Allow copy and paste" in the instance's Settings tab. Mods can then use it too.
+- New since 1.7.5: an instance's game can run in a sandbox. Read the notes of 2.0.0
+  before you turn it on.
+
 ## 2.1.0 — 2026-12-30
 
 - New: "Sandbox all instances" in Settings, at the end of Instance Defaults, runs the
