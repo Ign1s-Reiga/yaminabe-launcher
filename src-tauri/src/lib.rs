@@ -178,7 +178,7 @@ static CACHES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOGS_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// The settings in `path`, and whether they had to be reset. A first start has none yet.
-/// Unreadable ones are copied to a backup named by the time, so no save or later bad
+/// Unreadable ones are kept in a backup named by the time, so no save or later bad
 /// start replaces it. They may have sandboxed all instances, so the new ones do, even
 /// if the sandbox cannot be set up right now.
 fn load_settings(path: &Path) -> (AppSettings, bool) {
@@ -188,10 +188,12 @@ fn load_settings(path: &Path) -> (AppSettings, bool) {
     };
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let backup = path.with_extension(format!("json.{secs}.bak"));
-    warn!("cannot read the settings in {}, copying it to {}: {error}", path.display(), backup.display());
+    warn!("cannot read the settings in {}, keeping them in {}: {error}", path.display(), backup.display());
     let settings = AppSettings { sandbox_all: cfg!(windows), ..AppSettings::default() };
     // Replaced in one step, as a start without a file would pass for the first one.
-    if let Err(e) = std::fs::copy(path, &backup).map_err(Error::from).and_then(|_| json::write_json(path, &settings)) {
+    // A link needs no read access, which may be what failed. Not every drive has links.
+    let kept = std::fs::hard_link(path, &backup).or_else(|_| std::fs::copy(path, &backup).map(|_| ()));
+    if let Err(e) = kept.map_err(Error::from).and_then(|()| json::write_json(path, &settings)) {
         warn!("cannot replace the unreadable settings: {e}");
     }
     (settings, true)
@@ -512,6 +514,28 @@ mod tests {
         assert!(!were_reset && next.sandbox_all == settings.sandbox_all, "the next start");
         let is_backup = |name: &str| name.starts_with("settings.json.") && name.ends_with(".bak");
         assert!(std::fs::read_dir(&dir).unwrap().any(|entry| is_backup(&entry.unwrap().file_name().to_string_lossy())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The file allows no reading, only to be replaced.
+    #[cfg(windows)]
+    #[test]
+    fn settings_that_cannot_be_read_from_disk_are_kept_aside() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_DELETE: u32 = 4;
+        let dir = std::env::temp_dir().join(format!("yaminabe-settings-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "old").unwrap();
+        let held = std::fs::File::options().read(true).share_mode(SHARE_DELETE).open(&file).unwrap();
+        let (settings, were_reset) = load_settings(&file);
+        assert!(were_reset && settings.sandbox_all);
+        drop(held);
+        let kept = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "bak"));
+        assert_eq!(std::fs::read_to_string(kept.expect("a backup")).unwrap(), "old");
+        let (next, were_reset) = load_settings(&file);
+        assert!(!were_reset && next.sandbox_all, "the next start");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
