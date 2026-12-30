@@ -49,7 +49,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::Manager;
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use yaminabe_launcher_shared::datamodels::{AppSettings, JavaInstall, ModProjectInfo};
 use yaminabe_launcher_shared::error::{Error, InitializationError};
 
@@ -131,6 +130,8 @@ pub struct AppState {
     pub marked_running: Mutex<HashSet<String>>,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
+    /// Tells that the settings were reset, once the main window is there.
+    pub reset_notice: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -376,13 +377,13 @@ pub fn run() {
             }
 
             let (mut settings, were_reset) = load_settings(settings_path());
-            if were_reset {
+            let reset_notice = were_reset.then(|| {
                 let mut text = "The launcher could not read its settings, so all of them are back to their defaults.".to_string();
                 if settings.sandbox_all {
                     text.push_str(" To be safe, \"Sandbox all instances\" is now on. You can switch it off in the settings.");
                 }
-                app.dialog().message(text).title("Yaminabe Launcher").kind(MessageDialogKind::Warning).show(|_| {});
-            }
+                text
+            });
             if settings.instance_install_dir.is_empty() {
                 settings.instance_install_dir = app.path().local_data_dir()?.join(".yaminabe").join("instances")
                     .to_string_lossy()
@@ -414,6 +415,7 @@ pub fn run() {
                 launch_waits: tokio::sync::Notify::new(),
             marked_running: Mutex::default(),
                 bookmarks: Mutex::new(load_bookmarks()),
+                reset_notice: Mutex::new(reset_notice),
             });
 
             let handle = app.app_handle().clone();
