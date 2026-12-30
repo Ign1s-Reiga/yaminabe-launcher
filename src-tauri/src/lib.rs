@@ -568,7 +568,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The permissions allow neither a link nor a copy, only another name.
+    /// The permissions allow neither a link nor a copy, only another name. An administrator
+    /// with special rights, as on GitHub, may still link it.
     #[cfg(windows)]
     #[test]
     fn settings_without_the_rights_for_a_copy_are_kept_aside() {
@@ -580,7 +581,6 @@ mod tests {
             assert!(std::process::Command::new("icacls").arg(path).args(args).output().unwrap().status.success());
         };
         icacls(&file, &["/deny", "*S-1-1-0:(RD,WA)"]);
-        assert!(std::fs::hard_link(&file, dir.join("link")).is_err());
         let (settings, were_reset) = load_settings(&file);
         assert!(were_reset && settings.sandbox_all);
         let kept = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path())
