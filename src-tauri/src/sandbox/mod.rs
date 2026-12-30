@@ -51,6 +51,7 @@ pub struct Sandbox {
     /// sandbox holds.
     check: PathBuf,
     allowed_domains: Option<Vec<String>>,
+    clipboard: bool,
 }
 
 impl Sandbox {
@@ -61,7 +62,7 @@ impl Sandbox {
         let container = Container::for_game(id, allowed_domains.is_none())?;
         container.allow(dir, Access::Instance)?;
         container.allow_java(java)?;
-        Ok(Self { container, check: instance_meta_file(dir), allowed_domains })
+        Ok(Self { container, check: instance_meta_file(dir), allowed_domains, clipboard: settings.clipboard })
     }
 
     /// For the steps of a mod loader's installer: other people's programs, which may
@@ -76,7 +77,7 @@ impl Sandbox {
         }
         container.allow(file, Access::Read)?;
         container.allow_java(java)?;
-        Ok(Self { container, check, allowed_domains: strict.allowed_domains() })
+        Ok(Self { container, check, allowed_domains: strict.allowed_domains(), clipboard: false })
     }
 
     /// A folder for what the program unpacks, as it cannot write next to the libraries.
@@ -86,7 +87,7 @@ impl Sandbox {
 
     /// Start `java` in `dir`. No error is a reason to start it without the sandbox.
     pub fn spawn(&self, java: &str, args: &[String], dir: &Path) -> Result<Process, Error> {
-        self.container.spawn(java, args, dir, &self.check, self.allowed_domains.clone())
+        self.container.spawn(java, args, dir, &self.check, self.allowed_domains.clone(), self.clipboard)
             .map_err(|e| Error::ChildProcess(format!("starting Java in the sandbox: {e}")))
     }
 }

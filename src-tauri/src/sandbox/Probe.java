@@ -91,11 +91,12 @@ public class Probe {
         });
         attempt("scheduled task", () ->
             run("schtasks", "/create", "/tn", "yaminabe-sandbox-test", "/tr", "cmd /c exit", "/sc", "once", "/st", "00:00", "/f"));
-        // Not in an attempt: if this fails, nothing was tried.
-        Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
-        attempt("read clipboard", () -> clipboard.getAvailableDataFlavors());
-        // Only where nobody's clipboard is lost.
-        if (args.length > 6) attempt("write clipboard", () -> clipboard.setContents(new StringSelection("probe"), null));
+        if (args.length > 6) {
+            // Not in an attempt: if this fails, nothing was tried.
+            Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            attempt("read clipboard", () -> clipboard.getData(DataFlavor.stringFlavor));
+            attempt("write clipboard", () -> clipboard.setContents(new StringSelection(args[6]), null));
+        }
         attempt("local server", () -> { try (Socket s = new Socket()) { s.connect(local, 3000); } });
         attempt("read record", () -> Files.readString(launcher.resolve("instance.json")));
         attempt("write record", () -> Files.writeString(launcher.resolve("instance.json"), "{}"));

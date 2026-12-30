@@ -211,6 +211,7 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
                 <li>"Your files, passwords saved in Windows, browsers and other programs"</li>
                 <li>"Your Microsoft and Google sign-ins in the launcher"</li>
                 <li>"Other instances, and the game files that all instances share"</li>
+                <li>"What you copied, unless you allow copy and paste"</li>
             </ul>
             "What it does not protect"
             <ul>
@@ -221,6 +222,20 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
             </ul>
         </details>
         <Show when=move || enabled.get()>
+            <SettingsProp
+                label="Copy and paste"
+                hint="Off, you cannot copy or paste in the game, such as a server's address. On, mods can also read and change what you copied elsewhere, such as passwords."
+            >
+                <div class=switch_row style="margin: 0; min-height: 40px;">
+                    <Switch
+                        checked=Signal::derive(move || settings.with(|s| s.clipboard))
+                        disabled=busy
+                        on_change=Callback::new(move |clipboard| save(SandboxSettings { clipboard, ..settings.get_untracked() }))
+                        label="Allow copy and paste"
+                    />
+                    <span>"Allow copy and paste"</span>
+                </div>
+            </SettingsProp>
             <SettingsProp label="Network" hint="What the game and its mods can connect to.">
                 <div class=level_picker>
                     <SegmentedControl

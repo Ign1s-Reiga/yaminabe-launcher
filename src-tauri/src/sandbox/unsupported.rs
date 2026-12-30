@@ -35,7 +35,7 @@ impl Container {
     }
 
     pub fn spawn(
-        &self, _java: &str, _args: &[String], _dir: &Path, _check: &Path, _domains: Option<Vec<String>>,
+        &self, _java: &str, _args: &[String], _dir: &Path, _check: &Path, _domains: Option<Vec<String>>, _clipboard: bool,
     ) -> std::io::Result<Process> {
         match *self {}
     }
