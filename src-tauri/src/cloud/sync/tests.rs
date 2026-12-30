@@ -786,7 +786,7 @@ async fn the_unset_sandbox_that_2_0_0_beta_1_compared_is_no_change() {
 fn an_instance_without_a_sandbox_is_recorded_as_1_7_5_did() {
     let mut meta = InstanceMeta::default();
     assert!(serde_json::to_string(&meta).unwrap().ends_with(r#""lastPlayed":null}"#));
-    meta.sandbox.enabled = Some(true);
+    meta.sandbox.enabled = true;
     assert!(serde_json::to_string(&meta).unwrap().contains(r#""sandbox":{"enabled":true"#));
 }
 
