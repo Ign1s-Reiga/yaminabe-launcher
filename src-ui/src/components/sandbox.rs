@@ -194,12 +194,12 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
             <Switch
                 checked=enabled
                 disabled=Signal::derive(move || busy.get() || sandbox_all.get().is_none() || (supported.get() != Some(true) && !enabled.get()))
-                on_change=Callback::new(move |enabled| save(SandboxSettings { enabled: Some(enabled), ..settings.get_untracked() }))
+                on_change=Callback::new(move |enabled| save(SandboxSettings { enabled, switched_off: !enabled, ..settings.get_untracked() }))
                 label="Run this instance in the sandbox"
             />
             <span>"Run this instance in the sandbox (beta)"</span>
         </div>
-        <Show when=move || settings.with(|s| s.enabled.is_none()) && sandbox_all.get().is_some()>
+        <Show when=move || settings.with(|s| !s.is_chosen()) && sandbox_all.get().is_some()>
             <p class=hint>"Set by \"Sandbox all instances\" on the Settings page until you switch it here."</p>
         </Show>
         <p class=hint>

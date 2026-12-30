@@ -19,11 +19,15 @@ pub const STRICT_DOMAINS: [&str; 8] = [
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SandboxSettings {
-    /// The user's choice for the instance. `None` follows [`AppSettings::sandbox_all`].
+    /// Whether the user switched the sandbox on for the instance. `false` alone is no
+    /// choice, as 2.0 also writes it for instances that were never switched.
+    pub enabled: bool,
+    /// Whether the user switched it off. Without either, the instance follows
+    /// [`AppSettings::sandbox_all`]. 2.0 drops this, which leaves the instance to that.
     ///
     /// [`AppSettings::sandbox_all`]: super::AppSettings::sandbox_all
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub switched_off: bool,
     pub network: NetworkLevel,
     /// What [`NetworkLevel::Custom`] allows besides [`STRICT_DOMAINS`], as
     /// [`clean_domain`] returns it.
@@ -54,7 +58,12 @@ impl SandboxSettings {
 
     /// Whether the game is sandboxed. `sandbox_all` is the launcher's setting.
     pub fn is_enabled(&self, sandbox_all: bool) -> bool {
-        self.enabled.unwrap_or(sandbox_all)
+        self.enabled || (sandbox_all && !self.switched_off)
+    }
+
+    /// Whether the user switched the sandbox on or off for the instance itself.
+    pub fn is_chosen(&self) -> bool {
+        self.enabled || self.switched_off
     }
 
     /// The domains and addresses the game may connect to, or `None` for any.
@@ -147,7 +156,10 @@ mod tests {
             ("{}", true, false),
             (r#"{"network":"strict"}"#, true, false),
             (r#"{"enabled":true}"#, true, true),
-            (r#"{"enabled":false}"#, false, false),
+            (r#"{"switchedOff":true}"#, false, false),
+            // From 2.0, which had no way to tell a choice.
+            (r#"{"enabled":false,"network":"standard","domains":[]}"#, true, false),
+            (r#"{"enabled":false,"network":"strict","domains":[]}"#, true, false),
         ] {
             let read: SandboxSettings = serde_json::from_str(json).unwrap();
             // Saved and read again, "off" must not turn into "no choice".
@@ -158,7 +170,7 @@ mod tests {
 
     #[test]
     fn only_the_custom_level_uses_the_users_domains() {
-        let mut settings = SandboxSettings { enabled: Some(true), domains: vec!["example.org".into()], ..Default::default() };
+        let mut settings = SandboxSettings { enabled: true, domains: vec!["example.org".into()], ..Default::default() };
         assert_eq!(settings.allowed_domains(), None);
         settings.network = NetworkLevel::Strict;
         assert!(!settings.allowed_domains().unwrap().contains(&"example.org".to_string()));

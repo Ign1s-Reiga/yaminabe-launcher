@@ -847,7 +847,7 @@ mod tests {
         };
         let sandboxed = |name: &'static str, network: NetworkLevel| {
             let dir = instance(name);
-            let settings = SandboxSettings { enabled: Some(true), network, domains: vec![own_address.to_string()], clipboard: name == "custom" };
+            let settings = SandboxSettings { enabled: true, network, domains: vec![own_address.to_string()], clipboard: name == "custom", ..Default::default() };
             let sandbox = Sandbox::for_game(&format!("test-{name}"), &dir, &java, &settings).unwrap();
             super::super::remember_links(&dir).unwrap();
             sandbox.spawn(&java, &args(&dir), &dir).unwrap()
