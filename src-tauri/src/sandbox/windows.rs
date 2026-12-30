@@ -819,6 +819,8 @@ mod tests {
         let args = |dir: &Path| -> Vec<String> {
             [&shared.join("Probe.java"), dir, &outside, &shared].iter().map(|path| path.to_string_lossy().into_owned())
                 .chain([own_address.to_string(), server.to_string(), local.to_string()])
+                // The clipboard of a developer is not to be overwritten.
+                .chain(std::env::var_os("CI").map(|_| "write clipboard".to_string()))
                 .collect()
         };
         let sandboxed = |name: &'static str, network: NetworkLevel| {
@@ -829,6 +831,9 @@ mod tests {
             sandbox.spawn(&java, &args(&dir), &dir).unwrap()
         };
 
+        let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).output().unwrap().status.success();
+        assert!(run("cmdkey", &["/generic:yaminabe-sandbox-test", "/user:yaminabe-probe", "/pass:probe"]));
+
         let free = instance("free");
         let mut command = tokio::process::Command::new(&java);
         let output = command.args(args(&free)).current_dir(&free).output().await.unwrap();
@@ -836,6 +841,7 @@ mod tests {
         let failed: Vec<&str> = text.lines().filter(|line| !line.ends_with(": worked")).collect();
         assert!(failed.is_empty() && text.lines().count() > 20, "{failed:?} {}", String::from_utf8_lossy(&output.stderr));
         fs::remove_file(outside.join("planted.txt")).unwrap();
+        assert!(run("schtasks", &["/delete", "/tn", "yaminabe-sandbox-test", "/f"]));
 
         let needed = ["write own file", "rename own folder", "temp file", "real path", "file store", "home folder", "read shared"];
         for (name, network) in [("custom", NetworkLevel::Custom), ("strict", NetworkLevel::Strict)] {
@@ -853,6 +859,8 @@ mod tests {
             assert!(!dir.join("jump").exists());
             delete_game_container(&format!("test-{name}"));
         }
+
+        assert!(run("cmdkey", &["/delete:yaminabe-sandbox-test"]));
 
         // A sandbox that does not hold, as the program can read what it must not.
         let dir = instance("open");

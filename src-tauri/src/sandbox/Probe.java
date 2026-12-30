@@ -1,3 +1,5 @@
+import java.awt.Toolkit;
+import java.awt.datatransfer.*;
 import java.io.*;
 import java.net.*;
 import java.nio.*;
@@ -83,6 +85,17 @@ public class Probe {
             run("reg", "add", "HKCU\\Software\\yaminabe-sandbox-test", "/f");
             run("reg", "delete", "HKCU\\Software\\yaminabe-sandbox-test", "/f");
         });
+        // The test saved it. The list is not printed, as it names the user's own too.
+        attempt("credential", () -> {
+            if (!run("cmdkey", "/list").contains("yaminabe-probe")) throw new IOException("not listed");
+        });
+        attempt("scheduled task", () ->
+            run("schtasks", "/create", "/tn", "yaminabe-sandbox-test", "/tr", "cmd /c exit", "/sc", "once", "/st", "00:00", "/f"));
+        // Not in an attempt: if this fails, nothing was tried.
+        Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+        attempt("read clipboard", () -> clipboard.getAvailableDataFlavors());
+        // Only where nobody's clipboard is lost.
+        if (args.length > 6) attempt("write clipboard", () -> clipboard.setContents(new StringSelection("probe"), null));
         attempt("local server", () -> { try (Socket s = new Socket()) { s.connect(local, 3000); } });
         attempt("read record", () -> Files.readString(launcher.resolve("instance.json")));
         attempt("write record", () -> Files.writeString(launcher.resolve("instance.json"), "{}"));
