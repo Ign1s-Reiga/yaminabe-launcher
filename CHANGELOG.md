@@ -3,6 +3,19 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.1.0 — 2026-12-30
+
+- New: "Sandbox all instances" in Settings, at the end of Instance Defaults, runs the
+  games of all instances in the sandbox, also of new ones. It is off by default.
+- An instance that you switch on or off in its own Settings tab keeps that choice. If
+  you once switched the sandbox on and off again in 2.0, switch it off once more.
+- Fixed: a mod in the sandbox could read what you had copied, such as a password, and
+  replace it. The sandbox now keeps the clipboard from the game.
+- **Copy and paste no longer work in sandboxed games** until you turn on "Allow copy
+  and paste" in the instance's Settings tab. Mods can then use the clipboard too.
+- New since 1.7.5: an instance's game can run in a sandbox. Read the notes of 2.0.0
+  before you turn it on.
+
 ## 2.0.1 — 2026-12-29
 
 - Fixed: an installer of Forge or NeoForge that prints errors without end could use up
