@@ -183,9 +183,13 @@ static LOGS_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// start replaces it. They may have sandboxed all instances, so the new ones do, even
 /// if the sandbox cannot be set up right now.
 fn load_settings(path: &Path) -> (AppSettings, bool) {
-    let error = match json::read_json_or_default(path) {
-        Ok(settings) => return (settings, false),
-        Err(e) => e,
+    // Settings that another program has open for a moment are not damaged.
+    let error = match json::retry_while_open(|| std::fs::read(path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (AppSettings::default(), false),
+        read => match read.map_err(Error::from).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?)) {
+            Ok(settings) => return (settings, false),
+            Err(e) => e,
+        },
     };
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let backup = path.with_extension(format!("json.{secs}.bak"));
@@ -499,7 +503,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_settings, on_one_line};
+    use super::{load_settings, on_one_line, AppSettings};
 
     #[test]
     fn damaged_settings_are_kept_aside_and_do_not_drop_the_sandbox() {
@@ -517,6 +521,24 @@ mod tests {
         let is_backup = |name: &str| name.starts_with("settings.json.") && name.ends_with(".bak");
         assert!(std::fs::read_dir(&dir).unwrap().any(|entry| is_backup(&entry.unwrap().file_name().to_string_lossy())));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_that_another_program_has_open_for_a_moment_are_not_reset() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::env::temp_dir().join(format!("yaminabe-settings-open-{}.json", std::process::id()));
+        let saved = AppSettings { sandbox_all: true, ..AppSettings::default() };
+        crate::json::write_json(&file, &saved).unwrap();
+        let held = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        let (settings, were_reset) = load_settings(&file);
+        release.join().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(!were_reset && settings.sandbox_all);
     }
 
     /// The file allows no reading, only to be replaced.

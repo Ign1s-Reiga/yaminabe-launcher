@@ -69,20 +69,20 @@ pub fn remove_file(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Run `change` on a file. Windows refuses it while another program, such as a
+/// Run `access` on a file. Windows refuses it while another program, such as a
 /// virus scanner, has the file open, so it is tried again for up to a second.
-fn retry_while_open(change: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+pub fn retry_while_open<T>(access: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
     for _ in 0..20 {
-        match change() {
+        match access() {
             Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             result => return result,
         }
     }
-    change()
+    access()
 }
 
 #[cfg(test)]
