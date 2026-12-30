@@ -197,9 +197,14 @@ fn load_settings(path: &Path) -> (AppSettings, bool) {
     let settings = AppSettings { sandbox_all: cfg!(windows), ..AppSettings::default() };
     // Replaced in one step, as a start without a file would pass for the first one.
     // A link needs no read access, which may be what failed. Not every drive has links.
-    let kept = std::fs::hard_link(path, &backup).or_else(|_| std::fs::copy(path, &backup).map(|_| ()));
+    // shortcut: a file this user has no rights on at all gets no backup, do more once someone meets it.
+    let kept = std::fs::hard_link(path, &backup).or_else(|_| std::fs::copy(path, &backup).map(|_| ()))
+        .or_else(|_| std::fs::rename(path, &backup));
     if let Err(e) = kept.map_err(Error::from).and_then(|()| json::write_json(path, &settings)) {
         warn!("cannot replace the unreadable settings: {e}");
+        if !path.exists() && let Err(e) = std::fs::rename(&backup, path) {
+            warn!("cannot put the unreadable settings back: {e}");
+        }
     }
     (settings, true)
 }
@@ -560,6 +565,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(kept.expect("a backup")).unwrap(), "old");
         let (next, were_reset) = load_settings(&file);
         assert!(!were_reset && next.sandbox_all, "the next start");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The permissions allow neither a link nor a copy, only another name.
+    #[cfg(windows)]
+    #[test]
+    fn settings_without_the_rights_for_a_copy_are_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-settings-denied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "old").unwrap();
+        let icacls = |path: &std::path::Path, args: &[&str]| {
+            assert!(std::process::Command::new("icacls").arg(path).args(args).output().unwrap().status.success());
+        };
+        icacls(&file, &["/deny", "*S-1-1-0:(RD,WA)"]);
+        assert!(std::fs::hard_link(&file, dir.join("link")).is_err());
+        let (settings, were_reset) = load_settings(&file);
+        assert!(were_reset && settings.sandbox_all);
+        let kept = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "bak")).expect("a backup");
+        icacls(&kept, &["/reset"]);
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "old");
+        assert!(!load_settings(&file).1, "the next start");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
