@@ -4,7 +4,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, OTHER_FILES, SyncFolder, SyncSettings};
 use yaminabe_launcher_shared::error::Error;
-use super::fingerprints::{Fingerprints, of_records, of_records_in_beta_1};
+use super::fingerprints::{Fingerprints, of_records, of_records_with_sandbox_off};
 use super::folders::{DEFAULT_FOLDERS, FROM_PACK, Folders, OLD_DEFAULT_FOLDERS, is_link, other_files, size};
 use crate::cloud::registry::{ArchiveRef, Manifest};
 use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
@@ -117,8 +117,8 @@ impl SyncState {
         true
     }
 
-    /// 1.7.1 also compared the records of mods that it did not sync, and 2.0.0-beta.1 a
-    /// sandbox that was never set. Compare without them from now on, if nothing has
+    /// 1.7.1 also compared the records of mods that it did not sync, and 2.0 and 2.1.0
+    /// that a sandbox is off. Compare without them from now on, if nothing has
     /// changed since. Returns whether it did so.
     pub(super) fn settle_records(&mut self, dir: &Path, current: &Fingerprints, with_mods: bool) -> Result<bool, Error> {
         let Some(synced) = &mut self.synced else { return Ok(false) };
@@ -126,7 +126,7 @@ impl SyncState {
         if before == now {
             return Ok(false);
         }
-        let as_before = [of_records(dir, true)?, of_records_in_beta_1(dir, with_mods)?];
+        let as_before = [of_records(dir, true)?, of_records_with_sandbox_off(dir, with_mods)?];
         if !before.is_some_and(|before| as_before.contains(before)) {
             return Ok(false);
         }
