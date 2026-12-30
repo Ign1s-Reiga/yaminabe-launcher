@@ -28,6 +28,10 @@ pub struct SandboxSettings {
     /// What [`NetworkLevel::Custom`] allows besides [`STRICT_DOMAINS`], as
     /// [`clean_domain`] returns it.
     pub domains: Vec<String>,
+    /// Whether the game may read and change the clipboard. Left out while it may not,
+    /// as the sync would take a new field for a change.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clipboard: bool,
 }
 
 /// What a sandboxed game may connect to.

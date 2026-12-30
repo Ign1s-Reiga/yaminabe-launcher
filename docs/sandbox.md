@@ -17,6 +17,10 @@ always run in one of their own where the computer supports it.
 | Read | Java, libraries, assets, versions |
 | Nothing | the instance's `.launcher` folder, other instances, all other files, other programs, saved passwords, the registry |
 
+The clipboard is refused too, until the user allows copy and paste for the instance.
+Windows' container keeps it only from programs without a window in front, so on Windows
+the job does. A mod can still empty it.
+
 The network has three levels:
 
 | Level | Allows | Notes |

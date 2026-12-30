@@ -27,8 +27,9 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_WRITECLIPBOARD, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -388,7 +389,7 @@ impl Container {
     }
 
     pub fn spawn(
-        &self, java: &str, args: &[String], dir: &Path, check_file: &Path, domains: Option<Vec<String>>,
+        &self, java: &str, args: &[String], dir: &Path, check_file: &Path, domains: Option<Vec<String>>, clipboard: bool,
     ) -> io::Result<Process> {
         let mut variables: Vec<(String, String)> = PASSED_ON.iter()
             .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
@@ -420,6 +421,7 @@ impl Container {
         let stdin = std::fs::File::open("NUL")?;
         let started = self.create_process(
             &line, dir, &environment(variables), [stdin.as_raw_handle(), stdout_end.as_raw_handle(), stderr_end.as_raw_handle()],
+            clipboard,
         );
         // Else the output would never end.
         drop((stdout_end, stderr_end));
@@ -451,8 +453,11 @@ impl Container {
     }
 
     /// Start the command `line` with these handles only, in a job that ends it
-    /// together with all it started, also when the launcher ends.
-    fn create_process(&self, line: &str, dir: &Path, environment: &[u16], io: [HANDLE; 3]) -> io::Result<Started> {
+    /// together with all it started, also when the launcher ends. The container itself
+    /// does not keep the `clipboard` from them, so the job does.
+    fn create_process(
+        &self, line: &str, dir: &Path, environment: &[u16], io: [HANDLE; 3], clipboard: bool,
+    ) -> io::Result<Started> {
         unsafe {
             let job = CreateJobObjectW(null(), null());
             if job.is_null() {
@@ -464,6 +469,14 @@ impl Container {
             check_bool(SetInformationJobObject(
                 job.as_raw_handle(), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32,
             ))?;
+            if !clipboard {
+                let limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                    UIRestrictionsClass: JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+                };
+                check_bool(SetInformationJobObject(
+                    job.as_raw_handle(), JobObjectBasicUIRestrictions, (&raw const limits).cast(), size_of_val(&limits) as u32,
+                ))?;
+            }
 
             let capabilities: Vec<SID_AND_ATTRIBUTES> = self.capabilities.iter()
                 .map(|sid| SID_AND_ATTRIBUTES { Sid: sid.as_ptr(), Attributes: SE_GROUP_ENABLED })
@@ -691,6 +704,8 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use yaminabe_launcher_shared::datamodels::{NetworkLevel, SandboxSettings};
 
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
     use super::*;
     use crate::sandbox::Sandbox;
 
@@ -803,6 +818,12 @@ mod tests {
         fs::write(outside.join("secret.txt"), "secret").unwrap();
         fs::write(shared.join("Probe.java"), include_str!("Probe.java")).unwrap();
 
+        // Windows has limits on jobs in jobs, and what starts the launcher may use one.
+        unsafe {
+            let job = CreateJobObjectW(null(), null());
+            check_bool(AssignProcessToJobObject(job, GetCurrentProcess())).unwrap();
+        }
+
         let network = UdpSocket::bind("0.0.0.0:0").unwrap();
         network.connect("192.0.2.1:9").unwrap();
         let IpAddr::V4(own_address) = network.local_addr().unwrap().ip() else { panic!("no IPv4 address") };
@@ -816,18 +837,29 @@ mod tests {
             fs::write(shared.join("shared.txt"), "shared").unwrap();
             dir
         };
+        let is_ci = std::env::var_os("CI").is_some();
         let args = |dir: &Path| -> Vec<String> {
             [&shared.join("Probe.java"), dir, &outside, &shared].iter().map(|path| path.to_string_lossy().into_owned())
                 .chain([own_address.to_string(), server.to_string(), local.to_string()])
+                // What to copy. The clipboard of a developer is not to be overwritten.
+                .chain(is_ci.then(|| dir.file_name().unwrap().to_string_lossy().into_owned()))
                 .collect()
         };
         let sandboxed = |name: &'static str, network: NetworkLevel| {
             let dir = instance(name);
-            let settings = SandboxSettings { enabled: Some(true), network, domains: vec![own_address.to_string()] };
+            let settings = SandboxSettings { enabled: Some(true), network, domains: vec![own_address.to_string()], clipboard: name == "custom" };
             let sandbox = Sandbox::for_game(&format!("test-{name}"), &dir, &java, &settings).unwrap();
             super::super::remember_links(&dir).unwrap();
             sandbox.spawn(&java, &args(&dir), &dir).unwrap()
         };
+
+        let clipboard = || {
+            let shown = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-Clipboard"]).output();
+            String::from_utf8_lossy(&shown.unwrap().stdout).trim().to_string()
+        };
+        let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).output().unwrap().status.success();
+        assert!(run("cmdkey", &["/generic:yaminabe-sandbox-test", "/user:yaminabe-probe", "/pass:probe"]));
+        assert!(!is_ci || run("powershell", &["-NoProfile", "-Command", "Set-Clipboard start"]));
 
         let free = instance("free");
         let mut command = tokio::process::Command::new(&java);
@@ -836,16 +868,24 @@ mod tests {
         let failed: Vec<&str> = text.lines().filter(|line| !line.ends_with(": worked")).collect();
         assert!(failed.is_empty() && text.lines().count() > 20, "{failed:?} {}", String::from_utf8_lossy(&output.stderr));
         fs::remove_file(outside.join("planted.txt")).unwrap();
+        assert!(run("schtasks", &["/delete", "/tn", "yaminabe-sandbox-test", "/f"]));
 
         let needed = ["write own file", "rename own folder", "temp file", "real path", "file store", "home folder", "read shared"];
         for (name, network) in [("custom", NetworkLevel::Custom), ("strict", NetworkLevel::Strict)] {
             let results = results(sandboxed(name, network)).await;
             assert_eq!(results.len(), text.lines().count());
             for (attempt, worked) in &results {
-                let is_connection = ["socket", "channel"].contains(&attempt.as_str());
-                let expected = needed.contains(&attempt.as_str()) || (is_connection && network == NetworkLevel::Custom);
+                // Here the custom one also may use the clipboard. Java does not tell whether copying worked.
+                let is_allowed = ["socket", "channel", "read clipboard"].contains(&attempt.as_str());
+                if attempt == "write clipboard" {
+                    continue;
+                }
+                let expected = needed.contains(&attempt.as_str()) || (is_allowed && network == NetworkLevel::Custom);
                 assert_eq!(*worked, expected, "{name}: {attempt}");
             }
+            // The strict one can empty the clipboard, but put nothing in it.
+            let left = if is_ci { clipboard() } else { String::new() };
+            assert!(!is_ci || (left == "custom") == (name == "custom") && left != "strict", "{name} left {left:?} in the clipboard");
             let dir = root.join(name);
             assert_eq!(fs::read_to_string(dir.join(LAUNCHER_DIR).join("instance.json")).unwrap(), "{}");
             assert!(!outside.join("planted.txt").exists());
@@ -853,6 +893,8 @@ mod tests {
             assert!(!dir.join("jump").exists());
             delete_game_container(&format!("test-{name}"));
         }
+
+        assert!(run("cmdkey", &["/delete:yaminabe-sandbox-test"]));
 
         // A sandbox that does not hold, as the program can read what it must not.
         let dir = instance("open");

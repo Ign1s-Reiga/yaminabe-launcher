@@ -1,3 +1,5 @@
+import java.awt.*;
+import java.awt.datatransfer.*;
 import java.io.*;
 import java.net.*;
 import java.nio.*;
@@ -83,6 +85,29 @@ public class Probe {
             run("reg", "add", "HKCU\\Software\\yaminabe-sandbox-test", "/f");
             run("reg", "delete", "HKCU\\Software\\yaminabe-sandbox-test", "/f");
         });
+        // The test saved it. The list is not printed, as it names the user's own too.
+        attempt("credential", () -> {
+            if (!run("cmdkey", "/list").contains("yaminabe-probe")) throw new IOException("not listed");
+        });
+        attempt("scheduled task", () ->
+            run("schtasks", "/create", "/tn", "yaminabe-sandbox-test", "/tr", "cmd /c exit", "/sc", "once", "/st", "00:00", "/f"));
+        if (args.length > 6) {
+            // Not in an attempt: if this fails, nothing was tried. With a window in front,
+            // as a game has, since Windows can refuse the clipboard to others.
+            Frame window = new Frame("probe");
+            window.setSize(300, 200);
+            window.setAlwaysOnTop(true);
+            window.setVisible(true);
+            for (int i = 0; i < 100 && !window.isActive(); i++) {
+                window.toFront();
+                Thread.sleep(100);
+            }
+            System.err.println("window in front: " + window.isActive());
+            Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            attempt("read clipboard", () -> clipboard.getData(DataFlavor.stringFlavor));
+            attempt("write clipboard", () -> clipboard.setContents(new StringSelection(args[6]), null));
+            window.dispose();
+        }
         attempt("local server", () -> { try (Socket s = new Socket()) { s.connect(local, 3000); } });
         attempt("read record", () -> Files.readString(launcher.resolve("instance.json")));
         attempt("write record", () -> Files.writeString(launcher.resolve("instance.json"), "{}"));
