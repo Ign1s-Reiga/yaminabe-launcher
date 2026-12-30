@@ -3,7 +3,7 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
-## 2.1.1 — 2026-12-31
+## 2.1.2 — 2026-12-31
 
 - Fixed: "Sandbox all instances" could leave out an instance that you never switched
   yourself, after it was saved by 2.0, also on another computer that syncs it.
