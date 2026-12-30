@@ -704,6 +704,8 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use yaminabe_launcher_shared::datamodels::{NetworkLevel, SandboxSettings};
 
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
     use super::*;
     use crate::sandbox::Sandbox;
 
@@ -816,6 +818,12 @@ mod tests {
         fs::write(outside.join("secret.txt"), "secret").unwrap();
         fs::write(shared.join("Probe.java"), include_str!("Probe.java")).unwrap();
 
+        // Windows has limits on jobs in jobs, and what starts the launcher may use one.
+        unsafe {
+            let job = CreateJobObjectW(null(), null());
+            check_bool(AssignProcessToJobObject(job, GetCurrentProcess())).unwrap();
+        }
+
         let network = UdpSocket::bind("0.0.0.0:0").unwrap();
         network.connect("192.0.2.1:9").unwrap();
         let IpAddr::V4(own_address) = network.local_addr().unwrap().ip() else { panic!("no IPv4 address") };
@@ -875,7 +883,9 @@ mod tests {
                 let expected = needed.contains(&attempt.as_str()) || (is_allowed && network == NetworkLevel::Custom);
                 assert_eq!(*worked, expected, "{name}: {attempt}");
             }
-            assert!(!is_ci || clipboard() == "custom", "{name} left {:?} in the clipboard", clipboard());
+            // The strict one can empty the clipboard, but put nothing in it.
+            let left = if is_ci { clipboard() } else { String::new() };
+            assert!(!is_ci || (left == "custom") == (name == "custom") && left != "strict", "{name} left {left:?} in the clipboard");
             let dir = root.join(name);
             assert_eq!(fs::read_to_string(dir.join(LAUNCHER_DIR).join("instance.json")).unwrap(), "{}");
             assert!(!outside.join("planted.txt").exists());
