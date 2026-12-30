@@ -20,7 +20,9 @@ pub const STRICT_DOMAINS: [&str; 8] = [
 #[serde(default, rename_all = "camelCase")]
 pub struct SandboxSettings {
     /// Whether the user switched the sandbox on for the instance. `false` alone is no
-    /// choice, as 2.0 also writes it for instances that were never switched.
+    /// choice, as 2.0 also writes it for instances that were never switched. It is left
+    /// out, as 2.1.0 takes it for one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub enabled: bool,
     /// Whether the user switched it off. Without either, the instance follows
     /// [`AppSettings::sandbox_all`]. 2.0 drops this, which leaves the instance to that.
@@ -163,7 +165,9 @@ mod tests {
         ] {
             let read: SandboxSettings = serde_json::from_str(json).unwrap();
             // Saved and read again, "off" must not turn into "no choice".
-            let read: SandboxSettings = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+            let saved = serde_json::to_string(&read).unwrap();
+            assert!(!saved.contains(r#""enabled":false"#), "2.1.0 would never sandbox it: {saved}");
+            let read: SandboxSettings = serde_json::from_str(&saved).unwrap();
             assert_eq!((read.is_enabled(true), read.is_enabled(false)), (with_all, without), "{json}");
         }
     }

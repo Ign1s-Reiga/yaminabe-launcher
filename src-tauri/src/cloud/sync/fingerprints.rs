@@ -11,7 +11,8 @@ use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
 use crate::http_utils::sha1_hex;
 use crate::json::read_json;
 
-/// How 2.0.0-beta.1 recorded a sandbox that was never set.
+/// How 2.0.0-beta.1 recorded a sandbox that was never set, and 2.1.0 one that was only
+/// switched off.
 const UNSET_IN_BETA_1: &str = r#","sandbox":{"enabled":false,"network":"standard","domains":[]}"#;
 
 /// The launcher's records of the files that the mods and the modpack brought.
@@ -69,21 +70,24 @@ pub(super) fn of_records(dir: &Path, with_mods: bool) -> Result<String, Error> {
     hash_records(dir, with_mods, false)
 }
 
-/// The same as 2.0.0-beta.1 had it, which also counted a sandbox that was never set.
-pub(super) fn of_records_in_beta_1(dir: &Path, with_mods: bool) -> Result<String, Error> {
+/// The same as 2.0 and 2.1.0 had it, which also wrote that a sandbox is off.
+pub(super) fn of_records_with_sandbox_off(dir: &Path, with_mods: bool) -> Result<String, Error> {
     hash_records(dir, with_mods, true)
 }
 
-fn hash_records(dir: &Path, with_mods: bool, with_unset_sandbox: bool) -> Result<String, Error> {
+fn hash_records(dir: &Path, with_mods: bool, with_sandbox_off: bool) -> Result<String, Error> {
     let mut listing = String::new();
     for record in records(dir)?.into_iter().filter(|r| with_mods || !MOD_RECORDS.contains(&r.as_str())) {
         let bytes = if record == "instance.json" {
             let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
-            let add_sandbox = with_unset_sandbox && meta.sandbox == SandboxSettings::default();
+            let add_off = with_sandbox_off && !meta.sandbox.is_chosen();
+            let is_unset = meta.sandbox == SandboxSettings::default();
             let mut json =
                 serde_json::to_string(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?;
-            if add_sandbox {
+            if add_off && is_unset {
                 json.insert_str(json.len() - 1, UNSET_IN_BETA_1);
+            } else if add_off {
+                json = json.replacen(r#""sandbox":{"#, r#""sandbox":{"enabled":false,"#, 1);
             }
             json.into_bytes()
         } else {

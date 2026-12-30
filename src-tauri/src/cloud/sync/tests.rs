@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use yaminabe_launcher_shared::datamodels::InstanceMeta;
-use yaminabe_launcher_shared::datamodels::{DownloadSource, SyncFolder};
+use yaminabe_launcher_shared::datamodels::{DownloadSource, NetworkLevel, SandboxSettings, SyncFolder};
 use super::folders::{DEFAULT_FOLDERS, OLD_DEFAULT_FOLDERS};
 use super::swap::{BACKUP_DIR, READY_DIR, STAGING_DIR, SWAP_FILE, Swap};
 use super::*;
@@ -759,26 +759,31 @@ async fn the_mod_records_that_1_7_1_compared_are_no_change() {
 
 /// It would be uploaded, or asked about on a second computer.
 #[tokio::test]
-async fn the_unset_sandbox_that_2_0_0_beta_1_compared_is_no_change() {
+async fn a_sandbox_that_older_versions_wrote_as_off_is_no_change() {
     let fake = FakeDrive::start().await;
     let desktop = Computer::new("beta-records", "desktop");
     desktop.write("saves/a", "a");
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
-    let as_beta_1 = || {
-        let meta = InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..desktop.meta() };
+    let as_older = |network: &str| {
+        let sandbox = SandboxSettings::default();
+        let meta = InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, sandbox, ..desktop.meta() };
         let json = serde_json::to_string(&meta).unwrap();
-        let json = format!(r#"{},"sandbox":{{"enabled":false,"network":"standard","domains":[]}}}}"#, json.strip_suffix('}').unwrap());
+        let json = format!(r#"{},"sandbox":{{"enabled":false,"network":"{network}","domains":[]}}}}"#, json.strip_suffix('}').unwrap());
         let records = format!("instance.json\n{}\n", crate::http_utils::sha1_hex(json.as_bytes()));
         let mut state = SyncState::load(&desktop.0).unwrap();
         let records = Some(crate::http_utils::sha1_hex(records.as_bytes()));
         state.synced.as_mut().unwrap().fingerprints.set(LAUNCHER_DIR, records);
         state.save(&desktop.0).unwrap();
     };
-    as_beta_1();
+    as_older("standard");
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
-    as_beta_1();
+    as_older("standard");
     desktop.set_meta(|meta| meta.description = "new".into());
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded, "a real change");
+    desktop.set_meta(|meta| meta.sandbox.network = NetworkLevel::Strict);
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    as_older("strict");
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
 }
 
 /// 1.7.5 knew no sandbox, and compares the same record as this version does.
@@ -788,6 +793,9 @@ fn an_instance_without_a_sandbox_is_recorded_as_1_7_5_did() {
     assert!(serde_json::to_string(&meta).unwrap().ends_with(r#""lastPlayed":null}"#));
     meta.sandbox.enabled = true;
     assert!(serde_json::to_string(&meta).unwrap().contains(r#""sandbox":{"enabled":true"#));
+    // 2.1.0 left out a choice that was not made.
+    meta.sandbox = SandboxSettings { network: NetworkLevel::Strict, ..Default::default() };
+    assert!(serde_json::to_string(&meta).unwrap().contains(r#""sandbox":{"network":"strict","domains":[]}"#));
 }
 
 #[tokio::test]
