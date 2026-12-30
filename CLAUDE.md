@@ -165,7 +165,7 @@ src-ui/src/
 │   ├── open_in_file_manager.rs
 │   ├── pack_backup.rs       # Instance settings: put back what a modpack upgrade replaced
 │   ├── pack_description.rs  # Description tab: the modpack's page from its site
-│   ├── sandbox.rs           # Instance settings: sandbox switch, network level, own domains
+│   ├── sandbox.rs           # Sandbox switches of all instances and of one, network level, own domains
 │   ├── pagination.rs        # Numeric pager with first/last/current ± 1 visible,
 │   │                        # ellipsis gaps elsewhere
 │   └── settings.rs          # SettingsSection / SettingsProp / SaveState scaffolding

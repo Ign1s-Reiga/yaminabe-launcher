@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{
-    InstanceMeta, NetworkLevel, STRICT_DOMAINS, SandboxSettings, clean_domain,
+    AppSettings, InstanceMeta, NetworkLevel, STRICT_DOMAINS, SandboxSettings, clean_domain,
 };
 
 use crate::components::settings::SettingsProp;
@@ -14,6 +14,11 @@ use crate::ipc;
 struct SaveArgs {
     id: String,
     sandbox: SandboxSettings,
+}
+
+#[derive(Serialize)]
+struct SandboxAllArgs {
+    on: bool,
 }
 
 const LEVELS: [(NetworkLevel, &str, &str, &str); 3] = [
@@ -31,6 +36,67 @@ const LEVELS: [(NetworkLevel, &str, &str, &str); 3] = [
     ),
 ];
 
+/// Whether all instances are sandboxed that have no choice of their own. `saved` is what
+/// the settings hold. A change is saved at once, like that of an instance.
+#[component]
+pub fn SandboxAllSwitch(saved: bool) -> impl IntoView {
+    let on = RwSignal::new(saved);
+    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let busy = RwSignal::new(false);
+    let supported: RwSignal<Option<bool>> = RwSignal::new(None);
+    leptos::task::spawn_local(async move {
+        match ipc::call_noargs::<bool>("is_sandbox_supported").await {
+            Ok(is_supported) => { supported.try_set(Some(is_supported)); }
+            Err(e) => { error.try_set(Some(e)); }
+        }
+    });
+    let save = Callback::new(move |chosen: bool| {
+        error.set(None);
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            match ipc::call::<_, ()>("set_sandbox_all", SandboxAllArgs { on: chosen }).await {
+                Ok(()) => { on.try_set(chosen); }
+                Err(e) => { error.try_set(Some(e)); }
+            }
+            busy.try_set(false);
+        });
+    });
+
+    let control = css! {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 40px;
+        font-size: 0.88rem;
+    };
+    let problem = css! {
+        font-size: 0.85rem;
+        color: #c0392b;
+        margin: 0 0 14px 0;
+    };
+
+    view! {
+        <SettingsProp
+            label="Sandbox all instances (beta)"
+            hint="Also new ones. Keeps games and their mods away from the rest of your computer. Those you switched off in their own settings stay off. Saved at once, and applies from the next launch on."
+        >
+            <div class=control>
+                <Switch
+                    checked=on
+                    disabled=Signal::derive(move || busy.get() || (supported.get() != Some(true) && !on.get()))
+                    on_change=save
+                    label="Sandbox all instances"
+                />
+                <span>{move || if on.get() { "On" } else { "Off" }}</span>
+            </div>
+            <Show when=move || supported.get() == Some(false)>
+                <p class=problem>"This computer cannot run games in the sandbox. Instances with it switched on do not start here."</p>
+            </Show>
+            {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
+        </SettingsProp>
+    }
+}
+
 /// Whether an instance's game is sandboxed, and what it may connect to. Every
 /// change is saved at once. `settings` belongs to the page, which outlives its tabs.
 #[component]
@@ -40,8 +106,14 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
     let error: RwSignal<Option<String>> = RwSignal::new(None);
     let busy = RwSignal::new(false);
     let supported: RwSignal<Option<bool>> = RwSignal::new(None);
+    // `None` until it is loaded.
+    let sandbox_all: RwSignal<Option<bool>> = RwSignal::new(None);
     // An answer can arrive after the page was left, hence the `try_set`s.
     leptos::task::spawn_local(async move {
+        match ipc::call_noargs::<AppSettings>("get_settings").await {
+            Ok(settings) => { sandbox_all.try_set(Some(settings.sandbox_all)); }
+            Err(e) => { error.try_set(Some(e)); }
+        }
         match ipc::call_noargs::<bool>("is_sandbox_supported").await {
             Ok(is_supported) => { supported.try_set(Some(is_supported)); }
             Err(e) => { error.try_set(Some(e)); }
@@ -85,7 +157,7 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
     };
 
     let level = move || LEVELS.into_iter().find(|(level, ..)| settings.with(|s| s.network == *level)).unwrap_or(LEVELS[0]);
-    let enabled = Signal::derive(move || settings.with(|s| s.enabled));
+    let enabled = Signal::derive(move || settings.with(|s| s.is_enabled(sandbox_all.get().unwrap_or(false))));
     let is_custom = Memo::new(move |_| settings.with(|s| s.network == NetworkLevel::Custom));
 
     let hint = css! {
@@ -121,12 +193,15 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
         <div class=switch_row>
             <Switch
                 checked=enabled
-                disabled=Signal::derive(move || busy.get() || (supported.get() != Some(true) && !enabled.get()))
-                on_change=Callback::new(move |enabled| save(SandboxSettings { enabled, ..settings.get_untracked() }))
+                disabled=Signal::derive(move || busy.get() || sandbox_all.get().is_none() || (supported.get() != Some(true) && !enabled.get()))
+                on_change=Callback::new(move |enabled| save(SandboxSettings { enabled: Some(enabled), ..settings.get_untracked() }))
                 label="Run this instance in the sandbox"
             />
             <span>"Run this instance in the sandbox (beta)"</span>
         </div>
+        <Show when=move || settings.with(|s| s.enabled.is_none()) && sandbox_all.get().is_some()>
+            <p class=hint>"Set by \"Sandbox all instances\" on the Settings page until you switch it here."</p>
+        </Show>
         <p class=hint>
             "Keeps the game and its mods away from the rest of your computer, so a malicious mod can do less harm. Some mods may not work. Changes apply from the next launch on. If the sandbox cannot be set up, the game does not start."
         </p>

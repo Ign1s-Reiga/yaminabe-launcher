@@ -11,6 +11,9 @@ use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
 use crate::http_utils::sha1_hex;
 use crate::json::read_json;
 
+/// How 2.0.0-beta.1 recorded a sandbox that was never set.
+const UNSET_IN_BETA_1: &str = r#","sandbox":{"enabled":false,"network":"standard","domains":[]}"#;
+
 /// The launcher's records of the files that the mods and the modpack brought.
 pub(super) const MOD_RECORDS: [&str; 3] = ["modlist.json", "pack_files.json", "untracked_files.json"];
 
@@ -76,12 +79,11 @@ fn hash_records(dir: &Path, with_mods: bool, with_unset_sandbox: bool) -> Result
     for record in records(dir)?.into_iter().filter(|r| with_mods || !MOD_RECORDS.contains(&r.as_str())) {
         let bytes = if record == "instance.json" {
             let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
-            let unset = SandboxSettings::default();
-            let add_sandbox = with_unset_sandbox && meta.sandbox == unset;
+            let add_sandbox = with_unset_sandbox && meta.sandbox == SandboxSettings::default();
             let mut json =
                 serde_json::to_string(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?;
             if add_sandbox {
-                json.insert_str(json.len() - 1, &format!(r#","sandbox":{}"#, serde_json::to_string(&unset)?));
+                json.insert_str(json.len() - 1, UNSET_IN_BETA_1);
             }
             json.into_bytes()
         } else {

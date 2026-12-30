@@ -125,6 +125,9 @@ pub struct AppSettings {
     /// Folders that an instance leaves out of its sync until the user chooses.
     #[serde(default)]
     pub sync_excluded: Vec<String>,
+    /// Whether an instance's game is sandboxed that has no choice of its own.
+    #[serde(default)]
+    pub sandbox_all: bool,
 }
 
 impl Default for AppSettings {
@@ -139,6 +142,7 @@ impl Default for AppSettings {
             last_played_instance_id: String::new(),
             sync_all: false,
             sync_excluded: Vec::new(),
+            sandbox_all: false,
         }
     }
 }

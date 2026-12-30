@@ -288,7 +288,8 @@ async fn run_launch(
     let game_dir = PathBuf::from(&instance_location);
     std::fs::create_dir_all(&game_dir)?;
     let game_dir_str = game_dir.to_string_lossy().into_owned();
-    let sandbox = match instance_meta.as_ref().filter(|meta| meta.sandbox.enabled) {
+    let sandbox_all = state.settings.read().unwrap().sandbox_all;
+    let sandbox = match instance_meta.as_ref().filter(|meta| meta.sandbox.is_enabled(sandbox_all)) {
         Some(meta) => match prepare_sandbox(meta, &game_dir, &java, |line| log!(line)) {
             Ok(sandbox) => Some(sandbox),
             // Never without it, as the user counts on it.

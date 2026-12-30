@@ -23,7 +23,7 @@ use crate::commands::cloud::{
 };
 use crate::commands::instance::{
     create_instance, delete_instance, find_instance_dir, get_instance_icon, get_instances, list_instance_mods,
-    is_sandbox_supported, save_instance_settings, save_sandbox_settings, toggle_state_instance_mod,
+    is_sandbox_supported, save_instance_settings, save_sandbox_settings, set_sandbox_all, toggle_state_instance_mod,
 };
 use crate::commands::java::{detect_java_installs, get_java_installs};
 use crate::commands::launch::{kill_instance, launch_instance};
@@ -438,6 +438,7 @@ pub fn run() {
             save_instance_settings,
             is_sandbox_supported,
             save_sandbox_settings,
+            set_sandbox_all,
             delete_instance,
             get_minecraft_versions,
             get_modloader_versions,
