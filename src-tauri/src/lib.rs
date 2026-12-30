@@ -178,8 +178,9 @@ static CACHES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOGS_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// The settings in `path`, and whether they had to be reset. A first start has none yet.
-/// Unreadable ones are moved to a backup named by the time, so no save or later bad
-/// start replaces it. They may have sandboxed all instances, so the new ones do.
+/// Unreadable ones are copied to a backup named by the time, so no save or later bad
+/// start replaces it. They may have sandboxed all instances, so the new ones do, even
+/// if the sandbox cannot be set up right now.
 fn load_settings(path: &Path) -> (AppSettings, bool) {
     let error = match json::read_json_or_default(path) {
         Ok(settings) => return (settings, false),
@@ -187,10 +188,10 @@ fn load_settings(path: &Path) -> (AppSettings, bool) {
     };
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let backup = path.with_extension(format!("json.{secs}.bak"));
-    warn!("cannot read the settings in {}, moving it to {}: {error}", path.display(), backup.display());
-    let settings = AppSettings { sandbox_all: sandbox::is_supported(), ..AppSettings::default() };
-    // Saved, as the next start would else find no settings and take it for the first.
-    if let Err(e) = std::fs::rename(path, &backup).map_err(Error::from).and_then(|()| json::write_json(path, &settings)) {
+    warn!("cannot read the settings in {}, copying it to {}: {error}", path.display(), backup.display());
+    let settings = AppSettings { sandbox_all: cfg!(windows), ..AppSettings::default() };
+    // Replaced in one step, as a start without a file would pass for the first one.
+    if let Err(e) = std::fs::copy(path, &backup).map_err(Error::from).and_then(|_| json::write_json(path, &settings)) {
         warn!("cannot replace the unreadable settings: {e}");
     }
     (settings, true)
@@ -494,7 +495,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_settings, on_one_line, sandbox};
+    use super::{load_settings, on_one_line};
 
     #[test]
     fn damaged_settings_are_kept_aside_and_do_not_drop_the_sandbox() {
@@ -506,7 +507,7 @@ mod tests {
 
         std::fs::write(&file, r#"{"sandboxAll":tr"#).unwrap();
         let (settings, were_reset) = load_settings(&file);
-        assert!(were_reset && settings.sandbox_all == sandbox::is_supported());
+        assert!(were_reset && settings.sandbox_all == cfg!(windows));
         let (next, were_reset) = load_settings(&file);
         assert!(!were_reset && next.sandbox_all == settings.sandbox_all, "the next start");
         let is_backup = |name: &str| name.starts_with("settings.json.") && name.ends_with(".bak");
