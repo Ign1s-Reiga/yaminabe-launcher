@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use yaminabe_launcher_shared::datamodels::{AppSettings, JavaInstall, ModProjectInfo};
 use yaminabe_launcher_shared::error::{Error, InitializationError};
 
@@ -175,6 +176,25 @@ static LIBRARIES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static RUNTIMES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CACHES_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOGS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The settings in `path`, and whether they had to be reset. A first start has none yet.
+/// Unreadable ones are moved to a backup named by the time, so no save or later bad
+/// start replaces it. They may have sandboxed all instances, so the new ones do.
+fn load_settings(path: &Path) -> (AppSettings, bool) {
+    let error = match json::read_json_or_default(path) {
+        Ok(settings) => return (settings, false),
+        Err(e) => e,
+    };
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let backup = path.with_extension(format!("json.{secs}.bak"));
+    warn!("cannot read the settings in {}, moving it to {}: {error}", path.display(), backup.display());
+    let settings = AppSettings { sandbox_all: sandbox::is_supported(), ..AppSettings::default() };
+    // Saved, as the next start would else find no settings and take it for the first.
+    if let Err(e) = std::fs::rename(path, &backup).map_err(Error::from).and_then(|()| json::write_json(path, &settings)) {
+        warn!("cannot replace the unreadable settings: {e}");
+    }
+    (settings, true)
+}
 
 fn settings_path() -> &'static PathBuf {
     SETTINGS_PATH.get().unwrap()
@@ -352,17 +372,14 @@ pub fn run() {
                 Err(e) => warn!("failed to register native keyring store: {e}")
             }
 
-            // A first start has no settings.json yet. An unreadable one is moved to
-            // a backup named by the time, so no save or later bad start replaces it.
-            let mut settings: AppSettings = json::read_json_or_default(settings_path()).unwrap_or_else(|e| {
-                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-                let backup = settings_path().with_extension(format!("json.{secs}.bak"));
-                warn!("cannot read the settings in {}, moving it to {}: {e}", settings_path().display(), backup.display());
-                if let Err(e) = std::fs::rename(settings_path(), &backup) {
-                    warn!("cannot move the unreadable settings to {}: {e}", backup.display());
+            let (mut settings, were_reset) = load_settings(settings_path());
+            if were_reset {
+                let mut text = "The launcher could not read its settings, so all of them are back to their defaults.".to_string();
+                if settings.sandbox_all {
+                    text.push_str(" To be safe, \"Sandbox all instances\" is now on. You can switch it off in the settings.");
                 }
-                AppSettings::default()
-            });
+                app.dialog().message(text).title("Yaminabe Launcher").kind(MessageDialogKind::Warning).show(|_| {});
+            }
             if settings.instance_install_dir.is_empty() {
                 settings.instance_install_dir = app.path().local_data_dir()?.join(".yaminabe").join("instances")
                     .to_string_lossy()
@@ -477,7 +494,25 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::on_one_line;
+    use super::{load_settings, on_one_line, sandbox};
+
+    #[test]
+    fn damaged_settings_are_kept_aside_and_do_not_drop_the_sandbox() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        let (first, were_reset) = load_settings(&file);
+        assert!(!first.sandbox_all && !were_reset, "a first start");
+
+        std::fs::write(&file, r#"{"sandboxAll":tr"#).unwrap();
+        let (settings, were_reset) = load_settings(&file);
+        assert!(were_reset && settings.sandbox_all == sandbox::is_supported());
+        let (next, were_reset) = load_settings(&file);
+        assert!(!were_reset && next.sandbox_all == settings.sandbox_all, "the next start");
+        let is_backup = |name: &str| name.starts_with("settings.json.") && name.ends_with(".bak");
+        assert!(std::fs::read_dir(&dir).unwrap().any(|entry| is_backup(&entry.unwrap().file_name().to_string_lossy())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_log_entry_stays_on_its_line_and_is_else_as_it_was() {
