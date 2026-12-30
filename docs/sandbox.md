@@ -4,9 +4,10 @@ A sandboxed instance's game runs in a place that it cannot get out of, so a
 malicious mod can do less harm. The model is an attack such as fractureiser: a mod
 that steals saved passwords and sign-ins, and infects other files to spread.
 
-It is chosen for each instance in its Settings tab, off by default. The steps of the
-Forge and NeoForge installers, which are also other people's programs, always run in
-one of their own where the computer supports it.
+It is off by default. "Sandbox all instances" on the Settings page switches it on for all
+instances without a choice of their own, which is made in the instance's Settings tab. The
+steps of the Forge and NeoForge installers, which are also other people's programs,
+always run in one of their own where the computer supports it.
 
 ## What a sandboxed game can do
 

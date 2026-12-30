@@ -585,6 +585,12 @@ pub fn save_sandbox_settings(id: String, sandbox: SandboxSettings, state: State<
     write_json(&file, &meta)
 }
 
+/// Run all instances in the sandbox, also new ones, or only the ones switched on.
+#[tauri::command(async)]
+pub fn set_sandbox_all(on: bool, state: State<'_, AppState>) -> Result<(), Error> {
+    state.change_settings(|settings| settings.sandbox_all = on)
+}
+
 #[tauri::command]
 pub fn delete_instance(id: String, state: State<'_, AppState>) -> Result<(), Error> {
     // Claim a Deleting slot atomically and hold it across removal, so a launch

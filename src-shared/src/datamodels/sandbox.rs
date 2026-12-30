@@ -19,7 +19,11 @@ pub const STRICT_DOMAINS: [&str; 8] = [
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SandboxSettings {
-    pub enabled: bool,
+    /// The user's choice for the instance. `None` follows [`AppSettings::sandbox_all`].
+    ///
+    /// [`AppSettings::sandbox_all`]: super::AppSettings::sandbox_all
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     pub network: NetworkLevel,
     /// What [`NetworkLevel::Custom`] allows besides [`STRICT_DOMAINS`], as
     /// [`clean_domain`] returns it.
@@ -42,6 +46,11 @@ pub enum NetworkLevel {
 impl SandboxSettings {
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether the game is sandboxed. `sandbox_all` is the launcher's setting.
+    pub fn is_enabled(&self, sandbox_all: bool) -> bool {
+        self.enabled.unwrap_or(sandbox_all)
     }
 
     /// The domains and addresses the game may connect to, or `None` for any.
@@ -129,8 +138,23 @@ mod tests {
     }
 
     #[test]
+    fn an_instances_own_choice_wins_over_the_launchers() {
+        for (json, with_all, without) in [
+            ("{}", true, false),
+            (r#"{"network":"strict"}"#, true, false),
+            (r#"{"enabled":true}"#, true, true),
+            (r#"{"enabled":false}"#, false, false),
+        ] {
+            let read: SandboxSettings = serde_json::from_str(json).unwrap();
+            // Saved and read again, "off" must not turn into "no choice".
+            let read: SandboxSettings = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+            assert_eq!((read.is_enabled(true), read.is_enabled(false)), (with_all, without), "{json}");
+        }
+    }
+
+    #[test]
     fn only_the_custom_level_uses_the_users_domains() {
-        let mut settings = SandboxSettings { enabled: true, domains: vec!["example.org".into()], ..Default::default() };
+        let mut settings = SandboxSettings { enabled: Some(true), domains: vec!["example.org".into()], ..Default::default() };
         assert_eq!(settings.allowed_domains(), None);
         settings.network = NetworkLevel::Strict;
         assert!(!settings.allowed_domains().unwrap().contains(&"example.org".to_string()));

@@ -9,6 +9,7 @@ use crate::accounts::{avatar_url, session_problem, Accounts};
 use crate::components::activity_dock::{InstallJob, RunningRegistry};
 use crate::components::google_drive::GoogleDriveSection;
 use crate::components::modal::login_modal::LoginModal;
+use crate::components::sandbox::SandboxAllSwitch;
 use crate::components::settings::{SaveState, SettingsSection, SettingsProp};
 use crate::components::ui::*;
 use crate::ipc;
@@ -48,6 +49,7 @@ pub fn SettingsPage() -> impl IntoView {
             last_played_instance_id: String::new(),
             sync_all: false,
             sync_excluded: Vec::new(),
+            sandbox_all: false,
         };
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
@@ -137,6 +139,7 @@ pub fn SettingsPage() -> impl IntoView {
                                             />
                                         </div>
                                     </SettingsProp>
+                                    <SandboxAllSwitch saved=s.sandbox_all />
                                 </SettingsSection>
                                 <SettingsSection id="cloud-sync" heading="Cloud Sync">
                                     <GoogleDriveSection />

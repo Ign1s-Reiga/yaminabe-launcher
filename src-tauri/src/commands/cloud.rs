@@ -109,7 +109,7 @@ impl AppState {
     }
 
     /// Change the launcher's settings and save them.
-    fn change_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<(), Error> {
+    pub(super) fn change_settings(&self, change: impl FnOnce(&mut AppSettings)) -> Result<(), Error> {
         let mut current = self.settings.write().unwrap();
         let mut settings = current.clone();
         change(&mut settings);
