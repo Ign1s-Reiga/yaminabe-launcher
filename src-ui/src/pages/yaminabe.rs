@@ -471,6 +471,10 @@ fn FinishingTouches(instance_id: String, table: Table) -> impl IntoView {
     let failed = Memo::new(move |_| {
         id.with_value(|id| jobs.with(|jobs| jobs.iter().find(|job| job.id == *id).and_then(|job| job.error.clone())))
     });
+    // Not whether it failed, which the activity dock lets the player clear away.
+    let is_installing = Memo::new(move |_| {
+        id.with_value(|id| jobs.with(|jobs| jobs.iter().any(|job| job.id == *id && job.error.is_none())))
+    });
 
     let save = move |ev: SubmitEvent| {
         let Some(data) = ipc::form_data_from_submit(&ev) else { return };
@@ -499,9 +503,19 @@ fn FinishingTouches(instance_id: String, table: Table) -> impl IntoView {
                     <p class=note_class() style="margin: 0;">
                         {move || match failed.get() {
                             Some(why) => format!("It could not be installed. {why}"),
-                            None => "Once it is installed, you can choose an icon and write a description here.".to_string(),
+                            None => "Once it is installed, you can choose an icon and write a description here. Stay in \
+                                     the room until then, to be able to try again if it fails.".to_string(),
                         }}
                     </p>
+                    <Show when=move || !is_installing.get()>
+                        <Button
+                            variant=ButtonVariant::Primary
+                            style="margin-top: 16px;"
+                            on_click=Callback::new(move |_| table.call("retry_room", "It could not be tried again", ()))
+                        >
+                            "Try Again"
+                        </Button>
+                    </Show>
                 }
             >
                 {instances.with_untracked(find).map(|instance| (instance.description.clone(), instance)).map(|(description, instance)| view! {

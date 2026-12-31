@@ -46,7 +46,7 @@ use crate::commands::update::{
 };
 use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
 use crate::commands::yaminabe::{
-    get_room, join_room, leave_room, open_room, reveal_mods, set_room_mods, set_room_recipe, start_room,
+    get_room, join_room, leave_room, open_room, retry_room, reveal_mods, set_room_mods, set_room_recipe, start_room,
 };
 use log::warn;
 use std::collections::{HashMap, HashSet};
@@ -500,6 +500,7 @@ pub fn run() {
             join_room,
             get_room,
             leave_room,
+            retry_room,
             set_room_mods,
             set_room_recipe,
             start_room,
