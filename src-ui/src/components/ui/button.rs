@@ -140,6 +140,7 @@ pub fn IconButton(
     variant: ButtonVariant,
     icon: IconData,
     #[prop(into)] label: String,
+    #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional)] on_click: Option<Callback<web_sys::MouseEvent>>,
 ) -> impl IntoView {
     // The height of a text input beside it, so a row of the two lines up.
@@ -160,6 +161,7 @@ pub fn IconButton(
             class=cx!(variant.class(), square)
             title=title
             aria-label=label
+            prop:disabled=disabled
             on:click=move |ev| { if let Some(cb) = on_click { cb.run(ev); } }
         >
             <Icon icon=icon size="20px" weight=IconWeight::Bold />

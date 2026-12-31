@@ -1,6 +1,7 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
+use phosphor_leptos::TRASH;
 use serde::Serialize;
 
 use crate::components::ui::*;
@@ -15,8 +16,9 @@ struct DeleteArgs {
 #[component]
 pub fn DeleteCloudCopy(
     id: String,
-    /// What the button says.
-    label: &'static str,
+    /// What the button says, or its tooltip with `icon_only`.
+    #[prop(into)] label: String,
+    #[prop(optional)] icon_only: bool,
     /// What the dialog asks and warns of.
     question: String,
     #[prop(into)] disabled: Signal<bool>,
@@ -45,6 +47,16 @@ pub fn DeleteCloudCopy(
         });
     });
 
+    let ask = Callback::new(move |_| {
+        error.set(None);
+        open.set(true);
+    });
+    let button = if icon_only {
+        view! { <IconButton variant=ButtonVariant::Danger icon=TRASH label=label disabled=disabled on_click=ask /> }.into_any()
+    } else {
+        view! { <Button variant=ButtonVariant::Danger disabled=disabled on_click=ask>{label}</Button> }.into_any()
+    };
+
     let title = css! {
         margin: 0 0 8px 0;
         font-size: 1.1rem;
@@ -64,13 +76,7 @@ pub fn DeleteCloudCopy(
     };
 
     view! {
-        <Button
-            variant=ButtonVariant::Danger
-            disabled=disabled
-            on_click=Callback::new(move |_| { error.set(None); open.set(true); })
-        >
-            {label}
-        </Button>
+        {button}
         <Show when=move || open.get()>
             <DialogOverlay>
                 <DialogBox>

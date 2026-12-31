@@ -1,7 +1,7 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
-use phosphor_leptos::{Icon, CLOUD};
+use phosphor_leptos::{Icon, CLOUD, CLOUD_ARROW_DOWN};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{CloudInstance, CloudLibrary};
 
@@ -129,6 +129,7 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
         });
         let label = format!("Sync {}", instance.name);
         let name = instance.name.clone();
+        let delete_label = format!("Delete {name} from Google Drive");
         let own_id = instance.id.clone();
         let question = format!(
             "Delete \"{name}\" from Google Drive? It is not on this computer. This cannot be undone, and its \
@@ -155,12 +156,17 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
                     <div class=name_style>{name}</div>
                     <div class=details>{about}</div>
                 </div>
-                <Button variant=ButtonVariant::Primary disabled=downloading on_click=download attr:aria-label=label>
-                    {move || if downloading.get() { "Syncing…" } else { "Sync" }}
-                </Button>
+                <IconButton
+                    variant=ButtonVariant::Primary
+                    icon=CLOUD_ARROW_DOWN
+                    label=label
+                    disabled=downloading
+                    on_click=download
+                />
                 <DeleteCloudCopy
                     id=own_id
-                    label="Delete"
+                    label=delete_label
+                    icon_only=true
                     question=question
                     disabled=downloading
                     on_deleted=Callback::new(move |()| shelf.attempt.update(|n| *n += 1))
