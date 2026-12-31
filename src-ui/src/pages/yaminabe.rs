@@ -471,6 +471,10 @@ fn FinishingTouches(instance_id: String, table: Table) -> impl IntoView {
     let failed = Memo::new(move |_| {
         id.with_value(|id| jobs.with(|jobs| jobs.iter().find(|job| job.id == *id).and_then(|job| job.error.clone())))
     });
+    // Not whether it failed, which the activity dock lets the player clear away.
+    let is_installing = Memo::new(move |_| {
+        id.with_value(|id| jobs.with(|jobs| jobs.iter().any(|job| job.id == *id && job.error.is_none())))
+    });
 
     let save = move |ev: SubmitEvent| {
         let Some(data) = ipc::form_data_from_submit(&ev) else { return };
@@ -503,7 +507,7 @@ fn FinishingTouches(instance_id: String, table: Table) -> impl IntoView {
                                      the room until then, to be able to try again if it fails.".to_string(),
                         }}
                     </p>
-                    <Show when=move || failed.with(Option::is_some)>
+                    <Show when=move || !is_installing.get()>
                         <Button
                             variant=ButtonVariant::Primary
                             style="margin-top: 16px;"
