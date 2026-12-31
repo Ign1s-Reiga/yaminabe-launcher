@@ -138,6 +138,8 @@ pub struct AppState {
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
     /// The yaminabe room that this launcher is in.
     pub room: Mutex<Option<Arc<yaminabe::Room>>>,
+    /// Held while a room is being opened or joined.
+    pub entering_room: tokio::sync::Mutex<()>,
     /// Tells that the settings were reset, once the main window is there.
     pub reset_notice: Mutex<Option<String>>,
 }
@@ -432,6 +434,7 @@ pub fn run() {
                 launch_waits: tokio::sync::Notify::new(),
             marked_running: Mutex::default(),
             room: Mutex::default(),
+            entering_room: tokio::sync::Mutex::default(),
                 bookmarks: Mutex::new(load_bookmarks()),
                 reset_notice: Mutex::new(reset_notice),
             });
