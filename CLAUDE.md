@@ -70,6 +70,7 @@ src-tauri/src/
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
 │   ├── cloud.rs             # Google Drive: sign in / out, check;
 │   │                        # sync_instance, the syncs around a launch, the sync settings,
+│   │                        # delete_cloud_instance,
 │   │                        # the cloud's instances and their download
 │   ├── instance.rs          # create_instance, get_instances, save_instance_settings,
 │   │                        # modpack icons (.launcher/icon.*), the locked install
@@ -154,6 +155,7 @@ src-ui/src/
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
 │   ├── cloud_library.rs     # Library's Cloud view: instances only in Google Drive, with their sync,
 │   │                        # and which local ones are there too
+│   ├── delete_cloud_copy.rs # Button + confirmation that deletes an instance from Google Drive
 │   ├── google_drive.rs      # Settings' Google Drive section: sign-in, account and
 │   │                        # storage, what syncs unless an instance chooses itself
 │   ├── instance_sync.rs     # An instance's Cloud Sync: "Sync now" with which side to keep,

@@ -14,6 +14,10 @@ use crate::http_utils::sha1_hex;
 const INSTANCES_FOLDER: &str = "instances";
 const REGISTRY_FILE: &str = "registry.json";
 
+/// Left in the folder of an instance that was deleted, for the computers that still
+/// sync it. A manifest uploaded later counts more.
+const DELETED_FILE: &str = "deleted.json";
+
 /// A file whose layout has a version. A launcher leaves a newer one alone.
 trait Versioned {
     const FORMAT: u32;
@@ -390,6 +394,49 @@ impl<'a> CloudFolder<'a> {
         Ok(())
     }
 
+    /// Delete all revisions of an instance for good, and leave a note for the other
+    /// computers, which would upload it again. Fails while one of them uploads it.
+    pub async fn delete_instance(&self, id: &str, computer: &str) -> Result<(), Error> {
+        let mut folders = self.drive.list(&self.instances).await?;
+        folders.retain(|folder| folder.name == id);
+        let mut is_there = false;
+        for folder in &folders {
+            is_there |= newest_revision(&self.drive.list(&folder.id).await?).is_some();
+        }
+        if !is_there {
+            return Err(Error::Cloud("this instance is not there any more.".into()));
+        }
+        let delete = async {
+            let mut registry = match self.registry().await {
+                Err(Error::ParseJson(_)) => self.repair().await?,
+                registry => registry?,
+            };
+            registry.instances.retain(|i| i.id != id);
+            registry.uploads.retain(|u| u.instance != id);
+            // First, as a repair adds it again if its folder then stays.
+            self.write_registry(&registry).await?;
+            for folder in &folders {
+                self.drive.delete(&folder.id).await?;
+            }
+            // It is deleted already, so this is no failure.
+            let noted = async {
+                let folder = self.instance_folder(id).await?;
+                self.write(Target::New { folder: &folder, name: DELETED_FILE }, &marker_of(computer)).await
+            };
+            if let Err(e) = noted.await {
+                warn!("cannot tell other computers that '{id}' was deleted, so they may upload it again: {e}");
+            }
+            Ok(())
+        };
+        self.locked(id, computer, delete).await
+    }
+
+    /// Whether an instance without a revision was deleted, and not just never uploaded.
+    pub async fn is_deleted(&self, id: &str) -> Result<bool, Error> {
+        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        Ok(files.iter().any(|f| f.name == DELETED_FILE))
+    }
+
     /// The markers of the computers that run an instance, or did until a crash.
     pub async fn running(&self, id: &str) -> Result<Vec<RunningMarker>, Error> {
         let files = self.drive.list(&self.instance_folder(id).await?).await?;
@@ -627,6 +674,31 @@ mod tests {
         fake.overwrite(&lock_file("DESKTOP"), &left(now_ms()));
         upload("DESKTOP").await.unwrap();
         assert_eq!(locks(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_instance_leaves_only_a_note() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        for id in ["1", "2"] {
+            let saves = archive(&fake, &cloud, id, "saves", 1).await;
+            assert!(cloud.publish(&Manifest::new(instance(id, 1), vec![saves])).await.unwrap());
+        }
+        cloud.set_uploading("1", "LAPTOP", true).await.unwrap();
+        // Not while another computer uploads it.
+        let meanwhile = cloud.locked("1", "LAPTOP", async { Ok(cloud.delete_instance("1", "DESKTOP").await) }).await.unwrap();
+        assert!(matches!(meanwhile, Err(Error::Busy(_))));
+        assert_eq!(cloud.newest("1").await.unwrap().len(), 1);
+
+        cloud.delete_instance("1", "DESKTOP").await.unwrap();
+        let folder = cloud.instance_folder("1").await.unwrap();
+        let left: Vec<String> = fake.drive.list(&folder).await.unwrap().into_iter().map(|f| f.name).collect();
+        assert_eq!(left, [DELETED_FILE]);
+        assert!(cloud.uploading("1").await.unwrap().is_empty());
+        assert_eq!(cloud.repair().await.unwrap().instances, [instance("2", 1)]);
+        assert!(cloud.is_deleted("1").await.unwrap());
+        assert!(!cloud.is_deleted("2").await.unwrap());
+        assert!(cloud.delete_instance("1", "DESKTOP").await.is_err(), "nothing is there");
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@ use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{CloudInstance, CloudLibrary};
 
 use crate::components::activity_dock::{ago, InstallJob};
+use crate::components::delete_cloud_copy::DeleteCloudCopy;
 use crate::components::ui::*;
 use crate::ipc;
 
@@ -128,6 +129,11 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
         });
         let label = format!("Sync {}", instance.name);
         let name = instance.name.clone();
+        let own_id = instance.id.clone();
+        let question = format!(
+            "Delete \"{name}\" from Google Drive? It is not on this computer. This cannot be undone, and its \
+             worlds are gone unless another computer has them. Computers that have it keep it, but stop syncing it."
+        );
         let about = format!(
             "MC {} · {} · from {}, {}",
             instance.game_version, instance.mod_loader, instance.synced_by, ago(instance.synced_at)
@@ -152,6 +158,13 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
                 <Button variant=ButtonVariant::Primary disabled=downloading on_click=download attr:aria-label=label>
                     {move || if downloading.get() { "Syncing…" } else { "Sync" }}
                 </Button>
+                <DeleteCloudCopy
+                    id=own_id
+                    label="Delete"
+                    question=question
+                    disabled=downloading
+                    on_deleted=Callback::new(move |()| shelf.attempt.update(|n| *n += 1))
+                />
             </div>
         }
     };

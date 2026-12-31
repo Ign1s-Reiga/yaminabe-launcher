@@ -17,7 +17,9 @@ tried and works, see the end, and can follow later.
   folder, and when it was last synced. All folders that are not among the usual ones
   are in the group "Other folders and files", and both groups have a box for all.
 - **Library → Cloud:** instances that are only in the cloud, each with a "Sync"
-  button that brings it to this computer and keeps it synced.
+  button that brings it to this computer and keeps it synced, and a "Delete" button.
+- **Deleting a cloud copy:** there, or in the settings of an instance that this computer
+  has. A dialog asks first.
 - **Library:** a small sync state on each card.
 - **Activity dock:** upload and download progress, like an install, and how a sync
   ended.
@@ -218,6 +220,10 @@ launched, changed or deleted meanwhile, and closing the window minimizes it.
 - The replaced folders are kept as one backup per instance, in
   `.launcher/sync-backup/`, until the next download.
 - Archives with absolute paths, `..` or links are refused.
+- Deleting a cloud copy removes all its revisions for good, but nothing on any computer.
+  It leaves `deleted.json` in the instance's folder. A computer that had synced it switches
+  its sync off when it finds that instead of a revision, and does not upload it again.
+  A launcher older than 2.2.0 does not know the file and does upload it again.
 - Nothing is deleted in the cloud without asking. Deleting an instance here
   leaves its cloud copy, and it can be downloaded again.
 - A full Google Drive stops the upload with a clear message, and the earlier

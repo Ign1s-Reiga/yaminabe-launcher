@@ -9,6 +9,7 @@ use yaminabe_launcher_shared::datamodels::{
 };
 
 use crate::components::activity_dock::{ago, InstallJob};
+use crate::components::delete_cloud_copy::DeleteCloudCopy;
 use crate::components::ui::*;
 use crate::ipc;
 
@@ -429,6 +430,18 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
                     {folders}
                 </fieldset>
                 <p class=text>{last}</p>
+            </Show>
+            // Also while the sync is off, as the copy stays there then.
+            <Show when=move || settings.with(|s| s.as_ref().is_some_and(|s| s.last.is_some()))>
+                <DeleteCloudCopy
+                    id=sync.id.get_value()
+                    label="Delete from Google Drive"
+                    question="Delete this instance's copy from Google Drive? This cannot be undone. What is on this \
+                              computer stays, but anything newer that only Google Drive has is lost. This and your \
+                              other computers stop syncing the instance.".to_string()
+                    disabled=busy
+                    on_deleted=Callback::new(move |()| leptos::task::spawn_local(sync.load()))
+                />
             </Show>
         </Show>
     }

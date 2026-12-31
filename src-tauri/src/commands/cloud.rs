@@ -367,6 +367,10 @@ impl InstanceSync<'_> {
         }
         Ok(match self.run(&cloud, answers.keep.as_ref(), Some(answers)).await? {
             SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
+            SyncOutcome::Removed => {
+                emit_log(app, id, "Its copy in Google Drive was deleted, so this instance is no longer synced.");
+                None
+            }
             _ => None,
         })
     }
@@ -440,6 +444,9 @@ impl InstanceSync<'_> {
         match outcome {
             Ok(SyncOutcome::Conflict(_)) => self.job.fail(
                 "It has changed here and on another computer. Its next launch or sync asks which version to keep.",
+            ),
+            Ok(SyncOutcome::Removed) => self.job.fail(
+                "Its copy in Google Drive was deleted, so it is no longer synced here. Its files on this computer stay.",
             ),
             Ok(outcome) => self.job.done(*outcome != SyncOutcome::Downloaded),
             Err(e) => self.job.fail(e),
@@ -580,6 +587,21 @@ pub async fn download_cloud_instance(
     .await;
     job.end(&downloaded);
     downloaded
+}
+
+/// Delete an instance's copy in Google Drive for good. What is on this computer stays,
+/// but is no longer synced. The other computers stop at their next sync.
+#[tauri::command]
+pub async fn delete_cloud_instance(id: String, state: State<'_, AppState>) -> Result<(), Error> {
+    let _activity = state.claim(&id, InstanceActivity::Syncing)?;
+    let dir = match state.instance_dir(&id) {
+        Ok(dir) => Some(dir),
+        Err(Error::NotExists(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let drive = state.drive()?;
+    CloudFolder::open(&drive).await?.delete_instance(&id, &crate::computer_name()).await?;
+    dir.map_or(Ok(()), |dir| SyncState::stop_in(&dir))
 }
 
 /// `name`, or with a number if another instance's folder has it already. One that

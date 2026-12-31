@@ -99,6 +99,8 @@ pub enum SyncOutcome {
     UpToDate,
     Uploaded,
     Downloaded,
+    /// The cloud's copy was deleted from another computer, so it is no longer synced here.
+    Removed,
     /// Both sides have changed, so the user has to choose. Holds the cloud's
     /// revisions: more than one after other computers uploaded at once.
     Conflict(Vec<CloudInstance>),

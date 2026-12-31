@@ -64,7 +64,7 @@ impl<'a> Step<'a> {
             None => {}
         }
         match newest {
-            // Never uploaded, or the user deleted it in Google Drive.
+            // Never uploaded, or gone without the launcher's note that it was deleted.
             [] => Step::Upload,
             _ if in_step => Step::Upload,
             // An older one than before is Google not showing the newest yet, or the
@@ -113,6 +113,12 @@ impl SyncRun<'_> {
             state.save(dir)?;
         }
         self.settle_publishing(&mut state, &newest).await?;
+        // Without a common revision, the user has switched the sync on again since.
+        if newest.is_empty() && state.synced.is_some() && self.in_time(cloud.is_deleted(&meta.id)).await? {
+            state.stop();
+            state.save(dir)?;
+            return Ok(SyncOutcome::Removed);
+        }
 
         let folders = state.folders_of(&meta, self.excluded).without_links(dir).with_other_files(dir)?;
         let paths = compared_paths(dir, &folders, &newest, &meta.id)?;
