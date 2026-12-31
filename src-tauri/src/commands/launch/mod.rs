@@ -6,7 +6,7 @@ mod manifest;
 mod running;
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use log::{info, warn};
 use tauri::{AppHandle, Emitter, State};
 use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, NetworkLevel};
@@ -746,8 +746,7 @@ pub async fn kill_instance(
     // Only a spawned (Running) launch has a killable PID; a still-preparing or
     // being-deleted entry has none.
     let pid = match state.instance_activity.lock().unwrap().get_mut(&instance_id) {
-        // Noted before the game ends, as its exit is handled at once. It stays after an
-        // error, which can also come from another process that the game started.
+        // Noted before the game ends, as its exit is handled at once.
         Some(InstanceActivity::Running { pid, stopped }) => {
             *stopped = true;
             Some(*pid)
@@ -757,7 +756,21 @@ pub async fn kill_instance(
     let Some(pid) = pid else {
         return Err(Error::NotExists(format!("running instance '{instance_id}'")));
     };
-    kill_process_tree(pid).await
+    let killed = kill_process_tree(pid).await;
+    // The error can also come from another process that the game started. Only a game that
+    // goes on can still crash. One that was ended may take a moment to be gone.
+    if killed.is_err() {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let runs = tokio::task::spawn_blocking(move || running::program_of(pid)).await;
+        if matches!(runs, Ok(Ok(Some(_))))
+            && let Some(InstanceActivity::Running { pid: now, stopped }) =
+                state.instance_activity.lock().unwrap().get_mut(&instance_id)
+            && *now == pid
+        {
+            *stopped = false;
+        }
+    }
+    killed
 }
 
 /// Terminate `pid` and, on Windows, everything it started.
