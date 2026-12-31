@@ -401,8 +401,14 @@ fn InRoom(table: Table) -> impl IntoView {
                         <Button
                             variant=ButtonVariant::Primary
                             size=ButtonSize::Big
-                            disabled=Signal::derive(move || players.with(Vec::len) < MIN_PLAYERS)
-                            on_click=Callback::new(move |_| table.call("start_room", "The mods could not be drawn", ()))
+                            disabled=Signal::derive(move || {
+                                players.with(Vec::len) < MIN_PLAYERS || recipe.with(|r| r.mod_loader_version.is_empty())
+                            })
+                            on_click=Callback::new(move |_| table.call(
+                                "start_room",
+                                "The mods could not be drawn",
+                                RecipeArgs { recipe: recipe.get_untracked() },
+                            ))
                         >
                             "Start"
                         </Button>
