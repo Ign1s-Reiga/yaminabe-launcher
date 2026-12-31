@@ -1,20 +1,24 @@
 use crate::accounts::Accounts;
-use crate::components::pot::{Pot, color_of};
+use crate::components::activity_dock::InstallJob;
+use crate::components::instance_icon::InstanceIconPicker;
+use crate::components::pot::{PlayerFace, Pot};
 use crate::components::recipe_form::{RecipeForm, RecipeSummary, new_recipe};
 use crate::components::ui::*;
 use crate::ipc;
+use crate::pages::instance_detail::SaveInstanceSettingsArgs;
 use bamboo_css_macro::{css, cx};
 use leptos::control_flow::Show;
-use leptos::ev::FocusEvent;
+use leptos::ev::{FocusEvent, SubmitEvent};
 use leptos::html::Div;
 use leptos::prelude::*;
 use leptos::web_sys::HtmlInputElement;
 use leptos::{IntoView, component, view};
+use leptos_router::hooks::use_navigate;
 use phosphor_leptos::{COOKING_POT, WARNING};
 use serde::Serialize;
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
-use yaminabe_launcher_shared::datamodels::{MAX_MODS_EACH, MAX_PLAYERS, MIN_PLAYERS, Player, Recipe, RoomStage, RoomView};
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, MAX_MODS_EACH, MAX_PLAYERS, MIN_PLAYERS, Player, Recipe, RoomStage, RoomView};
 use yaminabe_launcher_shared::ipc::EVT_ROOM;
 
 #[derive(Serialize)]
@@ -318,6 +322,7 @@ fn InRoom(table: Table) -> impl IntoView {
     let most = Memo::new(move |_| shown_recipe.with(|r| r.as_ref().map_or(MAX_MODS_EACH, |r| r.max_each)));
     let invite = room.with_untracked(|r| r.as_ref().and_then(|r| r.invite.clone()));
     let you = room.with_untracked(|r| r.as_ref().map(|r| r.you));
+    let instance_id = room.with_untracked(|r| r.as_ref().map(|r| r.instance_id.clone()));
     let is_host = invite.is_some();
     let recipe = RwSignal::new(shown_recipe.get_untracked().unwrap_or_else(new_recipe));
     if is_host {
@@ -422,6 +427,10 @@ fn InRoom(table: Table) -> impl IntoView {
             </div>
         </section>
 
+        <Show when=move || stage.get() == Some(RoomStage::Served)>
+            {instance_id.clone().map(|id| view! { <FinishingTouches instance_id=id table=table /> })}
+        </Show>
+
         <section style="margin-bottom: 40px;">
             <h3 class=heading_class()>"Players"</h3>
             <Seats players=players you=you most=most gathering=gathering table=table />
@@ -446,6 +455,74 @@ fn InRoom(table: Table) -> impl IntoView {
                 </Show>
             </div>
         </Show>
+    }
+}
+
+/// The new instance's icon and description, once it is installed.
+#[component]
+fn FinishingTouches(instance_id: String, table: Table) -> impl IntoView {
+    let instances = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
+    let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs context");
+    let navigate = StoredValue::new_local(use_navigate());
+    let id = StoredValue::new(instance_id);
+    let saving = RwSignal::new(false);
+    let find = move |list: &Vec<InstanceMeta>| id.with_value(|id| list.iter().find(|i| i.id == *id).cloned());
+    let is_installed = Memo::new(move |_| instances.with(|list| find(list).is_some()));
+    let failed = Memo::new(move |_| {
+        id.with_value(|id| jobs.with(|jobs| jobs.iter().find(|job| job.id == *id).and_then(|job| job.error.clone())))
+    });
+
+    let save = move |ev: SubmitEvent| {
+        let Some(data) = ipc::form_data_from_submit(&ev) else { return };
+        let Some(mut meta) = instances.with_untracked(find) else { return };
+        meta.description = data.get("description").as_string().unwrap_or_default();
+        saving.set(true);
+        leptos::task::spawn_local(async move {
+            if let Err(e) = ipc::call::<_, ()>("save_instance_settings", SaveInstanceSettingsArgs::of(&meta)).await {
+                saving.try_set(false);
+                table.warn("The description was not saved", e);
+                return;
+            }
+            let page = format!("/library/{}", meta.id);
+            instances.update(|list| list.iter_mut().filter(|i| i.id == meta.id).for_each(|i| *i = meta.clone()));
+            table.call("leave_room", "The room could not be left", ());
+            navigate.try_with_value(|navigate| navigate(&page, Default::default()));
+        });
+    };
+
+    view! {
+        <section class=panel_class() style="margin-bottom: 40px;">
+            <h3 class=heading_class()>"Finishing touches"</h3>
+            <Show
+                when=move || is_installed.get()
+                fallback=move || view! {
+                    <p class=note_class() style="margin: 0;">
+                        {move || match failed.get() {
+                            Some(why) => format!("It could not be installed. {why}"),
+                            None => "Once it is installed, you can choose an icon and write a description here.".to_string(),
+                        }}
+                    </p>
+                }
+            >
+                {instances.with_untracked(find).map(|instance| (instance.description.clone(), instance)).map(|(description, instance)| view! {
+                    <form on:submit=save>
+                        <FormFields>
+                            <FormField label="Icon"><InstanceIconPicker instance=instance /></FormField>
+                            <FormField label="Description">
+                                <Textarea
+                                    name="description"
+                                    default_value=description
+                                    placeholder="What will you remember of this one?"
+                                />
+                            </FormField>
+                        </FormFields>
+                        <Button variant=ButtonVariant::Primary button_type="submit" style="margin-top: 16px;" disabled=saving>
+                            "Save and Open It"
+                        </Button>
+                    </form>
+                })}
+            </Show>
+        </section>
     }
 }
 
@@ -533,17 +610,6 @@ fn Seats(
         border: 1.5px dashed color-mix(in srgb, var(--text-color) 30%, transparent);
         font-size: 0.88rem;
     };
-    let face = css! {
-        flex-shrink: 0;
-        display: grid;
-        place-items: center;
-        width: 44px;
-        height: 44px;
-        border-radius: 8px;
-        color: rgb(30 20 12 / 0.85);
-        font-size: 1.3rem;
-        font-weight: 700;
-    };
     let who = css! {
         flex: 1;
         min-width: 0;
@@ -580,10 +646,9 @@ fn Seats(
                     (false, true) => "You",
                     (false, false) => "",
                 };
-                let initial = player.name.chars().next().map(|c| c.to_uppercase().to_string());
                 view! {
                     <div class=cx!(seat, taken)>
-                        <span class=face style=format!("background-color: {};", color_of(id)) aria-hidden="true">{initial}</span>
+                        <PlayerFace player=player.clone() />
                         <span class=who>{player.name}<span class=role>{role_text}</span></span>
                         <span class=amount>
                             <Show

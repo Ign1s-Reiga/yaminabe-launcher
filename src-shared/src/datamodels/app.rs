@@ -1,6 +1,7 @@
 use super::minecraft::ModLoader;
 use super::project::DownloadSource;
 use super::sandbox::SandboxSettings;
+use super::yaminabe::Player;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,9 +36,12 @@ pub struct InstanceMeta {
     /// would read as a change of every instance.
     #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
     pub sandbox: SandboxSettings,
-    /// Whether the launcher keeps the mods secret, as they were drawn for a yaminabe.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub mods_hidden: bool,
+    /// Who threw how many random mods into it, if it is a yaminabe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub players: Vec<Player>,
+    /// The files of the mods that stay secret until the user asks for each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_mods: Vec<String>,
 }
 
 impl Default for InstanceMeta {
@@ -68,7 +72,8 @@ impl Default for InstanceMeta {
             origin: DownloadSource::Manual,
             last_played: None,
             sandbox: SandboxSettings::default(),
-            mods_hidden: false,
+            players: Vec::new(),
+            hidden_mods: Vec::new(),
         }
     }
 }

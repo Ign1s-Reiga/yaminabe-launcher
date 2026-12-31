@@ -7,7 +7,7 @@ use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::EVT_ROOM;
 
 use crate::AppState;
-use crate::commands::instance::{hold_off_sync, instance_meta_file, new_instance_id};
+use crate::commands::instance::{hold_off_sync, instance_meta_file};
 use crate::job::Job;
 use crate::json::{read_json, write_json};
 use crate::yaminabe::{self, Guest, Room, Sites, Table};
@@ -35,11 +35,12 @@ fn enter(app: AppHandle, state: &AppState, room: Room) -> RoomView {
         while changes.changed().await.is_ok() {
             let table = changes.borrow_and_update().clone();
             let Some(room) = seat.upgrade() else { return };
-            if let Err(e) = app.emit(EVT_ROOM, room.view(&table)) {
+            let view = room.view(&table);
+            if let Err(e) = app.emit(EVT_ROOM, &view) {
                 warn!("failed to emit {EVT_ROOM}: {e}");
             }
             if table.stage == RoomStage::Served {
-                tauri::async_runtime::spawn(install(app, table));
+                tauri::async_runtime::spawn(install(app, view.instance_id, table));
                 return;
             }
         }
@@ -48,8 +49,8 @@ fn enter(app: AppHandle, state: &AppState, room: Room) -> RoomView {
 }
 
 /// The activity dock shows how it goes and ends.
-async fn install(app: AppHandle, table: Table) {
-    let (id, name) = (new_instance_id(), table.recipe.name.clone());
+async fn install(app: AppHandle, id: String, table: Table) {
+    let name = table.recipe.name.clone();
     let job = Job { app: &app, id: &id, name: &name };
     job.end(&yaminabe::install(job, table, &app.state::<AppState>()).await);
 }
@@ -137,12 +138,12 @@ pub async fn start_room(state: State<'_, AppState>) -> Result<(), Error> {
     }
 }
 
-/// Show the mods of an instance from a yaminabe from now on.
+/// Show the mod in `file_name` of an instance from a yaminabe from now on, or all without it.
 #[tauri::command(async)]
-pub fn reveal_mods(id: String, state: State<'_, AppState>) -> Result<(), Error> {
+pub fn reveal_mods(id: String, file_name: Option<String>, state: State<'_, AppState>) -> Result<(), Error> {
     let _no_sync = hold_off_sync(&state, &id)?;
     let file = instance_meta_file(&state.instance_dir(&id)?);
     let mut meta: InstanceMeta = read_json(&file)?;
-    meta.mods_hidden = false;
+    meta.hidden_mods.retain(|hidden| file_name.as_ref().is_some_and(|shown| shown != hidden));
     write_json(&file, &meta)
 }

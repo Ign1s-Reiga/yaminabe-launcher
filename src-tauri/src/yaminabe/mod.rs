@@ -51,7 +51,7 @@ const MISSING: &str = "Some mods could not be downloaded. The Mods tab shows whi
 
 /// Install what a room has served as a new instance.
 pub async fn install(job: Job<'_>, table: Table, state: &AppState) -> Result<(), Error> {
-    let Table { recipe, pot, .. } = table;
+    let Table { recipe, players, pot, .. } = table;
     let root = state.install_dir();
     let name = free_name(Path::new(&root), &recipe.name);
     let dir = create_instance_dir(&root, &name)?;
@@ -62,7 +62,10 @@ pub async fn install(job: Job<'_>, table: Table, state: &AppState) -> Result<(),
     let report = |done, total| job.step(&format!("Downloading the secret mods: {done} of {total}"));
     let api_key = state.curseforge_api_key();
     let entries = mod_repo::download_mods_of(&pot, dir.path(), &state.http_client, &api_key, report).await?;
-    let is_whole = entries.iter().all(|entry| entry.state != ModState::DownloadFailed);
+    // One that is missing has to be seen to be added by hand.
+    let (missing, whole): (Vec<_>, Vec<_>) = entries.iter().partition(|entry| entry.state == ModState::DownloadFailed);
+    let description = if missing.is_empty() { String::new() } else { MISSING.into() };
+    let hidden_mods = whole.into_iter().map(|entry| entry.file_name.clone()).collect();
     upsert_modlist_entries(dir.path(), entries)?;
     let meta = InstanceMeta {
         id: job.id.to_string(),
@@ -73,9 +76,9 @@ pub async fn install(job: Job<'_>, table: Table, state: &AppState) -> Result<(),
         version_id,
         category: "Yaminabe".into(),
         ram_mb: state.settings.read().unwrap().memory_mb,
-        // One that is missing has to be seen to be added by hand.
-        mods_hidden: is_whole,
-        description: if is_whole { String::new() } else { MISSING.into() },
+        description,
+        players,
+        hidden_mods,
         ..Default::default()
     };
     write_json(instance_meta_file(dir.path()), &meta)?;

@@ -640,7 +640,7 @@ fn initials(name: &str) -> String {
 /// The instance's icon filling the card, or without one, its initials on the
 /// loader's color.
 #[component]
-fn Art(instance: InstanceMeta, icon: Signal<Option<String>>) -> impl IntoView {
+pub fn Art(instance: InstanceMeta, icon: Signal<Option<String>>) -> impl IntoView {
     let art = css! {
         width: 100%;
         height: 100%;

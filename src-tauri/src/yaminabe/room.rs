@@ -14,6 +14,8 @@ use yaminabe_launcher_shared::datamodels::{
 };
 use yaminabe_launcher_shared::error::Error;
 
+use crate::commands::instance::new_instance_id;
+
 /// Raised when launchers of different versions could not understand each other.
 const PROTOCOL: u32 = 1;
 
@@ -76,6 +78,7 @@ impl Table {
 pub struct Room {
     table: Arc<watch::Sender<Table>>,
     you: u32,
+    instance_id: String,
     /// The host's code for the others. A guest has none.
     invite: Option<String>,
     /// What a guest wants, for its connection to tell the host.
@@ -146,7 +149,7 @@ impl Room {
         let secret = new_secret()?;
         let invite = Some(format!("{}:{}#{secret}", own_address(), listener.local_addr()?.port()));
         let connection = tokio::spawn(welcome(listener, table.clone(), secret));
-        Ok(Room { table, you: 0, invite, mods, connection })
+        Ok(Room { table, you: 0, instance_id: new_instance_id(), invite, mods, connection })
     }
 
     /// Join the room that `invite` leads to.
@@ -176,7 +179,7 @@ impl Room {
         let table = Arc::new(watch::Sender::new(first));
         let wanted = watch::Sender::new(mods);
         let connection = tokio::spawn(follow(reader, writer, table.clone(), wanted.subscribe()));
-        Ok(Room { table, you, invite: None, mods: wanted, connection })
+        Ok(Room { table, you, instance_id: new_instance_id(), invite: None, mods: wanted, connection })
     }
 
     /// See each change of the table until the room is left.
@@ -195,6 +198,7 @@ impl Room {
             stage: table.stage.clone(),
             you: self.you,
             invite: self.invite.clone(),
+            instance_id: self.instance_id.clone(),
         }
     }
 

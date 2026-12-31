@@ -8,7 +8,7 @@ use yaminabe_launcher_shared::datamodels::{Player, RoomStage};
 const PIECES: u32 = 28;
 
 /// The colour of a player's seat and of what they throw in.
-pub fn color_of(player: u32) -> &'static str {
+fn color_of(player: u32) -> &'static str {
     const COLORS: [&str; 8] =
         ["#ee9450", "#9cc873", "#f0a3b5", "#6fc0b5", "#ecc85a", "#b79ae0", "#efe3c8", "#c79a72"];
     COLORS[player as usize % COLORS.len()]
@@ -144,5 +144,66 @@ pub fn Pot(
                 </g>
             </Show>
         </svg>
+    }
+}
+
+/// A player's colour with their initial.
+#[component]
+pub fn PlayerFace(player: Player) -> impl IntoView {
+    let face = css! {
+        flex-shrink: 0;
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        border-radius: 8px;
+        color: rgb(30 20 12 / 0.85);
+        font-size: 1.3rem;
+        font-weight: 700;
+    };
+    let initial = player.name.chars().next().map(|c| c.to_uppercase().to_string());
+    view! {
+        <span class=face style=format!("background-color: {};", color_of(player.id)) aria-hidden="true">{initial}</span>
+    }
+}
+
+/// Who threw how much into a finished yaminabe.
+#[component]
+pub fn PotShares(players: Vec<Player>) -> impl IntoView {
+    let shares = css! {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px 32px;
+        margin: 0 0 28px 0;
+        padding: 0;
+        list-style: none;
+    };
+    let share = css! {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        overflow-wrap: anywhere;
+    };
+    let name = css! {
+        display: block;
+        font-weight: 600;
+    };
+    let amount = css! {
+        font-size: 0.85rem;
+        opacity: 0.7;
+    };
+    view! {
+        <h3 style="margin: 0 0 14px 0; font-size: 1.05rem;">"Who threw in what"</h3>
+        <ul class=shares>
+            {players.into_iter().map(|player| {
+                let mods = if player.mods == 1 { "1 random mod".to_string() } else { format!("{} random mods", player.mods) };
+                view! {
+                    <li class=share>
+                        <PlayerFace player=player.clone() />
+                        <span><span class=name>{player.name}</span><span class=amount>{mods}</span></span>
+                    </li>
+                }
+            }).collect_view()}
+        </ul>
     }
 }

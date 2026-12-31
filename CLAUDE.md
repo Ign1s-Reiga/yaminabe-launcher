@@ -144,7 +144,6 @@ src-ui/src/
 │   ├── card/                # Card components, grouped under one module
 │   │   ├── instance_card.rs        # Library card for one instance, as a tile or a list
 │   │   │                           # row: art (icon or initials), hover play, activity chip
-│   │   ├── hidden_mods_card.rs     # Mods tab of a yaminabe, until its mods are shown
 │   │   ├── managed_notice_card.rs  # Read-only "managed by a modpack" notice
 │   │   │                           # for the Mods tab (with upgrade action)
 │   │   ├── pack_tile.rs            # Square-logo modpack tile (Home popular,
@@ -166,6 +165,7 @@ src-ui/src/
 │   ├── delete_cloud_copy.rs # Button + confirmation that deletes an instance from Google Drive
 │   ├── google_drive.rs      # Settings' Google Drive section: sign-in, account and
 │   │                        # storage, what syncs unless an instance chooses itself
+│   ├── instance_icon.rs     # An instance's icon with a button to choose another picture
 │   ├── instance_sync.rs     # An instance's Cloud Sync: "Sync now" with which side to keep,
 │   │                        # and the settings: switch, folders
 │   ├── log_viewer.rs        # Dark sticky-tail log box used by `play.rs`. Tail mode

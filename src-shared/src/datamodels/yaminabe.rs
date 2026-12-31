@@ -145,6 +145,8 @@ pub struct RoomView {
     pub you: u32,
     /// The code for the others to join with, if this computer is the host.
     pub invite: Option<String>,
+    /// The instance that this computer makes of it, once served.
+    pub instance_id: String,
 }
 
 #[cfg(test)]

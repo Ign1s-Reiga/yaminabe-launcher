@@ -4,6 +4,7 @@ pub mod bookmark_toggle;
 pub mod cloud_library;
 pub mod delete_cloud_copy;
 pub mod google_drive;
+pub mod instance_icon;
 pub mod instance_sync;
 pub mod log_viewer;
 pub mod mod_manager;
