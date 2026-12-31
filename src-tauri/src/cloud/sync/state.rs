@@ -32,6 +32,10 @@ pub struct SyncState {
     pub(super) publishing: Option<Revision>,
     #[serde(default)]
     pub(super) pack: PackState,
+    /// Whether the user switched the sync on since the last one. A copy that was deleted
+    /// before is then uploaded again.
+    #[serde(default)]
+    pub(super) switched_on: bool,
 }
 
 /// How much this computer has of the modpack's version that a synced instance
@@ -211,7 +215,8 @@ impl SyncState {
     /// Save what `Some` holds. Switching the sync off leaves the cloud's copy.
     pub fn save_settings(dir: &Path, enabled: Option<bool>, folders: Option<Vec<String>>) -> Result<(), Error> {
         let mut state = Self::load(dir)?;
-        if enabled.is_some() {
+        if enabled.is_some() && enabled != state.enabled {
+            state.switched_on = enabled == Some(true);
             state.enabled = enabled;
         }
         if let Some(folders) = folders {

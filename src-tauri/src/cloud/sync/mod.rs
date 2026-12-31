@@ -115,9 +115,16 @@ impl SyncRun<'_> {
         self.settle_publishing(&mut state, &newest).await?;
         // Without a common revision, the user has switched the sync on again since.
         if newest.is_empty() && state.synced.is_some() && self.in_time(cloud.is_deleted(&meta.id)).await? {
+            let switched_on = state.switched_on;
             state.stop();
+            if !switched_on {
+                state.save(dir)?;
+                return Ok(SyncOutcome::Removed);
+            }
+            state.enabled = Some(true);
+        }
+        if std::mem::take(&mut state.switched_on) {
             state.save(dir)?;
-            return Ok(SyncOutcome::Removed);
         }
 
         let folders = state.folders_of(&meta, self.excluded).without_links(dir).with_other_files(dir)?;
