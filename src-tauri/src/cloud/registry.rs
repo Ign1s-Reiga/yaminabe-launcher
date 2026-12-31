@@ -398,10 +398,8 @@ impl<'a> CloudFolder<'a> {
     /// computers, which would upload it again. Fails while one of them uploads it.
     /// Another try finishes one that broke off.
     pub async fn delete_instance(&self, id: &str, computer: &str) -> Result<(), Error> {
-        let mut folders = self.drive.list(&self.instances).await?;
-        folders.retain(|folder| folder.name == id);
         let mut found = Vec::new();
-        for folder in &folders {
+        for folder in self.drive.list(&self.instances).await?.iter().filter(|folder| folder.name == id) {
             found.extend(self.drive.list(&folder.id).await?);
         }
         if newest_revision(&found).is_none() {
@@ -422,9 +420,12 @@ impl<'a> CloudFolder<'a> {
             registry.uploads.retain(|u| u.instance != id);
             // A repair adds it again if the rest then breaks off.
             self.write_registry(&registry).await?;
-            // The oldest last, as that is the one in use.
-            for folder in folders.iter().rev() {
-                self.drive.delete(&folder.id).await?;
+            // Listed only now, as a repeated request can have made another empty one. The
+            // oldest goes last, as that is the one in use.
+            for other in self.drive.list(&self.instances).await?.iter().rev() {
+                if other.name == id && other.id != folder {
+                    self.drive.delete(&other.id).await?;
+                }
             }
             Ok(())
         };
@@ -739,6 +740,18 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_deletion_leaves_one_folder_if_an_answer_is_lost() {
+        let fake = FakeDrive::start().await;
+        let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+        let saves = archive(&fake, &cloud, "1", "saves", 1).await;
+        assert!(cloud.publish(&Manifest::new(instance("1", 1), vec![saves])).await.unwrap());
+        fake.lose_answer_to_next_folder();
+        cloud.delete_instance("1", "DESKTOP").await.unwrap();
+        assert!(cloud.deleted_at("1").await.unwrap().is_some());
+        assert_eq!(fake.names().iter().filter(|name| *name == "1").count(), 1);
     }
 
     #[tokio::test]
