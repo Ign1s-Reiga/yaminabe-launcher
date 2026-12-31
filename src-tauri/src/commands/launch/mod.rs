@@ -745,22 +745,19 @@ pub async fn kill_instance(
 ) -> Result<(), Error> {
     // Only a spawned (Running) launch has a killable PID; a still-preparing or
     // being-deleted entry has none.
-    let set_stopped = |now: bool| match state.instance_activity.lock().unwrap().get_mut(&instance_id) {
+    let pid = match state.instance_activity.lock().unwrap().get_mut(&instance_id) {
+        // Noted before the game ends, as its exit is handled at once. It stays after an
+        // error, which can also come from another process that the game started.
         Some(InstanceActivity::Running { pid, stopped }) => {
-            *stopped = now;
+            *stopped = true;
             Some(*pid)
         }
         _ => None,
     };
-    // Before it ends, as its exit is handled at once.
-    let Some(pid) = set_stopped(true) else {
+    let Some(pid) = pid else {
         return Err(Error::NotExists(format!("running instance '{instance_id}'")));
     };
-    let killed = kill_process_tree(pid).await;
-    if killed.is_err() {
-        set_stopped(false);
-    }
-    killed
+    kill_process_tree(pid).await
 }
 
 /// Terminate `pid` and, on Windows, everything it started.
