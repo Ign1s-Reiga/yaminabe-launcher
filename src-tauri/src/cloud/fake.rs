@@ -22,6 +22,8 @@ struct Store {
     uploads: u32,
     /// How many more uploads are let through, if limited.
     allowed: Option<u32>,
+    /// The same for uploads and deletions together.
+    allowed_changes: Option<u32>,
     /// What each upload session makes or replaces.
     sessions: Vec<Session>,
     before_upload: Option<(String, String, Vec<u8>)>,
@@ -84,6 +86,13 @@ impl Store {
         let query = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned()).unwrap_or_default();
         let path = url.path();
         let id = path.rsplit('/').next().unwrap_or_default().to_string();
+        if matches!(method, "PUT" | "DELETE") {
+            match &mut self.allowed_changes {
+                Some(0) => return ("403 Forbidden", String::new(), Vec::new()),
+                Some(allowed) => *allowed -= 1,
+                None => {}
+            }
+        }
         match (method, path) {
             ("GET", "/drive/v3/files") => {
                 // Only the searches the launcher makes. Without this, Google finds nothing of it.
@@ -200,6 +209,10 @@ impl FakeDrive {
 
     pub fn refuse_uploads_after(&self, allowed: u32) {
         self.store.lock().unwrap().allowed = Some(allowed);
+    }
+
+    pub fn refuse_changes_after(&self, allowed: u32) {
+        self.store.lock().unwrap().allowed_changes = Some(allowed);
     }
 
     pub fn size(&self, name: &str) -> usize {

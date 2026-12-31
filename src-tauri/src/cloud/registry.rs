@@ -396,35 +396,42 @@ impl<'a> CloudFolder<'a> {
 
     /// Delete all revisions of an instance for good, and leave a note for the other
     /// computers, which would upload it again. Fails while one of them uploads it.
+    /// Another try finishes one that broke off.
     pub async fn delete_instance(&self, id: &str, computer: &str) -> Result<(), Error> {
         let mut folders = self.drive.list(&self.instances).await?;
         folders.retain(|folder| folder.name == id);
-        let mut is_there = false;
+        let mut found = Vec::new();
         for folder in &folders {
-            is_there |= newest_revision(&self.drive.list(&folder.id).await?).is_some();
+            found.extend(self.drive.list(&folder.id).await?);
         }
-        if !is_there {
+        let is_noted = found.iter().any(|f| f.name == DELETED_FILE);
+        if !is_noted && newest_revision(&found).is_none() {
             return Err(Error::Cloud("this instance is not there any more.".into()));
         }
         let delete = async {
+            let folder = self.instance_folder(id).await?;
+            // First, so that no other computer finds it gone without the note.
+            if !is_noted {
+                self.write(Target::New { folder: &folder, name: DELETED_FILE }, &marker_of(computer)).await?;
+            }
             let mut registry = match self.registry().await {
                 Err(Error::ParseJson(_)) => self.repair().await?,
                 registry => registry?,
             };
             registry.instances.retain(|i| i.id != id);
             registry.uploads.retain(|u| u.instance != id);
-            // First, as a repair adds it again if its folder then stays.
+            // A repair adds it again if the rest then breaks off.
             self.write_registry(&registry).await?;
-            for folder in &folders {
-                self.drive.delete(&folder.id).await?;
+            for other in folders.iter().filter(|other| other.id != folder) {
+                self.drive.delete(&other.id).await?;
             }
-            // It is deleted already, so this is no failure.
-            let noted = async {
-                let folder = self.instance_folder(id).await?;
-                self.write(Target::New { folder: &folder, name: DELETED_FILE }, &marker_of(computer)).await
-            };
-            if let Err(e) = noted.await {
-                warn!("cannot tell other computers that '{id}' was deleted, so they may upload it again: {e}");
+            // The newest manifest goes last of them and before the archives, so that it is
+            // whole or gone.
+            let mut files = self.drive.list(&folder).await?;
+            files.retain(|f| f.name != DELETED_FILE && f.name != lock_file(computer));
+            files.sort_by_key(|f| manifest_revision(f).unwrap_or(u64::MAX));
+            for file in &files {
+                self.drive.delete(&file.id).await?;
             }
             Ok(())
         };
@@ -698,7 +705,40 @@ mod tests {
         assert_eq!(cloud.repair().await.unwrap().instances, [instance("2", 1)]);
         assert!(cloud.is_deleted("1").await.unwrap());
         assert!(!cloud.is_deleted("2").await.unwrap());
-        assert!(cloud.delete_instance("1", "DESKTOP").await.is_err(), "nothing is there");
+        assert!(cloud.delete_instance("3", "DESKTOP").await.is_err(), "it was never there");
+    }
+
+    #[tokio::test]
+    async fn a_deletion_that_broke_off_is_finished_by_another_try() {
+        // Each upload and deletion that a whole one makes, of which the first are let through.
+        for allowed in 0.. {
+            let fake = FakeDrive::start().await;
+            let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+            for revision in 1..=2 {
+                let saves = archive(&fake, &cloud, "1", "saves", revision).await;
+                assert!(cloud.publish(&Manifest::new(instance("1", revision), vec![saves])).await.unwrap());
+            }
+            fake.refuse_changes_after(allowed);
+            let deleted = cloud.delete_instance("1", "DESKTOP").await;
+            fake.refuse_changes_after(u32::MAX);
+            match &cloud.newest("1").await.unwrap()[..] {
+                [] => assert!(cloud.is_deleted("1").await.unwrap(), "{allowed}: gone without a note"),
+                [newest] => {
+                    assert_eq!(newest.instance.revision, 2, "{allowed}");
+                    assert!(fake.drive.read(&newest.archives[0].file_id).await.is_ok(), "{allowed}");
+                }
+                _ => panic!("{allowed}"),
+            }
+            let is_whole = deleted.is_ok() && !fake.names().iter().any(|name| name.starts_with("uploading-"));
+            cloud.delete_instance("1", "DESKTOP").await.unwrap();
+            let folder = cloud.instance_folder("1").await.unwrap();
+            let left: Vec<String> = fake.drive.list(&folder).await.unwrap().into_iter().map(|f| f.name).collect();
+            assert_eq!(left, [DELETED_FILE], "{allowed}");
+            if is_whole {
+                assert!(allowed > 5);
+                return;
+            }
+        }
     }
 
     #[tokio::test]
