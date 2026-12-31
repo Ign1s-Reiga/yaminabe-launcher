@@ -28,8 +28,8 @@ impl AppState {
         Guest { name, mods, curseforge: self.can_use_curseforge().await }
     }
 
-    /// Whether CurseForge takes this launcher's API key. A wrong one would let the
-    /// drawing or this player's install fail.
+    /// Whether this launcher has an API key that CurseForge does not refuse. A wrong one
+    /// would let the drawing or this player's install fail. Without an answer it counts.
     async fn can_use_curseforge(&self) -> bool {
         let api_key = self.curseforge_api_key();
         if api_key.is_empty() {
@@ -40,12 +40,12 @@ impl AppState {
         match asked {
             Ok(Ok(_)) => true,
             Ok(Err(e)) => {
-                warn!("this launcher cannot use CurseForge: {e}");
-                false
+                warn!("the CurseForge API key could not be tested: {e}");
+                e.is_inconclusive()
             }
             Err(_) => {
                 warn!("CurseForge did not answer in time");
-                false
+                true
             }
         }
     }
