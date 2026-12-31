@@ -70,7 +70,7 @@ pub(super) fn of_records(dir: &Path, with_mods: bool) -> Result<String, Error> {
     hash_records(dir, with_mods, false)
 }
 
-/// The same as 2.0 and 2.1.0 had it, which also wrote that a sandbox is off.
+/// The same as 2.0 to 2.1.1 had it, which also wrote that a sandbox is off.
 pub(super) fn of_records_with_sandbox_off(dir: &Path, with_mods: bool) -> Result<String, Error> {
     hash_records(dir, with_mods, true)
 }
@@ -80,7 +80,7 @@ fn hash_records(dir: &Path, with_mods: bool, with_sandbox_off: bool) -> Result<S
     for record in records(dir)?.into_iter().filter(|r| with_mods || !MOD_RECORDS.contains(&r.as_str())) {
         let bytes = if record == "instance.json" {
             let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
-            let add_off = with_sandbox_off && !meta.sandbox.is_chosen();
+            let add_off = with_sandbox_off && !meta.sandbox.enabled;
             let is_unset = meta.sandbox == SandboxSettings::default();
             let mut json =
                 serde_json::to_string(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?;

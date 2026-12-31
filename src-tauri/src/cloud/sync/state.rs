@@ -132,7 +132,7 @@ impl SyncState {
         true
     }
 
-    /// 1.7.1 also compared the records of mods that it did not sync, and 2.0 and 2.1.0
+    /// 1.7.1 also compared the records of mods that it did not sync, and 2.0 to 2.1.1
     /// that a sandbox is off. Compare without them from now on, if nothing has
     /// changed since. Returns whether it did so.
     pub(super) fn settle_records(&mut self, dir: &Path, current: &Fingerprints, with_mods: bool) -> Result<bool, Error> {
