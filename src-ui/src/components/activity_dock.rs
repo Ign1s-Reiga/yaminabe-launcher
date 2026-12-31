@@ -31,7 +31,7 @@ pub struct RunningInstance {
     /// a new one.
     pub log: ArcRwSignal<LogBuffer>,
     pub status: RunStatus,
-    /// Whether the game ended with an exit code other than 0.
+    /// Whether the game ended by itself with an exit code other than 0.
     pub crashed: bool,
 }
 

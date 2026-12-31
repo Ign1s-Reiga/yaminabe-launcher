@@ -42,10 +42,10 @@ pub fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
 }
 
 /// Emit a terminal line (`done: true`, no error).
-fn emit_done(app: &AppHandle, instance_id: &str, exit_code: i32) {
+fn emit_done(app: &AppHandle, instance_id: &str, exit_code: i32, crashed: bool) {
     app.emit(EVT_INSTANCE_LOG, LogLine {
         instance_id: instance_id.to_string(), line: format!("Done (exit code {exit_code})"), event: None, done: true, error: None,
-        crashed: exit_code != 0,
+        crashed,
     }).ok();
 }
 
@@ -633,7 +633,7 @@ async fn spawn_and_drain(
         }
     };
     if let Some(pid) = process.pid {
-        state.instance_activity.lock().unwrap().insert(instance_id.to_string(), InstanceActivity::Running(pid));
+        state.instance_activity.lock().unwrap().insert(instance_id.to_string(), InstanceActivity::Running { pid, stopped: false });
         // Frontend gates its Stop control on this event — without it, a click
         // during the preparation phase would reach kill_instance before a PID
         // is recorded (the entry is still InstanceActivity::Preparing).
@@ -683,7 +683,12 @@ async fn spawn_and_drain(
         }
     }
 
-    emit_done(app, instance_id, exit_code);
+    // Windows ends a stopped game with an exit code of its own.
+    let stopped = matches!(
+        state.instance_activity.lock().unwrap().get(instance_id),
+        Some(InstanceActivity::Running { stopped: true, .. })
+    );
+    emit_done(app, instance_id, exit_code, exit_code != 0 && !stopped);
     info!("Instance {instance_id} exited with code {exit_code}");
     Ok(())
 }
@@ -740,14 +745,22 @@ pub async fn kill_instance(
 ) -> Result<(), Error> {
     // Only a spawned (Running) launch has a killable PID; a still-preparing or
     // being-deleted entry has none.
-    let pid = match state.instance_activity.lock().unwrap().get(&instance_id) {
-        Some(InstanceActivity::Running(pid)) => Some(*pid),
+    let set_stopped = |now: bool| match state.instance_activity.lock().unwrap().get_mut(&instance_id) {
+        Some(InstanceActivity::Running { pid, stopped }) => {
+            *stopped = now;
+            Some(*pid)
+        }
         _ => None,
     };
-    let Some(pid) = pid else {
+    // Before it ends, as its exit is handled at once.
+    let Some(pid) = set_stopped(true) else {
         return Err(Error::NotExists(format!("running instance '{instance_id}'")));
     };
-    kill_process_tree(pid).await
+    let killed = kill_process_tree(pid).await;
+    if killed.is_err() {
+        set_stopped(false);
+    }
+    killed
 }
 
 /// Terminate `pid` and, on Windows, everything it started.

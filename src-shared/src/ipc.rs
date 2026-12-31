@@ -31,7 +31,7 @@ pub struct LogLine {
     pub event: Option<LogEvent>,
     pub done: bool,
     pub error: Option<String>,
-    /// Whether the ended game gave an exit code other than 0, as after a crash.
+    /// Whether the game ended with an exit code other than 0, and not as the user stopped it.
     #[serde(default)]
     pub crashed: bool,
 }
