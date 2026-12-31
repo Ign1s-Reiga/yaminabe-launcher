@@ -499,9 +499,19 @@ fn FinishingTouches(instance_id: String, table: Table) -> impl IntoView {
                     <p class=note_class() style="margin: 0;">
                         {move || match failed.get() {
                             Some(why) => format!("It could not be installed. {why}"),
-                            None => "Once it is installed, you can choose an icon and write a description here.".to_string(),
+                            None => "Once it is installed, you can choose an icon and write a description here. Stay in \
+                                     the room until then, to be able to try again if it fails.".to_string(),
                         }}
                     </p>
+                    <Show when=move || failed.with(Option::is_some)>
+                        <Button
+                            variant=ButtonVariant::Primary
+                            style="margin-top: 16px;"
+                            on_click=Callback::new(move |_| table.call("retry_room", "It could not be tried again", ()))
+                        >
+                            "Try Again"
+                        </Button>
+                    </Show>
                 }
             >
                 {instances.with_untracked(find).map(|instance| (instance.description.clone(), instance)).map(|(description, instance)| view! {

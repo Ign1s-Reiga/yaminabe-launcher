@@ -6,7 +6,7 @@ use yaminabe_launcher_shared::datamodels::{InstanceMeta, Platform, Recipe, RoomS
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::EVT_ROOM;
 
-use crate::AppState;
+use crate::{AppState, InstanceActivity};
 use crate::commands::instance::{hold_off_sync, instance_meta_file};
 use crate::job::Job;
 use crate::json::{read_json, write_json};
@@ -48,11 +48,14 @@ fn enter(app: AppHandle, state: &AppState, room: Room) -> RoomView {
     view
 }
 
-/// The activity dock shows how it goes and ends.
+/// The activity dock shows how it goes and ends. Does nothing while it is under way.
 async fn install(app: AppHandle, id: String, table: Table) {
+    let Ok(busy) = app.state::<AppState>().claim_unchecked(&id, InstanceActivity::Upgrading) else { return };
     let name = table.recipe.name.clone();
     let job = Job { app: &app, id: &id, name: &name };
-    job.end(&yaminabe::install(job, table, &app.state::<AppState>()).await);
+    let installed = yaminabe::install(job, table, &app.state::<AppState>()).await;
+    drop(busy);
+    job.end(&installed);
 }
 
 /// Open a room on this computer for others to join.
@@ -84,6 +87,19 @@ pub async fn join_room(
 #[tauri::command]
 pub fn get_room(state: State<'_, AppState>) -> Option<RoomView> {
     state.room().ok().map(|room| room.view(&room.table()))
+}
+
+/// Install what the room has served again, after it failed.
+#[tauri::command]
+pub fn retry_room(app: AppHandle, state: State<'_, AppState>) -> Result<(), Error> {
+    let room = state.room()?;
+    let table = room.table();
+    let id = room.view(&table).instance_id;
+    if table.stage != RoomStage::Served || state.instance_dir(&id).is_ok() {
+        return Err(Error::Room("there is nothing to install again.".into()));
+    }
+    tauri::async_runtime::spawn(install(app, id, table));
+    Ok(())
 }
 
 /// The host leaving closes the room.
