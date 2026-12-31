@@ -119,11 +119,13 @@ pub fn set_room_recipe(recipe: Recipe, state: State<'_, AppState>) -> Result<(),
     state.room()?.set_recipe(recipe)
 }
 
-/// Draw the mods for all players, and serve them. CurseForge counts only if every
-/// player's launcher can download from it.
+/// Draw the mods of `recipe` for all players, and serve them. CurseForge counts only if
+/// every player's launcher can download from it.
 #[tauri::command]
-pub async fn start_room(state: State<'_, AppState>) -> Result<(), Error> {
+pub async fn start_room(recipe: Recipe, state: State<'_, AppState>) -> Result<(), Error> {
     let room = state.room()?;
+    // Again, as the page's last change may not have come yet.
+    room.set_recipe(recipe)?;
     let table = room.start()?;
     // Weak while it draws, so that leaving closes the room at once.
     let seat = Arc::downgrade(&room);
