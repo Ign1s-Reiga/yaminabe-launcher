@@ -3,6 +3,17 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.2.2 — 2027-01-01
+
+- Fixed: in 2.2.1, a copy that you deleted from Google Drive could come back from a
+  computer whose sync you had switched on but not used yet. Update all your computers.
+- Fixed: in 2.2.1, a deletion that broke off could leave files in Google Drive. A copy
+  is now deleted in one step.
+- Fixed: stopping the game could still show all hidden mods if Windows reported an error.
+- Fixed: a short problem at CurseForge made a yaminabe use only Modrinth, and blamed a
+  player's API key.
+- Fixed: leaving the Yaminabe page while a room opened could lead to a second room.
+
 ## 2.2.1 — 2027-01-01
 
 - Fixed: a yaminabe that failed to install was lost for that player. The room now has a
