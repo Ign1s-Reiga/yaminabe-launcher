@@ -33,8 +33,8 @@ pub struct SyncState {
     pub(super) publishing: Option<Revision>,
     #[serde(default)]
     pub(super) pack: PackState,
-    /// When the user last switched the sync on. A copy that was deleted before is then
-    /// uploaded again.
+    /// When the user switched the sync on, until the next sync that finds or makes a copy.
+    /// One that was deleted before is uploaded again.
     pub(super) switched_on_at: Option<i64>,
 }
 

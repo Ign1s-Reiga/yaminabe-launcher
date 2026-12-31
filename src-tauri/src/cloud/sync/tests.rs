@@ -420,6 +420,28 @@ async fn a_sync_switched_on_after_the_deletion_stays_on() {
 }
 
 #[tokio::test]
+async fn a_clock_that_is_ahead_brings_no_deleted_copy_back() {
+    let fake = FakeDrive::start().await;
+    let (desktop, laptop) = in_step("clock-ahead", &fake).await;
+    let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+    let switch_on_ahead = |computer: &Computer| {
+        let mut state = SyncState::load(&computer.0).unwrap();
+        state.enabled = Some(true);
+        state.switched_on_at = Some(now_ms() + 3_600_000);
+        state.save(&computer.0).unwrap();
+    };
+    // One finds the copy that is there, the other makes a new one.
+    switch_on_ahead(&desktop);
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+    cloud.delete_instance("1", "LAPTOP").await.unwrap();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Removed);
+    switch_on_ahead(&laptop);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Removed);
+}
+
+#[tokio::test]
 async fn a_revision_of_another_cloud_does_not_count() {
     let (before, now) = (FakeDrive::start().await, FakeDrive::start().await);
     let (desktop, laptop) = in_step("other-cloud", &before).await;
