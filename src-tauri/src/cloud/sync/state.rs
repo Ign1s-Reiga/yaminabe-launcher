@@ -98,6 +98,21 @@ impl SyncState {
         self.enabled.unwrap_or(sync_all)
     }
 
+    /// No longer sync the instance, whose copy in the cloud was deleted. Switched on
+    /// again, it is uploaded as if for the first time.
+    pub(super) fn stop(&mut self) {
+        self.enabled = Some(false);
+        self.synced = None;
+        self.publishing = None;
+    }
+
+    /// As [`Self::stop`], for the instance in `dir`.
+    pub fn stop_in(dir: &Path) -> Result<(), Error> {
+        let mut state = Self::load(dir)?;
+        state.stop();
+        state.save(dir)
+    }
+
     /// Whether the cloud with the ID `cloud` has `there`, a newer revision. What
     /// changed here is not looked for, as that takes long.
     pub fn is_behind(&self, cloud: &str, there: &CloudInstance) -> bool {

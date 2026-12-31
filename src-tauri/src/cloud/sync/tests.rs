@@ -368,6 +368,30 @@ async fn a_deleted_cloud_copy_is_uploaded_again() {
 
 /// As after 1.7.5 moved the cloud's files, where the old numbers mean nothing.
 #[tokio::test]
+async fn a_copy_deleted_with_the_launcher_stays_deleted() {
+    let fake = FakeDrive::start().await;
+    let (desktop, laptop) = in_step("removed", &fake).await;
+    let enabled = |computer: &Computer| SyncState::settings(&computer.0, true, &[]).unwrap().enabled;
+    let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+    SyncState::stop_in(&desktop.0).unwrap();
+    assert!(!enabled(&desktop));
+
+    laptop.write("saves/World/level.dat", "day 2");
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Removed);
+    assert!(!enabled(&laptop));
+    assert!(cloud.newest("1").await.unwrap().is_empty());
+    assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 2", "its files stay");
+
+    // Switched on again by the user.
+    SyncState::save_settings(&desktop.0, Some(true), None).unwrap();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+    SyncState::save_settings(&laptop.0, Some(true), None).unwrap();
+    assert!(matches!(laptop.sync(&fake).await, SyncOutcome::Conflict(_)), "asks before it replaces anything");
+}
+
+#[tokio::test]
 async fn a_revision_of_another_cloud_does_not_count() {
     let (before, now) = (FakeDrive::start().await, FakeDrive::start().await);
     let (desktop, laptop) = in_step("other-cloud", &before).await;
