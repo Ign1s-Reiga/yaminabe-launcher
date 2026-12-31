@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.2.3 — 2027-01-01
+
+- Fixed: a copy that you deleted from Google Drive could come back from another computer
+  if the connection broke during the deletion, or if that computer's clock was ahead.
+- Fixed: a yaminabe could not be drawn while CurseForge was down. It now uses Modrinth
+  alone then.
+- Fixed: if the game could not be stopped and crashed later, that did not count as a
+  crash.
+
 ## 2.2.2 — 2027-01-01
 
 - Fixed: in 2.2.1, a copy that you deleted from Google Drive could come back from a
