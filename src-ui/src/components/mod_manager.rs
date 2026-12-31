@@ -8,7 +8,7 @@ use bamboo_css_macro::css;
 use leptos::control_flow::Show;
 use leptos::prelude::*;
 use leptos::{IntoView, component, view, web_sys};
-use phosphor_leptos::WARNING;
+use phosphor_leptos::{EYE_SLASH, Icon, IconWeight, WARNING};
 use std::collections::HashSet;
 use wasm_bindgen::JsCast;
 use yaminabe_launcher_shared::datamodels::{
@@ -25,6 +25,9 @@ pub fn ModManager(
     game_version: String,
     mod_loader: ModLoader,
     #[prop(optional)] read_only: bool,
+    /// The files of mods to keep secret until the user asks for one, or for all with `None`.
+    #[prop(optional, into)] hidden: Signal<Vec<String>>,
+    #[prop(optional)] on_reveal: Option<Callback<Option<String>>>,
 ) -> impl IntoView {
     let instance_id = StoredValue::new(instance_id);
     let game_version = StoredValue::new(game_version);
@@ -140,12 +143,23 @@ pub fn ModManager(
 
         <div class=header>
             <span class=hint>
-                {if read_only {
+                {move || if read_only {
                     "Mods installed by this modpack."
+                } else if !hidden.with(Vec::is_empty) {
+                    "Click a hidden mod to see what it is."
                 } else {
                     "Add mods, or enable and disable them."
                 }}
             </span>
+            <Show when=move || !hidden.with(Vec::is_empty)>
+                <Button
+                    variant=ButtonVariant::Secondary
+                    style="margin-left: auto;"
+                    on_click=Callback::new(move |_| if let Some(reveal) = on_reveal { reveal.run(None) })
+                >
+                    "Show All"
+                </Button>
+            </Show>
             {(!read_only).then(move || view! {
                 <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| show_add.set(true))>
                     "Add mod"
@@ -158,33 +172,42 @@ pub fn ModManager(
                 None => view! { <p class=empty>"Loading…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class=empty>{format!("The mods could not be loaded. {e}")}</p> }.into_any(),
                 Some(Ok(list)) if list.is_empty() => view! { <p class=empty>"No mods installed."</p> }.into_any(),
-                Some(Ok(list)) => list.into_iter().map(|m| {
-                    let name = m.display_name().to_string();
-                    let switch_label = name.clone();
-                    let icon = m.icon_url.clone();
-                    let file_for_toggle = m.file_name.clone();
-                    let state = m.state;
-                    let name_style = if state == ModState::Enabled { "" } else { "opacity: 0.5;" };
-                    view! {
-                        <div class=row>
-                            <span class=mod_icon>
-                                {icon.map(|url| view! { <img src=url alt="" /> })}
-                            </span>
-                            <span class=mod_name style=name_style>{name}</span>
-                            <span class=mod_size>{format_size(m.size)}</span>
-                            {(!read_only).then(move || match state {
-                                ModState::DownloadFailed => view! {
-                                    <span class=mod_size style="color: #d4a017;">"Download failed"</span>
-                                }.into_any(),
-                                _ => view! {
-                                    <Switch
-                                        checked=Signal::derive(move || state == ModState::Enabled)
-                                        on_change=Callback::new(move |_| on_toggle(file_for_toggle.clone()))
-                                        label=switch_label
-                                    />
-                                }.into_any(),
-                            })}
-                        </div>
+                Some(Ok(list)) => list.into_iter().enumerate().map(|(i, m)| {
+                    let file = m.file_name.clone();
+                    let is_secret = Memo::new(move |_| hidden.with(|hidden| hidden.contains(&file)));
+                    move || {
+                        if is_secret.get() {
+                            let file = m.file_name.clone();
+                            let show = Callback::new(move |()| if let Some(reveal) = on_reveal { reveal.run(Some(file.clone())) });
+                            return view! { <SecretMod place=i on_show=show /> }.into_any();
+                        }
+                        let name = m.display_name().to_string();
+                        let switch_label = name.clone();
+                        let icon = m.icon_url.clone();
+                        let file_for_toggle = m.file_name.clone();
+                        let state = m.state;
+                        let name_style = if state == ModState::Enabled { "" } else { "opacity: 0.5;" };
+                        view! {
+                            <div class=row>
+                                <span class=mod_icon>
+                                    {icon.map(|url| view! { <img src=url alt="" /> })}
+                                </span>
+                                <span class=mod_name style=name_style>{name}</span>
+                                <span class=mod_size>{format_size(m.size)}</span>
+                                {(!read_only).then(move || match state {
+                                    ModState::DownloadFailed => view! {
+                                        <span class=mod_size style="color: #d4a017;">"Download failed"</span>
+                                    }.into_any(),
+                                    _ => view! {
+                                        <Switch
+                                            checked=Signal::derive(move || state == ModState::Enabled)
+                                            on_change=Callback::new(move |_| on_toggle(file_for_toggle.clone()))
+                                            label=switch_label
+                                        />
+                                    }.into_any(),
+                                })}
+                            </div>
+                        }.into_any()
                     }
                 }).collect_view().into_any(),
             }}
@@ -199,6 +222,54 @@ pub fn ModManager(
                 on_close=Callback::new(move |_: ()| show_add.set(false))
             />
         </Show>
+    }
+}
+
+/// A mod of the list that is still a secret, until it is clicked. Nothing here tells of
+/// it: also the bars' widths only go by its `place` in the list.
+#[component]
+fn SecretMod(place: usize, on_show: Callback<()>) -> impl IntoView {
+    let row = css! {
+        position: relative;
+        display: grid;
+        grid-template-columns: 28px 1fr auto;
+        align-items: center;
+        gap: 12px;
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 50px;
+        padding: 10px 14px;
+        border: 1px solid var(--secondary-color);
+        border-radius: 8px;
+        background: none;
+        color: inherit;
+        font: inherit;
+        overflow: hidden;
+        cursor: pointer;
+    };
+    let ink = css! {
+        display: block;
+        height: 16px;
+        border-radius: 5px;
+        background-color: black;
+    };
+    let veil = css! {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background-color: rgb(128 132 138 / 0.22);
+        transition: background-color 0.15s ease;
+        button:is(:hover, :focus-visible) > & { background-color: rgb(128 132 138 / 0.1); }
+    };
+    let name = format!("width: {}px;", 110 + place * 67 % 130);
+    view! {
+        <button type="button" class=row title="Show this mod" aria-label="Show this mod" on:click=move |_| on_show.run(())>
+            <span class=ink style="width: 28px; height: 28px;"></span>
+            <span class=ink style=name></span>
+            <span class=ink style="width: 52px;"></span>
+            <span class=veil><Icon icon=EYE_SLASH size="22px" weight=IconWeight::Bold /></span>
+        </button>
     }
 }
 

@@ -69,6 +69,16 @@ pub fn StepMethod(
                         <span class=option_desc>"Set up an instance from scratch."</span>
                     </div>
                 </div>
+                <div
+                    class=move || cx!(option_card, if selected_method.get() == Some(2) { option_selected } else { "" })
+                    on:click=move |_| selected_method.set(Some(2))
+                >
+                    <span class=option_icon>"🍲"</span>
+                    <div class=option_info>
+                        <span class=option_title>"Yaminabe"</span>
+                        <span class=option_desc>"Make a modpack of random mods with other players."</span>
+                    </div>
+                </div>
             </div>
         </ModalBody>
         <ModalFooter>

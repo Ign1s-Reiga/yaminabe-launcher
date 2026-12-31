@@ -11,6 +11,7 @@ use crate::pages::{
     settings::SettingsPage,
     instance_detail::InstanceDetailPage,
     play::PlayPage,
+    yaminabe::{YaminabePage, announce_served},
 };
 use crate::accounts::Accounts;
 use crate::components::account_switcher::AccountSwitcher;
@@ -28,9 +29,9 @@ use phosphor_leptos::{
     Icon, IconData, IconWeight, BOOKS, GEAR_SIX, HOUSE, MAGNIFYING_GLASS, PLAY, WARNING,
 };
 use yaminabe_launcher_shared::datamodels::{
-    AppSettings, InstanceList, InstanceMeta, LaunchMode, ModProjectInfo, SkippedInstance,
+    AppSettings, InstanceList, InstanceMeta, LaunchMode, ModProjectInfo, RoomStage, RoomView, SkippedInstance,
 };
-use yaminabe_launcher_shared::ipc::{LogLine, EVT_INSTALL_PROGRESS, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
+use yaminabe_launcher_shared::ipc::{LogLine, EVT_INSTALL_PROGRESS, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED, EVT_ROOM};
 
 styled!(MainViewWrapper, div, {
     height: 100vh;
@@ -159,6 +160,15 @@ pub fn App() -> impl IntoView {
         }
     });
 
+    let was_served = StoredValue::new(false);
+    ipc::on_event::<RoomView, _>(EVT_ROOM, move |room| {
+        let served = room.stage == RoomStage::Served;
+        if served && !was_served.get_value() {
+            announce_served(toasts);
+        }
+        was_served.set_value(served);
+    });
+
     ipc::on_event::<LogLine, _>(EVT_INSTANCE_LOG, move |msg| {
         let log = running_registry.with_untracked(|list| {
             list.iter().find(|r| r.id == msg.instance_id).map(|r| r.log.clone())
@@ -170,6 +180,7 @@ pub fn App() -> impl IntoView {
         if msg.done {
             running_registry.update(|list| {
                 if let Some(r) = list.iter_mut().find(|r| r.id == msg.instance_id) {
+                    r.crashed = msg.crashed;
                     r.status = match msg.error {
                         Some(e) => RunStatus::Errored(e),
                         None => RunStatus::Stopped,
@@ -200,6 +211,7 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("library/:id") view=InstanceDetailPage />
                         <Route path=path!("library/:id/play") view=PlayPage />
                         <Route path=path!("search") view=SearchPage />
+                        <Route path=path!("yaminabe") view=YaminabePage />
                         <Route path=path!("settings") view=SettingsPage />
                     </Routes>
                 </MainView>

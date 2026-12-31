@@ -1,15 +1,17 @@
+use crate::components::instance_icon::InstanceIconPicker;
 use crate::components::instance_sync::{InstanceSync, InstanceSyncSection, SyncNowButton};
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::pack_backup::PackBackupSection;
+use crate::components::pot::PotShares;
 use crate::components::sandbox::SandboxSection;
 use crate::components::pack_description::PackDescription;
-use crate::components::activity_dock::RunningRegistry;
+use crate::components::activity_dock::{RunStatus, RunningRegistry};
 use crate::components::card::managed_notice_card::ManagedNoticeCard;
 use crate::components::modal::upgrade_modal::UpgradeModpackModal;
 use crate::signal_ext::VecSignalExt;
 use crate::components::settings::{SaveState, SettingsProp, SettingsSection};
-use crate::components::ui::{Button, ButtonSize, ButtonVariant, SelectInput, SliderInput, TabBar, Textarea, input_class};
+use crate::components::ui::{Button, ButtonSize, ButtonVariant, SelectInput, SliderInput, TabBar, Textarea, Toasts, input_class};
 use crate::ipc;
 use bamboo_css_macro::css;
 use leptos::control_flow::Show;
@@ -18,6 +20,7 @@ use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use leptos_router::hooks::{use_navigate, use_params, use_query_map};
 use leptos_router::params::Params;
+use phosphor_leptos::WARNING;
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{DownloadSource, InstanceMeta, JavaInstall, LaunchMode, ModLoader};
 
@@ -31,13 +34,20 @@ struct InstanceParams {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevealArgs {
+    id: String,
+    file_name: Option<String>,
+}
+
+#[derive(Serialize)]
 struct SourceArgs {
     source: DownloadSource,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SaveInstanceSettingsArgs {
+pub struct SaveInstanceSettingsArgs {
     id: String,
     ram_mb: u32,
     jvm_args: String,
@@ -48,6 +58,18 @@ struct SaveInstanceSettingsArgs {
 }
 
 impl SaveInstanceSettingsArgs {
+    pub fn of(meta: &InstanceMeta) -> Self {
+        Self {
+            id: meta.id.clone(),
+            ram_mb: meta.ram_mb,
+            jvm_args: meta.jvm_args.clone(),
+            jre_path: meta.jre_path.clone(),
+            description: meta.description.clone(),
+            window_width: meta.window_width,
+            window_height: meta.window_height,
+        }
+    }
+
     /// Copy the saved fields onto the instance they were saved for.
     fn apply(&self, meta: &mut InstanceMeta) {
         meta.ram_mb = self.ram_mb;
@@ -104,14 +126,41 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     let meta_text = format!("MC {}  ·  {}  ·  {}", instance.game_version, instance.mod_loader, category_label);
 
     let instance_id = StoredValue::new(instance.id.clone());
+    let instances_ctx = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     let dropdown_open: RwSignal<bool> = RwSignal::new(false);
     let launch_mode: RwSignal<LaunchMode> = RwSignal::new(LaunchMode::Online);
 
     // Whether this instance is currently running, so the Play button can show
     // "Running" and refuse to launch a second copy.
     let registry = use_context::<RunningRegistry>().expect("running registry");
+    let toasts = use_context::<Toasts>().expect("toasts context");
     let is_running = Signal::derive(move || {
         instance_id.with_value(|id| registry.map_by_id(id, |r| r.status.is_active())).unwrap_or(false)
+    });
+
+    // A yaminabe's secret mods. After a failed launch all show, to see what failed.
+    let secret = RwSignal::new(instance.hidden_mods.clone());
+    let hidden_mods = Memo::new(move |_| {
+        let failed = instance_id.with_value(|id| {
+            registry.map_by_id(id, |r| r.crashed || matches!(r.status, RunStatus::Errored(_)))
+        });
+        if failed == Some(true) { Vec::new() } else { secret.get() }
+    });
+    let on_reveal = Callback::new(move |file_name: Option<String>| {
+        leptos::task::spawn_local(async move {
+            let args = RevealArgs { id: instance_id.get_value(), file_name: file_name.clone() };
+            if let Err(e) = ipc::call::<_, ()>("reveal_mods", args).await {
+                toasts.push(WARNING, "The mod stays hidden".to_string(), vec![e]);
+                return;
+            }
+            let is_hidden = |hidden: &String| file_name.as_ref().is_some_and(|shown| shown != hidden);
+            secret.try_update(|list| list.retain(is_hidden));
+            // Untracked for the same reason as after a save of the settings.
+            instances_ctx.update_untracked(|list| {
+                let ours = list.iter_mut().find(|meta| instance_id.try_with_value(|id| *id == meta.id) == Some(true));
+                if let Some(meta) = ours { meta.hidden_mods.retain(is_hidden); }
+            });
+        });
     });
 
     let sync = InstanceSync::new(instance.id.clone());
@@ -129,8 +178,8 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
         })
     });
 
+    let players = StoredValue::new(instance.players.clone());
     let description_sig = RwSignal::new(instance.description.clone());
-    let instances_ctx = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     // What the Settings form starts from. Switching tabs rebuilds the form, so a
     // save updates it, or the next save would write the old values back.
     let saved = StoredValue::new(instance.clone());
@@ -220,6 +269,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
 
         // ── Description tab ───────────────────────────────────────────────────
         <Show when=move || active_tab.get() == "Description">
+            {(!players.with_value(Vec::is_empty)).then(|| view! { <PotShares players=players.get_value() /> })}
             {move || {
                 let desc = description_sig.get();
                 if !desc.is_empty() {
@@ -260,6 +310,8 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                         instance_id=instance_id.get_value()
                         game_version=mods_game_version.get_value()
                         mod_loader=mods_loader.get_value()
+                        hidden=hidden_mods
+                        on_reveal=on_reveal
                     />
                 }.into_any()
             }}
@@ -340,6 +392,12 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                 </SettingsSection>
 
                 <SettingsSection id="about" heading="About" save_state=save_state>
+                    // A modpack brings its own.
+                    {(!saved.with_value(|meta| meta.origin.is_managed())).then(|| view! {
+                        <SettingsProp label="Icon" hint="The picture on this instance's card. It is saved at once.">
+                            <InstanceIconPicker instance=saved.get_value() />
+                        </SettingsProp>
+                    })}
                     <SettingsProp
                         label="Description"
                         hint="Optional notes or description for this instance."

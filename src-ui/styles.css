@@ -63,3 +63,47 @@ p {
     0%, 100% { opacity: 1; }
     50%       { opacity: 0.3; }
 }
+
+@keyframes slide-from-right {
+    from { transform: translateX(100vw); }
+}
+@keyframes slide-from-left {
+    from { transform: translateX(-100vw); }
+}
+@keyframes slide-to-right {
+    to { transform: translateX(100vw); }
+}
+@keyframes slide-to-left {
+    to { transform: translateX(-100vw); }
+}
+@keyframes pot-steam {
+    0% { opacity: 0; transform: translateY(14px); }
+    50% { opacity: 0.22; }
+    100% { opacity: 0; transform: translateY(-14px); }
+}
+@keyframes pot-flame {
+    from { transform: scaleY(0.7); }
+    to { transform: scaleY(1.1); }
+}
+@keyframes pot-bob {
+    from { transform: translateY(-2px); }
+    to { transform: translateY(3px); }
+}
+@keyframes pot-drop {
+    from { opacity: 0; transform: translateY(-130px) rotate(-90deg); }
+    40% { opacity: 1; }
+}
+@keyframes pot-lid {
+    from { opacity: 0; transform: translateY(-120px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    @keyframes pot-steam { from, to { opacity: 0.15; } }
+    @keyframes pot-flame { from, to { transform: none; } }
+    @keyframes pot-bob { from, to { transform: none; } }
+    @keyframes pot-drop { from { opacity: 0; } }
+    @keyframes pot-lid { from { opacity: 0; } }
+    @keyframes slide-from-right { from { opacity: 0; } }
+    @keyframes slide-from-left { from { opacity: 0; } }
+    @keyframes slide-to-right { to { opacity: 0; } }
+    @keyframes slide-to-left { to { opacity: 0; } }
+}

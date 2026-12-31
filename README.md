@@ -11,15 +11,22 @@
 running Minecraft modpack instances. *Yaminabe* (闇鍋, "dark hot pot") is a
 Japanese party game in which everyone drops a random ingredient into a shared
 pot in the dark — nobody knows what the result will taste like. The launcher
-brings that same sense of surprise to modpacks: its headline goal is to assemble
-modpacks from a random mix of mods.
+brings that same sense of surprise to modpacks: it assembles them from a random
+mix of mods.
 
-Today it is a fully functional instance launcher — the foundation the
-random-modpack feature is built on. It is a desktop app powered by
+It is also a full instance launcher. It is a desktop app powered by
 [Tauri 2](https://tauri.app/) with a Rust backend and a
 [Leptos](https://leptos.dev/) (WebAssembly, client-side) frontend.
 
 ## Features
+
+### Yaminabe
+- Two or more players meet in a room that one of them opens. Each throws in as many
+  random mods from Modrinth and CurseForge as they like, and all get the same modpack.
+- The host's filters count for everyone: minimum downloads, kinds of mods, words in
+  their names, and the most mods per player.
+- The mods stay secret until you ask for them, or the game crashes or cannot start.
+- See [docs/yaminabe.md](docs/yaminabe.md) for how players connect.
 
 ### Instances
 - Create and manage multiple instances through a guided three-step wizard
@@ -67,11 +74,9 @@ random-modpack feature is built on. It is a desktop app powered by
 
 ## Roadmap
 
-The defining *yaminabe* features are still simmering:
-
-- [ ] Generate a modpack from a random assortment of mods.
-- [ ] Configure how many mods are thrown into a generated pack.
-- [ ] Filter the mod pool by category (e.g. API & Library, Technology, Magic).
+- [x] Generate a modpack from a random assortment of mods.
+- [x] Configure how many mods are thrown into a generated pack.
+- [x] Filter the mod pool by category (e.g. API & Library, Technology, Magic).
 
 ## Installation
 

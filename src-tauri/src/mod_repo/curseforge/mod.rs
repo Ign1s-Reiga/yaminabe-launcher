@@ -8,5 +8,8 @@ mod api;
 mod install;
 mod manifest;
 
-pub use api::{list_project_files, project_description, project_file_page_url, search_projects};
+pub use api::{
+    list_mod_builds, list_project_files, project_description, project_file_page_url, search_projects,
+};
+pub(super) use api::resolve_project_files;
 pub use install::CurseForge;

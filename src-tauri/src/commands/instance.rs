@@ -5,7 +5,8 @@ use std::sync::{MutexGuard, Once};
 use std::time::Duration;
 use base64::Engine;
 use log::{info, warn};
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 use yaminabe_launcher_shared::datamodels::{
     DownloadSource, InstanceList, InstanceMeta, ModListEntry, ModState, ProjectFileTarget,
     SandboxSettings, SkippedInstance, clean_domain,
@@ -632,6 +633,43 @@ pub async fn save_instance_icon(id: &str, url: &str, state: &State<'_, AppState>
     download_resource(&state.http_client, url, "", dest).await
 }
 
+/// Let the user choose a picture as the instance's icon, and keep a copy of it. Returns it
+/// as `get_instance_icon` does, or `None` if the user chose none.
+#[tauri::command]
+pub async fn pick_instance_icon(id: String, app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, Error> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let dialog = app.dialog().file().add_filter("Picture", &ICON_TYPES.map(|(ext, _)| ext));
+    dialog.pick_file(move |file| { tx.send(file.and_then(|file| file.into_path().ok())).ok(); });
+    let Some(picture) = rx.await.ok().flatten() else { return Ok(None) };
+    {
+        let _no_sync = hold_off_sync(&state, &id)?;
+        replace_icon(&state.instance_dir(&id)?.join(LAUNCHER_DIR), &picture)?;
+    }
+    get_instance_icon(id, state).await
+}
+
+/// Make a copy of `picture` the only icon in `launcher_dir`.
+fn replace_icon(launcher_dir: &Path, picture: &Path) -> Result<(), Error> {
+    const MAX_SIZE: u64 = 8 << 20;
+    let ext = picture.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if !ICON_TYPES.iter().any(|(known, _)| *known == ext) {
+        return Err(Error::Unsupported("this type of picture. Choose a PNG, JPEG, WebP or GIF".into()));
+    }
+    if std::fs::metadata(picture)?.len() > MAX_SIZE {
+        return Err(Error::Invalid("the picture is larger than 8 MB. Choose a smaller one".into()));
+    }
+    // Copied under another name first, as `picture` can be the icon that is replaced.
+    let copy = launcher_dir.join("new-icon");
+    std::fs::copy(picture, &copy)?;
+    for (known, _) in ICON_TYPES.iter().filter(|(known, _)| *known != ext) {
+        match std::fs::remove_file(launcher_dir.join(format!("icon.{known}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(std::fs::rename(copy, launcher_dir.join(format!("icon.{ext}")))?)
+}
+
 /// The instance's icon as a `data:` URL, or `None` for one without: created by
 /// hand, installed from a file, or installed before icons were kept.
 #[tauri::command]
@@ -1053,7 +1091,25 @@ mod scan_tests {
 
 #[cfg(test)]
 mod icon_tests {
-    use super::icon_extension;
+    use super::{icon_extension, replace_icon};
+
+    #[test]
+    fn a_chosen_picture_replaces_the_icon_of_another_type() {
+        let dir = std::env::temp_dir().join(format!("yaminabe-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("icon.png"), "old").unwrap();
+        std::fs::write(dir.join("Photo.JPG"), "new").unwrap();
+        std::fs::write(dir.join("page.svg"), "bad").unwrap();
+        replace_icon(&dir, &dir.join("page.svg")).unwrap_err();
+        assert!(dir.join("icon.png").exists());
+        replace_icon(&dir, &dir.join("Photo.JPG")).unwrap();
+        assert!(!dir.join("icon.png").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("icon.jpg")).unwrap(), "new");
+        // The icon itself, chosen again.
+        replace_icon(&dir, &dir.join("icon.jpg")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("icon.jpg")).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn icon_extension_reads_the_url_path() {

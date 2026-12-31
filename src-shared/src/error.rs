@@ -66,6 +66,9 @@ pub enum Error {
     /// Checking for, downloading or installing a launcher update.
     #[error("Update failed: {0}")]
     Update(String),
+    /// A yaminabe room cannot be opened, joined or served.
+    #[error("Yaminabe: {0}")]
+    Room(String),
 }
 
 /// What went wrong with a file, saying what to do when Windows reports that a
