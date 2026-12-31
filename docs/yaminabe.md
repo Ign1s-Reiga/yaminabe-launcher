@@ -2,8 +2,9 @@
 
 Two or more players make one modpack out of random mods.
 
-1. One player opens a room on the Yaminabe page and sends the invite code to the others.
-2. The others join with the code. Each player sets how many random mods they throw in.
+1. All players press "Create New Instance" in the library and choose Yaminabe.
+2. One player opens a room and sends the invite code to the others, who join with it.
+   Each player sets how many random mods they throw in.
 3. The host starts. The host's launcher draws the mods, and all launchers install them.
 
 ## How players connect

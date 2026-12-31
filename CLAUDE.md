@@ -176,6 +176,7 @@ src-ui/src/
 │   ├── pack_backup.rs       # Instance settings: put back what a modpack upgrade replaced
 │   ├── pack_description.rs  # Description tab: the modpack's page from its site
 │   ├── sandbox.rs           # Sandbox switches of all instances and of one, network level, own domains
+│   ├── pot.rs               # `Pot`: a yaminabe room's drawing, a piece for each mod thrown in
 │   ├── recipe_form.rs       # A yaminabe's settings: version, loader, filters
 │   ├── pagination.rs        # Numeric pager with first/last/current ± 1 visible,
 │   │                        # ellipsis gaps elsewhere

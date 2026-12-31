@@ -218,22 +218,28 @@ pub fn RecipeForm(recipe: RwSignal<Recipe>) -> impl IntoView {
 #[component]
 pub fn RecipeSummary(recipe: Recipe) -> impl IntoView {
     let list = css! {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 18px 24px;
         margin: 0;
-        padding-left: 20px;
-        font-size: 0.88rem;
-        line-height: 1.8;
+        & dt { margin-bottom: 2px; font-size: 0.8rem; opacity: 0.7; }
+        & dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
     };
     let min = MIN_DOWNLOADS.iter().find(|(min, _)| *min == recipe.min_downloads).map(|(_, label)| label.to_string());
     let kinds: Vec<&str> = recipe.left_out.iter().map(|kind| kind.label()).collect();
+    let or_nothing = |list: String| if list.is_empty() { "Nothing".to_string() } else { list };
+    let facts = [
+        ("Instance name", recipe.name),
+        ("Minecraft", recipe.game_version),
+        ("Mod loader", format!("{} {}", recipe.mod_loader, recipe.mod_loader_version)),
+        ("Minimum downloads", min.unwrap_or_else(|| recipe.min_downloads.to_string())),
+        ("Most mods per player", recipe.max_each.to_string()),
+        ("Kinds left out", or_nothing(kinds.join(", "))),
+        ("Left out by name", or_nothing(recipe.banned.join(", "))),
+    ];
     view! {
-        <ul class=list>
-            <li>{format!("Minecraft {}, {} {}", recipe.game_version, recipe.mod_loader, recipe.mod_loader_version)}</li>
-            <li>{format!("Minimum downloads: {}", min.unwrap_or_else(|| recipe.min_downloads.to_string()))}</li>
-            {(!kinds.is_empty()).then(|| view! { <li>{format!("Left out: {}", kinds.join(", "))}</li> })}
-            {(!recipe.banned.is_empty()).then(|| view! {
-                <li>{format!("Left out by name: {}", recipe.banned.join(", "))}</li>
-            })}
-            <li>{format!("At most {} mods per player", recipe.max_each)}</li>
-        </ul>
+        <dl class=list>
+            {facts.map(|(name, value)| view! { <div><dt>{name}</dt><dd>{value}</dd></div> }).collect_view()}
+        </dl>
     }
 }

@@ -11,7 +11,7 @@ use crate::pages::{
     settings::SettingsPage,
     instance_detail::InstanceDetailPage,
     play::PlayPage,
-    yaminabe::YaminabePage,
+    yaminabe::{YaminabePage, announce_served},
 };
 use crate::accounts::Accounts;
 use crate::components::account_switcher::AccountSwitcher;
@@ -26,12 +26,12 @@ use leptos_router::components::{Route, Router, Routes};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
 use phosphor_leptos::{
-    Icon, IconData, IconWeight, BOOKS, COOKING_POT, GEAR_SIX, HOUSE, MAGNIFYING_GLASS, PLAY, WARNING,
+    Icon, IconData, IconWeight, BOOKS, GEAR_SIX, HOUSE, MAGNIFYING_GLASS, PLAY, WARNING,
 };
 use yaminabe_launcher_shared::datamodels::{
-    AppSettings, InstanceList, InstanceMeta, LaunchMode, ModProjectInfo, SkippedInstance,
+    AppSettings, InstanceList, InstanceMeta, LaunchMode, ModProjectInfo, RoomStage, RoomView, SkippedInstance,
 };
-use yaminabe_launcher_shared::ipc::{LogLine, EVT_INSTALL_PROGRESS, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
+use yaminabe_launcher_shared::ipc::{LogLine, EVT_INSTALL_PROGRESS, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED, EVT_ROOM};
 
 styled!(MainViewWrapper, div, {
     height: 100vh;
@@ -160,6 +160,15 @@ pub fn App() -> impl IntoView {
         }
     });
 
+    let was_served = StoredValue::new(false);
+    ipc::on_event::<RoomView, _>(EVT_ROOM, move |room| {
+        let served = room.stage == RoomStage::Served;
+        if served && !was_served.get_value() {
+            announce_served(toasts);
+        }
+        was_served.set_value(served);
+    });
+
     ipc::on_event::<LogLine, _>(EVT_INSTANCE_LOG, move |msg| {
         let log = running_registry.with_untracked(|list| {
             list.iter().find(|r| r.id == msg.instance_id).map(|r| r.log.clone())
@@ -211,7 +220,6 @@ pub fn App() -> impl IntoView {
                     <NavigationButton href="/" icon=HOUSE label="Home"/>
                     <InstantPlayButton last_played=last_played instances=instances />
                     <NavigationButton href="/search" icon=MAGNIFYING_GLASS label="Search"/>
-                    <NavigationButton href="/yaminabe" icon=COOKING_POT label="Yaminabe"/>
                     <NavigationButton href="/settings" icon=GEAR_SIX label="Settings" badge=update_offered/>
                     <AccountSwitcher />
                 </MainViewNavbar>

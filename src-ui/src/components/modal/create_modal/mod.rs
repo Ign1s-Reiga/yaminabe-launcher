@@ -12,6 +12,7 @@ use bamboo_css_macro::css;
 use leptos::control_flow::Show;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
+use leptos_router::hooks::use_navigate;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -168,6 +169,21 @@ pub fn CreateInstanceModal(
         state.selected_modloader_version.set(String::new());
     };
 
+    let navigate = use_navigate();
+    let on_method = Callback::new(move |_: ()| {
+        if selected_method.get_untracked() != Some(2) {
+            modal_step.set(2);
+            return;
+        }
+        // A yaminabe has its own page. Deferred for the reason given in `on_create`.
+        let navigate = navigate.clone();
+        leptos::task::spawn_local(async move {
+            show.set(false);
+            reset();
+            navigate("/yaminabe", Default::default());
+        });
+    });
+
     // Step 3 Create handler: close modal, notify parent of pending tile, run
     // the IPC, notify parent again on success.
     // Installing from a zip runs on the same job stream as a search-page
@@ -233,7 +249,7 @@ pub fn CreateInstanceModal(
                     <Show when=move || modal_step.get() == 1 fallback=|| ()>
                         <step_method::StepMethod
                             selected_method=selected_method
-                            on_next=Callback::new(move |_: ()| modal_step.set(2))
+                            on_next=on_method
                             on_cancel=Callback::new(move |_: ()| show_cancel_dialog.set(true))
                         />
                     </Show>
