@@ -3,6 +3,22 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.2.1 — 2027-01-01
+
+- Fixed: a yaminabe that failed to install was lost for that player. The room now has a
+  "Try Again" button.
+- Fixed: a yaminabe could have a name that Windows does not allow, and then failed for
+  everyone after the mods were drawn.
+- Fixed: a yaminabe could start with older settings than the ones on the screen.
+- Fixed: stopping the game with Stop showed all hidden mods.
+- Fixed: one player's wrong or expired CurseForge API key made a yaminabe fail. The mods
+  then come only from Modrinth.
+- Fixed: a yaminabe for Quilt left out all mods that need Fabric API.
+- Fixed: Cloud Sync switched itself off again when you turned it on after the copy in
+  Google Drive was deleted on another computer.
+- Fixed: a copy in Google Drive could come back if the connection broke while you
+  deleted it. Delete it again to finish.
+
 ## 2.2.0 — 2026-12-31
 
 - New: **Yaminabe**. Two or more players each throw random mods into one pot, and all
