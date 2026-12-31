@@ -14,7 +14,8 @@ use yaminabe_launcher_shared::datamodels::{
 };
 use yaminabe_launcher_shared::error::Error;
 
-use crate::commands::instance::new_instance_id;
+use crate::archive::is_plain_name;
+use crate::commands::instance::{is_bare_file_name, new_instance_id};
 
 /// Raised when launchers of different versions could not understand each other.
 const PROTOCOL: u32 = 1;
@@ -122,7 +123,8 @@ fn checked(mut recipe: Recipe) -> Result<Recipe, Error> {
         return Err(Error::Room("mods need a mod loader.".into()));
     }
     recipe.name = recipe.name.trim().to_string();
-    if !crate::commands::instance::is_bare_file_name(&recipe.name) {
+    // Also for Windows, or making the folder fails for every player after the drawing.
+    if !is_bare_file_name(&recipe.name) || !is_plain_name(&recipe.name) {
         return Err(Error::Room(format!("'{}' cannot be used as an instance name.", recipe.name)));
     }
     recipe.max_each = recipe.max_each.clamp(1, MAX_MODS_EACH);
@@ -546,6 +548,8 @@ mod tests {
             assert!(checked(Recipe { game_version: bad.into(), ..recipe() }).is_err(), "{bad}");
             assert!(checked(Recipe { mod_loader_version: bad.into(), ..recipe() }).is_err(), "{bad}");
         }
-        assert!(checked(Recipe { name: "../x".into(), ..recipe() }).is_err());
+        for bad in ["../x", "a..b", "Ready?", "a*b", "<x>", "a|b", "\"x\"", "NUL", "Pot."] {
+            assert!(checked(Recipe { name: bad.into(), ..recipe() }).is_err(), "{bad}");
+        }
     }
 }
