@@ -32,7 +32,7 @@ pub trait Market: Sync {
 }
 
 /// Draw `count` random mods from `sites`, and what they need. `report` gets how many
-/// are drawn.
+/// are drawn. A site that cannot be read is left out if another one can.
 pub async fn draw(
     market: &impl Market,
     recipe: &Recipe,
@@ -41,8 +41,18 @@ pub async fn draw(
     report: impl Fn(u32) + Send,
 ) -> Result<Vec<DownloadSource>, Error> {
     let mut pools = Vec::new();
+    let mut failed = None;
     for site in sites {
-        pools.push((*site, pool(market, *site, recipe.min_downloads).await?));
+        match pool(market, *site, recipe.min_downloads).await {
+            Ok(size) => pools.push((*site, size)),
+            Err(e) => {
+                warn!("nothing is drawn from {site:?}: {e}");
+                failed = Some(e);
+            }
+        }
+    }
+    if pools.is_empty() && let Some(e) = failed {
+        return Err(e);
     }
     let total: u32 = pools.iter().map(|(_, size)| size).sum();
     let mut pot: Vec<ModBuild> = Vec::new();
@@ -257,11 +267,14 @@ pub mod tests {
         }
     }
 
-    /// Mods with their downloads and category, the most downloaded first.
+    /// Mods with their downloads and category, the most downloaded first. CurseForge is down.
     struct Stall(Vec<(ModBuild, u64, &'static str)>);
 
     impl Market for Stall {
-        async fn page(&self, _: Platform, index: u32) -> Result<ModProjectSearchResults, Error> {
+        async fn page(&self, site: Platform, index: u32) -> Result<ModProjectSearchResults, Error> {
+            if site == Platform::CurseForge {
+                return Err(Error::HttpRequestRejected(503, String::new()));
+            }
             let items = self.0.iter().skip(index as usize).take(50).map(|(build, downloads, category)| ModProjectInfo {
                 id: build.file.source.project_id().unwrap(),
                 name: build.file.project_name.clone(),
@@ -307,6 +320,15 @@ pub mod tests {
         // The library only comes along with the mod that needs it.
         assert_eq!(ids(&draw(&stall, &recipe, &sites, 1, |_| {}).await.unwrap()), ["lib", "needy"]);
         assert!(draw(&stall, &recipe, &sites, 2, |_| {}).await.unwrap_err().to_string().contains("1 of 2"));
+    }
+
+    #[tokio::test]
+    async fn a_site_that_is_down_is_left_out() {
+        let stall = Stall(vec![(build("a", "A"), 1, "")]);
+        let both = [Platform::Modrinth, Platform::CurseForge];
+        assert_eq!(ids(&draw(&stall, &recipe(), &both, 1, |_| {}).await.unwrap()), ["a"]);
+        let error = draw(&stall, &recipe(), &both[1..], 1, |_| {}).await.unwrap_err();
+        assert!(matches!(error, Error::HttpRequestRejected(503, _)));
     }
 
     #[tokio::test]
