@@ -443,7 +443,8 @@ fn InRoom(table: Table) -> impl IntoView {
             <Show when=move || !without_curseforge().is_empty()>
                 <p class=note_class()>
                     {move || format!(
-                        "The mods only come from Modrinth, as these players have no CurseForge API key in Settings: {}",
+                        "The mods only come from Modrinth. These players have no CurseForge API key in Settings, or one that does \
+                         not work: {}",
                         without_curseforge().join(", "),
                     )}
                 </p>
