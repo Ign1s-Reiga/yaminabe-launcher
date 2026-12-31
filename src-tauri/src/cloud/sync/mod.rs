@@ -114,17 +114,17 @@ impl SyncRun<'_> {
         }
         self.settle_publishing(&mut state, &newest).await?;
         // Without a common revision, the user has switched the sync on again since.
-        if newest.is_empty() && state.synced.is_some() && self.in_time(cloud.is_deleted(&meta.id)).await? {
-            let switched_on = state.switched_on;
+        if newest.is_empty()
+            && state.synced.is_some()
+            && let Some(deleted_at) = self.in_time(cloud.deleted_at(&meta.id)).await?
+        {
             state.stop();
-            if !switched_on {
+            // shortcut: compares the clocks of two computers, use Google's times if they differ too much.
+            if state.switched_on_at.is_none_or(|at| at <= deleted_at) {
                 state.save(dir)?;
                 return Ok(SyncOutcome::Removed);
             }
             state.enabled = Some(true);
-        }
-        if std::mem::take(&mut state.switched_on) {
-            state.save(dir)?;
         }
 
         let folders = state.folders_of(&meta, self.excluded).without_links(dir).with_other_files(dir)?;

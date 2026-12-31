@@ -8,6 +8,7 @@ use super::fingerprints::{Fingerprints, of_records, of_records_with_sandbox_off}
 use super::folders::{DEFAULT_FOLDERS, FROM_PACK, Folders, OLD_DEFAULT_FOLDERS, is_link, other_files, size};
 use crate::cloud::registry::{ArchiveRef, Manifest};
 use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
+use crate::commands::launch::now_ms;
 use crate::json::{read_json, read_json_or_default, write_json};
 
 /// What this computer knows about an instance's sync.
@@ -32,10 +33,9 @@ pub struct SyncState {
     pub(super) publishing: Option<Revision>,
     #[serde(default)]
     pub(super) pack: PackState,
-    /// Whether the user switched the sync on since the last one. A copy that was deleted
-    /// before is then uploaded again.
-    #[serde(default)]
-    pub(super) switched_on: bool,
+    /// When the user last switched the sync on. A copy that was deleted before is then
+    /// uploaded again.
+    pub(super) switched_on_at: Option<i64>,
 }
 
 /// How much this computer has of the modpack's version that a synced instance
@@ -216,7 +216,7 @@ impl SyncState {
     pub fn save_settings(dir: &Path, enabled: Option<bool>, folders: Option<Vec<String>>) -> Result<(), Error> {
         let mut state = Self::load(dir)?;
         if enabled.is_some() && enabled != state.enabled {
-            state.switched_on = enabled == Some(true);
+            state.switched_on_at = (enabled == Some(true)).then(now_ms);
             state.enabled = enabled;
         }
         if let Some(folders) = folders {
