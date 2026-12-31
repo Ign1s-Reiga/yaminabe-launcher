@@ -409,6 +409,14 @@ async fn a_sync_switched_on_after_the_deletion_stays_on() {
     switch(&desktop, true);
     switch(&desktop, false);
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Removed, "it was switched off again");
+
+    // Switched on before the deletion, but not synced in between.
+    switch(&laptop, true);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+    switch(&laptop, false);
+    switch(&laptop, true);
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Removed);
 }
 
 #[tokio::test]

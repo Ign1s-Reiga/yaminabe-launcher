@@ -175,7 +175,7 @@ impl Transfer<'_> {
             cloud: Some(self.cloud.id().to_string()),
             publishing: None,
             pack,
-            switched_on: false,
+            switched_on_at: state.switched_on_at,
         };
         write_json(SyncState::file(&new), &state)?;
         let dir = self.dir.to_path_buf();

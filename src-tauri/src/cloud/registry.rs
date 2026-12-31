@@ -431,10 +431,13 @@ impl<'a> CloudFolder<'a> {
         self.locked(id, computer, delete).await
     }
 
-    /// Whether an instance without a revision was deleted, and not just never uploaded.
-    pub async fn is_deleted(&self, id: &str) -> Result<bool, Error> {
+    /// When an instance without a revision was deleted, if it was not just never uploaded.
+    pub async fn deleted_at(&self, id: &str) -> Result<Option<i64>, Error> {
         let files = self.drive.list(&self.instance_folder(id).await?).await?;
-        Ok(files.iter().any(|f| f.name == DELETED_FILE))
+        let Some(note) = files.iter().find(|f| f.name == DELETED_FILE) else { return Ok(None) };
+        let marker = serde_json::from_slice::<RunningMarker>(&self.drive.read(&note.id).await?);
+        // A damaged note still says that it was deleted.
+        Ok(Some(marker.map_or(i64::MAX, |marker| marker.seen)))
     }
 
     /// The markers of the computers that run an instance, or did until a crash.
@@ -696,8 +699,8 @@ mod tests {
         assert_eq!(left, [DELETED_FILE]);
         assert!(cloud.uploading("1").await.unwrap().is_empty());
         assert_eq!(cloud.repair().await.unwrap().instances, [instance("2", 1)]);
-        assert!(cloud.is_deleted("1").await.unwrap());
-        assert!(!cloud.is_deleted("2").await.unwrap());
+        assert!(cloud.deleted_at("1").await.unwrap().is_some());
+        assert!(cloud.deleted_at("2").await.unwrap().is_none());
         assert!(cloud.delete_instance("3", "DESKTOP").await.is_err(), "it was never there");
     }
 
@@ -715,7 +718,7 @@ mod tests {
             let deleted = cloud.delete_instance("1", "DESKTOP").await;
             fake.refuse_changes_after(u32::MAX);
             match &cloud.newest("1").await.unwrap()[..] {
-                [] => assert!(cloud.is_deleted("1").await.unwrap(), "{allowed}: gone without a note"),
+                [] => assert!(cloud.deleted_at("1").await.unwrap().is_some(), "{allowed}: gone without a note"),
                 [newest] => {
                     assert_eq!(newest.instance.revision, 2, "{allowed}");
                     assert!(fake.drive.read(&newest.archives[0].file_id).await.is_ok(), "{allowed}");
