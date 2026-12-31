@@ -3,6 +3,21 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.2.0 — 2026-12-31
+
+- New: **Yaminabe**. Two or more players each throw random mods into one pot, and all
+  get the same modpack. Choose it at "Create New Instance". One player opens a room and
+  sends the invite code. The filters, such as minimum downloads and kinds of mods, count
+  for everyone.
+- Nobody knows what is in the pot: the Mods tab hides each mod until you click it.
+- Players in the same network can join at once. Others need a VPN or a forwarded port.
+  Random mods can clash, so a pot may not start.
+- New: delete an instance's copy in Google Drive, from the Library's Cloud view or its
+  Cloud Sync settings. **Update all your computers to 2.2.0 first**, as older launchers
+  can upload it again.
+- New: choose a picture as an instance's icon, in its Settings tab under About.
+- Fixed: an instance whose sandbox was switched off in 2.1.1 looked changed to the sync.
+
 ## 2.1.2 — 2026-12-31
 
 - Fixed: "Sandbox all instances" could leave out an instance that you never switched
