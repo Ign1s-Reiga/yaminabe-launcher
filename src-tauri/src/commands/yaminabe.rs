@@ -1,8 +1,11 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use log::warn;
 use tauri::{AppHandle, Emitter, Manager, State};
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, Platform, Recipe, RoomStage, RoomView};
+use yaminabe_launcher_shared::datamodels::{
+    InstanceMeta, Platform, ProjectFileTarget, Recipe, RoomStage, RoomView, SearchOptions,
+};
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::EVT_ROOM;
 
@@ -10,15 +13,41 @@ use crate::AppState;
 use crate::commands::instance::{hold_off_sync, instance_meta_file};
 use crate::job::Job;
 use crate::json::{read_json, write_json};
+use crate::mod_repo::search_projects;
 use crate::yaminabe::{self, Guest, Room, Sites, Table};
+
+/// How long entering a room waits for CurseForge.
+const KEY_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl AppState {
     fn room(&self) -> Result<Arc<Room>, Error> {
         self.room.lock().unwrap().clone().ok_or_else(|| Error::Room("you are in no room.".into()))
     }
 
-    fn guest(&self, name: String, mods: u32) -> Guest {
-        Guest { name, mods, curseforge: !self.curseforge_api_key().is_empty() }
+    async fn guest(&self, name: String, mods: u32) -> Guest {
+        Guest { name, mods, curseforge: self.can_use_curseforge().await }
+    }
+
+    /// Whether CurseForge takes this launcher's API key. A wrong one would let the
+    /// drawing or this player's install fail.
+    async fn can_use_curseforge(&self) -> bool {
+        let api_key = self.curseforge_api_key();
+        if api_key.is_empty() {
+            return false;
+        }
+        let option = SearchOptions { target: ProjectFileTarget::Mod, platform: Platform::CurseForge, ..Default::default() };
+        let asked = tokio::time::timeout(KEY_TIMEOUT, search_projects(&option, &self.http_client, &api_key)).await;
+        match asked {
+            Ok(Ok(_)) => true,
+            Ok(Err(e)) => {
+                warn!("this launcher cannot use CurseForge: {e}");
+                false
+            }
+            Err(_) => {
+                warn!("CurseForge did not answer in time");
+                false
+            }
+        }
     }
 }
 
@@ -64,7 +93,7 @@ pub async fn open_room(
     recipe: Recipe,
     state: State<'_, AppState>,
 ) -> Result<RoomView, Error> {
-    let room = Room::open(state.guest(name, mods), recipe).await?;
+    let room = Room::open(state.guest(name, mods).await, recipe).await?;
     Ok(enter(app, &state, room))
 }
 
@@ -76,7 +105,7 @@ pub async fn join_room(
     mods: u32,
     state: State<'_, AppState>,
 ) -> Result<RoomView, Error> {
-    let room = Room::join(&invite, state.guest(name, mods)).await?;
+    let room = Room::join(&invite, state.guest(name, mods).await).await?;
     Ok(enter(app, &state, room))
 }
 

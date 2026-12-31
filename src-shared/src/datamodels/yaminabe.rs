@@ -119,7 +119,7 @@ pub struct Player {
     pub name: String,
     /// How many random mods this player throws in.
     pub mods: u32,
-    /// Whether this launcher can download from CurseForge.
+    /// Whether this launcher can download from CurseForge, as it could on entering.
     pub curseforge: bool,
 }
 
