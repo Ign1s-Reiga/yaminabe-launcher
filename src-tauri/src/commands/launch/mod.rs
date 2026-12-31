@@ -37,14 +37,15 @@ use crate::install_task::load_manifest;
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
 pub fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
     app.emit(EVT_INSTANCE_LOG, LogLine {
-        instance_id: instance_id.to_string(), line: line.into(), event: None, done: false, error: None,
+        instance_id: instance_id.to_string(), line: line.into(), event: None, done: false, error: None, crashed: false,
     }).ok();
 }
 
 /// Emit a terminal line (`done: true`, no error).
-fn emit_done(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
+fn emit_done(app: &AppHandle, instance_id: &str, exit_code: i32) {
     app.emit(EVT_INSTANCE_LOG, LogLine {
-        instance_id: instance_id.to_string(), line: line.into(), event: None, done: true, error: None,
+        instance_id: instance_id.to_string(), line: format!("Done (exit code {exit_code})"), event: None, done: true, error: None,
+        crashed: exit_code != 0,
     }).ok();
 }
 
@@ -52,6 +53,7 @@ fn emit_done(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
 fn emit_fail(app: &AppHandle, instance_id: &str, message: String) {
     app.emit(EVT_INSTANCE_LOG, LogLine {
         instance_id: instance_id.to_string(), line: message.clone(), event: None, done: true, error: Some(message),
+        crashed: false,
     }).ok();
 }
 
@@ -643,7 +645,7 @@ async fn spawn_and_drain(
         let app = app.clone();
         move |entry: Entry| {
             app.emit(EVT_INSTANCE_LOG, LogLine {
-                instance_id: instance_id.clone(), line: entry.text, event: entry.event, done: false, error: None,
+                instance_id: instance_id.clone(), line: entry.text, event: entry.event, done: false, error: None, crashed: false,
             }).ok();
         }
     };
@@ -681,7 +683,7 @@ async fn spawn_and_drain(
         }
     }
 
-    emit_done(app, instance_id, format!("Done (exit code {exit_code})"));
+    emit_done(app, instance_id, exit_code);
     info!("Instance {instance_id} exited with code {exit_code}");
     Ok(())
 }

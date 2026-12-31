@@ -9,6 +9,7 @@ mod json;
 mod maven;
 mod mod_repo;
 mod sandbox;
+mod yaminabe;
 
 use crate::auth::{AccountStore, load_account_store};
 use crate::commands::auth::{
@@ -43,6 +44,9 @@ use crate::commands::update::{
     PendingUpdate, check_for_update, checks_updates_on_launch, install_update,
 };
 use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
+use crate::commands::yaminabe::{
+    get_room, join_room, leave_room, open_room, reveal_mods, set_room_mods, set_room_recipe, start_room,
+};
 use log::warn;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -130,6 +134,8 @@ pub struct AppState {
     pub marked_running: Mutex<HashSet<String>>,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
+    /// The yaminabe room that this launcher is in.
+    pub room: Mutex<Option<Arc<yaminabe::Room>>>,
     /// Tells that the settings were reset, once the main window is there.
     pub reset_notice: Mutex<Option<String>>,
 }
@@ -423,6 +429,7 @@ pub fn run() {
                 google_sign_in_cancel: tokio::sync::Notify::new(),
                 launch_waits: tokio::sync::Notify::new(),
             marked_running: Mutex::default(),
+            room: Mutex::default(),
                 bookmarks: Mutex::new(load_bookmarks()),
                 reset_notice: Mutex::new(reset_notice),
             });
@@ -487,6 +494,14 @@ pub fn run() {
             check_google_drive,
             disconnect_google_drive,
             delete_cloud_instance,
+            open_room,
+            join_room,
+            get_room,
+            leave_room,
+            set_room_mods,
+            set_room_recipe,
+            start_room,
+            reveal_mods,
             get_sync_settings,
             save_sync_settings,
             prepare_launch,

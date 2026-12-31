@@ -11,6 +11,7 @@ use crate::pages::{
     settings::SettingsPage,
     instance_detail::InstanceDetailPage,
     play::PlayPage,
+    yaminabe::YaminabePage,
 };
 use crate::accounts::Accounts;
 use crate::components::account_switcher::AccountSwitcher;
@@ -25,7 +26,7 @@ use leptos_router::components::{Route, Router, Routes};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
 use phosphor_leptos::{
-    Icon, IconData, IconWeight, BOOKS, GEAR_SIX, HOUSE, MAGNIFYING_GLASS, PLAY, WARNING,
+    Icon, IconData, IconWeight, BOOKS, COOKING_POT, GEAR_SIX, HOUSE, MAGNIFYING_GLASS, PLAY, WARNING,
 };
 use yaminabe_launcher_shared::datamodels::{
     AppSettings, InstanceList, InstanceMeta, LaunchMode, ModProjectInfo, SkippedInstance,
@@ -170,6 +171,7 @@ pub fn App() -> impl IntoView {
         if msg.done {
             running_registry.update(|list| {
                 if let Some(r) = list.iter_mut().find(|r| r.id == msg.instance_id) {
+                    r.crashed = msg.crashed;
                     r.status = match msg.error {
                         Some(e) => RunStatus::Errored(e),
                         None => RunStatus::Stopped,
@@ -200,6 +202,7 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("library/:id") view=InstanceDetailPage />
                         <Route path=path!("library/:id/play") view=PlayPage />
                         <Route path=path!("search") view=SearchPage />
+                        <Route path=path!("yaminabe") view=YaminabePage />
                         <Route path=path!("settings") view=SettingsPage />
                     </Routes>
                 </MainView>
@@ -208,6 +211,7 @@ pub fn App() -> impl IntoView {
                     <NavigationButton href="/" icon=HOUSE label="Home"/>
                     <InstantPlayButton last_played=last_played instances=instances />
                     <NavigationButton href="/search" icon=MAGNIFYING_GLASS label="Search"/>
+                    <NavigationButton href="/yaminabe" icon=COOKING_POT label="Yaminabe"/>
                     <NavigationButton href="/settings" icon=GEAR_SIX label="Settings" badge=update_offered/>
                     <AccountSwitcher />
                 </MainViewNavbar>

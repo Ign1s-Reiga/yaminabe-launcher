@@ -1,0 +1,148 @@
+use std::sync::Arc;
+
+use log::warn;
+use tauri::{AppHandle, Emitter, Manager, State};
+use yaminabe_launcher_shared::datamodels::{InstanceMeta, Platform, Recipe, RoomStage, RoomView};
+use yaminabe_launcher_shared::error::Error;
+use yaminabe_launcher_shared::ipc::EVT_ROOM;
+
+use crate::AppState;
+use crate::commands::instance::{hold_off_sync, instance_meta_file, new_instance_id};
+use crate::job::Job;
+use crate::json::{read_json, write_json};
+use crate::yaminabe::{self, Guest, Room, Sites, Table};
+
+impl AppState {
+    fn room(&self) -> Result<Arc<Room>, Error> {
+        self.room.lock().unwrap().clone().ok_or_else(|| Error::Room("you are in no room.".into()))
+    }
+
+    fn guest(&self, name: String, mods: u32) -> Guest {
+        Guest { name, mods, curseforge: !self.curseforge_api_key().is_empty() }
+    }
+}
+
+/// Take a seat in `room`, and leave the one before. The page hears of each change, and
+/// what is served gets installed.
+fn enter(app: AppHandle, state: &AppState, room: Room) -> RoomView {
+    let room = Arc::new(room);
+    let view = room.view(&room.table());
+    let mut changes = room.watch();
+    // Not the room itself, which could then never be left.
+    let seat = Arc::downgrade(&room);
+    *state.room.lock().unwrap() = Some(room);
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let table = changes.borrow_and_update().clone();
+            let Some(room) = seat.upgrade() else { return };
+            if let Err(e) = app.emit(EVT_ROOM, room.view(&table)) {
+                warn!("failed to emit {EVT_ROOM}: {e}");
+            }
+            if table.stage == RoomStage::Served {
+                tauri::async_runtime::spawn(install(app, table));
+                return;
+            }
+        }
+    });
+    view
+}
+
+/// The activity dock shows how it goes and ends.
+async fn install(app: AppHandle, table: Table) {
+    let (id, name) = (new_instance_id(), table.recipe.name.clone());
+    let job = Job { app: &app, id: &id, name: &name };
+    job.end(&yaminabe::install(job, table, &app.state::<AppState>()).await);
+}
+
+/// Open a room on this computer for others to join.
+#[tauri::command]
+pub async fn open_room(
+    app: AppHandle,
+    name: String,
+    mods: u32,
+    recipe: Recipe,
+    state: State<'_, AppState>,
+) -> Result<RoomView, Error> {
+    let room = Room::open(state.guest(name, mods), recipe).await?;
+    Ok(enter(app, &state, room))
+}
+
+#[tauri::command]
+pub async fn join_room(
+    app: AppHandle,
+    invite: String,
+    name: String,
+    mods: u32,
+    state: State<'_, AppState>,
+) -> Result<RoomView, Error> {
+    let room = Room::join(&invite, state.guest(name, mods)).await?;
+    Ok(enter(app, &state, room))
+}
+
+/// The room this launcher is in, for a page that was opened again.
+#[tauri::command]
+pub fn get_room(state: State<'_, AppState>) -> Option<RoomView> {
+    state.room().ok().map(|room| room.view(&room.table()))
+}
+
+/// The host leaving closes the room.
+#[tauri::command]
+pub fn leave_room(state: State<'_, AppState>) {
+    state.room.lock().unwrap().take();
+}
+
+#[tauri::command]
+pub fn set_room_mods(mods: u32, state: State<'_, AppState>) -> Result<(), Error> {
+    state.room()?.set_mods(mods);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_room_recipe(recipe: Recipe, state: State<'_, AppState>) -> Result<(), Error> {
+    state.room()?.set_recipe(recipe)
+}
+
+/// Draw the mods for all players, and serve them. CurseForge counts only if every
+/// player's launcher can download from it.
+#[tauri::command]
+pub async fn start_room(state: State<'_, AppState>) -> Result<(), Error> {
+    let room = state.room()?;
+    let table = room.start()?;
+    // Weak while it draws, so that leaving closes the room at once.
+    let seat = Arc::downgrade(&room);
+    drop(room);
+    let mut from = vec![Platform::Modrinth];
+    if table.players.iter().all(|player| player.curseforge) {
+        from.push(Platform::CurseForge);
+    }
+    let api_key = state.curseforge_api_key();
+    let sites = Sites { recipe: &table.recipe, client: &state.http_client, api_key: &api_key };
+    let count = table.players.iter().map(|player| player.mods).sum();
+    let report = |done| {
+        if let Some(room) = seat.upgrade() {
+            room.report(done);
+        }
+    };
+    let drawn = yaminabe::draw(&sites, &table.recipe, &from, count, report).await;
+    let Some(room) = seat.upgrade() else { return Ok(()) };
+    match drawn {
+        Ok(pot) => {
+            room.end(Some(pot));
+            Ok(())
+        }
+        Err(e) => {
+            room.end(None);
+            Err(e)
+        }
+    }
+}
+
+/// Show the mods of an instance from a yaminabe from now on.
+#[tauri::command(async)]
+pub fn reveal_mods(id: String, state: State<'_, AppState>) -> Result<(), Error> {
+    let _no_sync = hold_off_sync(&state, &id)?;
+    let file = instance_meta_file(&state.instance_dir(&id)?);
+    let mut meta: InstanceMeta = read_json(&file)?;
+    meta.mods_hidden = false;
+    write_json(&file, &meta)
+}

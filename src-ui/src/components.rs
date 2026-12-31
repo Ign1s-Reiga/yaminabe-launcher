@@ -13,6 +13,7 @@ pub mod pack_backup;
 pub mod pack_description;
 pub mod pagination;
 pub mod project_search;
+pub mod recipe_form;
 pub mod sandbox;
 pub mod ui;
 pub mod settings;

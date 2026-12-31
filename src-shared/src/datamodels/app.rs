@@ -35,6 +35,9 @@ pub struct InstanceMeta {
     /// would read as a change of every instance.
     #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
     pub sandbox: SandboxSettings,
+    /// Whether the launcher keeps the mods secret, as they were drawn for a yaminabe.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mods_hidden: bool,
 }
 
 impl Default for InstanceMeta {
@@ -65,6 +68,7 @@ impl Default for InstanceMeta {
             origin: DownloadSource::Manual,
             last_played: None,
             sandbox: SandboxSettings::default(),
+            mods_hidden: false,
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::http_utils::{fetch_json, rejected_status};
+use crate::mod_repo::ModBuild;
 use serde::Deserialize;
 use yaminabe_launcher_shared::datamodels::{
     DownloadSource, ModLoader, ModProjectInfo, ModProjectSearchResults, ProjectFileInfo,
@@ -37,7 +38,19 @@ struct ModFile {
     file_size_on_disk: Option<u64>,
     #[serde(default)]
     hashes: Vec<FileHash>,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
 }
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Dependency {
+    mod_id: u32,
+    relation_type: u32,
+}
+
+const REQUIRED: u32 = 3;
+const INCOMPATIBLE: u32 = 5;
 
 impl ModFile {
     fn to_project_file_info(
@@ -237,6 +250,59 @@ pub async fn list_project_files(
     http_client: &reqwest::Client,
     api_key: &str,
 ) -> Result<Vec<ProjectFileInfo>, Error> {
+    let entries = fetch_files(mod_id, game_version, mod_loader, index, http_client, api_key).await?;
+
+    // These files reach the modlist through `download_mods`, so resolve the
+    // project once here — the entries themselves carry no name or icon. It is
+    // display-only, so a rate-limited or failing lookup costs the names, never
+    // the version list itself.
+    let projects = fetch_project_summaries(&[mod_id], api_key, http_client)
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("no project details for CurseForge project {mod_id}: {e}");
+            HashMap::new()
+        });
+    let project = projects.get(&mod_id);
+    let versions = entries
+        .iter()
+        .map(|file| file.to_project_file_info(target, project))
+        .collect();
+
+    Ok(versions)
+}
+
+/// The builds of a mod with what they need and conflict with, newest first.
+pub async fn list_mod_builds(
+    mod_id: u32,
+    game_version: &str,
+    mod_loader: &ModLoader,
+    http_client: &reqwest::Client,
+    api_key: &str,
+) -> Result<Vec<ModBuild>, Error> {
+    let entries = fetch_files(mod_id, Some(game_version), Some(mod_loader), 0, http_client, api_key).await?;
+    // Not only for show: the name tells a mod that is on both sites.
+    let projects = fetch_project_summaries(&[mod_id], api_key, http_client).await?;
+    let project = projects.get(&mod_id);
+    let to_build = |file: &ModFile| {
+        let of = |kind| {
+            let related = file.dependencies.iter().filter(move |d| d.relation_type == kind);
+            related.map(|d| ProjectId::CurseForge(d.mod_id)).collect()
+        };
+        let info = file.to_project_file_info(ProjectFileTarget::Mod, project);
+        ModBuild { file: info, needs: of(REQUIRED), conflicts: of(INCOMPATIBLE) }
+    };
+    Ok(entries.iter().map(to_build).collect())
+}
+
+/// One page of a project's files, newest first.
+async fn fetch_files(
+    mod_id: u32,
+    game_version: Option<&str>,
+    mod_loader: Option<&ModLoader>,
+    index: u32,
+    http_client: &reqwest::Client,
+    api_key: &str,
+) -> Result<Vec<ModFile>, Error> {
     let index = index.to_string();
     let mut query: Vec<(&str, &str)> = vec![("pageSize", "50"), ("index", &index)];
     if let Some(game_version) = game_version {
@@ -259,24 +325,7 @@ pub async fn list_project_files(
     .data;
 
     entries.sort_by(|a, b| b.id.cmp(&a.id));
-
-    // These files reach the modlist through `download_mods`, so resolve the
-    // project once here — the entries themselves carry no name or icon. It is
-    // display-only, so a rate-limited or failing lookup costs the names, never
-    // the version list itself.
-    let projects = fetch_project_summaries(&[mod_id], api_key, http_client)
-        .await
-        .unwrap_or_else(|e| {
-            log::warn!("no project details for CurseForge project {mod_id}: {e}");
-            HashMap::new()
-        });
-    let project = projects.get(&mod_id);
-    let versions = entries
-        .iter()
-        .map(|file| file.to_project_file_info(target, project))
-        .collect();
-
-    Ok(versions)
+    Ok(entries)
 }
 
 

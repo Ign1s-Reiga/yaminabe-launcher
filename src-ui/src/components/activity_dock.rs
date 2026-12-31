@@ -31,6 +31,8 @@ pub struct RunningInstance {
     /// a new one.
     pub log: ArcRwSignal<LogBuffer>,
     pub status: RunStatus,
+    /// Whether the game ended with an exit code other than 0.
+    pub crashed: bool,
 }
 
 impl RunningInstance {
@@ -139,6 +141,7 @@ pub fn start_launch(registry: RunningRegistry, inst: &InstanceMeta, mode: Launch
         mode,
         log: ArcRwSignal::new(LogBuffer::default()),
         status: RunStatus::Preparing,
+        crashed: false,
     };
     registry.update(|list| {
         if let Some(existing) = list.iter_mut().find(|r| r.id == entry.id) {

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::http_utils::{download_resource, fetch_json, sha1_hex};
+use crate::mod_repo::ModBuild;
 use log::warn;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{
@@ -26,6 +27,14 @@ pub struct Version {
     pub date_published: String,
     #[serde(default)]
     pub files: Vec<VersionFile>,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    project_id: Option<String>,
+    dependency_type: String,
 }
 
 impl Version {
@@ -216,6 +225,70 @@ pub async fn list_project_files(
     index: u32,
     client: &reqwest::Client,
 ) -> Result<Vec<ProjectFileInfo>, Error> {
+    let versions = fetch_versions(project_id, game_version, mod_loader, client).await?;
+    let mut files = page_of(&versions, target, index);
+
+    // Every version on this page belongs to the one project asked for, so a
+    // single lookup names them all. A file added from here is recorded with
+    // that name and icon, the way the CurseForge path already does it.
+    if !files.is_empty() {
+        if let Some(project) = fetch_project(project_id, client).await {
+            for file in &mut files {
+                file.project_name = project.title.clone();
+                file.icon_url = project.icon_url.clone();
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The builds of a mod with what they need and conflict with, newest first.
+pub async fn list_mod_builds(
+    project_id: &str,
+    game_version: &str,
+    mod_loader: &ModLoader,
+    client: &reqwest::Client,
+) -> Result<Vec<ModBuild>, Error> {
+    let versions = fetch_versions(project_id, Some(game_version), Some(mod_loader), client).await?;
+    if versions.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Not only for show: the name tells a mod that is on both sites.
+    let url = format!("https://api.modrinth.com/v2/project/{project_id}");
+    let project = fetch_json(client, &url).send::<ProjectSummary>().await?;
+    let to_build = |version: &Version| {
+        let of = |kind: &'static str| version.dependencies.iter().filter(move |d| d.dependency_type == kind);
+        // One that needs a file from elsewhere cannot be used.
+        let needs = of("required").map(|d| d.project_id.clone().map(ProjectId::Modrinth)).collect::<Option<_>>()?;
+        let mut file = version.to_project_file_info(ProjectFileTarget::Mod).ok()?;
+        file.project_name = project.title.clone();
+        let conflicts = of("incompatible").filter_map(|d| d.project_id.clone()).map(ProjectId::Modrinth).collect();
+        Some(ModBuild { file, needs, conflicts })
+    };
+    Ok(versions.iter().filter_map(to_build).collect())
+}
+
+/// The files of the mod versions `ids`, without those that Modrinth no longer has.
+pub async fn mod_files_of(ids: &[&str], client: &reqwest::Client) -> Result<Vec<ProjectFileInfo>, Error> {
+    let mut files = Vec::new();
+    for chunk in ids.chunks(BULK_CHUNK) {
+        let encoded = serde_json::to_string(chunk)?;
+        let versions = fetch_json(client, "https://api.modrinth.com/v2/versions")
+            .query(&[("ids", encoded.as_str())])
+            .send::<Vec<Version>>()
+            .await?;
+        files.extend(versions.iter().filter_map(|version| version.to_project_file_info(ProjectFileTarget::Mod).ok()));
+    }
+    Ok(files)
+}
+
+/// A project's versions, newest first.
+async fn fetch_versions(
+    project_id: &str,
+    game_version: Option<&str>,
+    mod_loader: Option<&ModLoader>,
+    client: &reqwest::Client,
+) -> Result<Vec<Version>, Error> {
     // Both filters are JSON arrays in the query string, so they outlive the
     // borrow the query builder takes.
     let loaders = mod_loader
@@ -241,21 +314,7 @@ pub async fn list_project_files(
     // response — so newest-first is imposed here rather than assumed, or one
     // page could repeat or skip a version another page already showed.
     versions.sort_by(|a, b| b.date_published.cmp(&a.date_published));
-
-    let mut files = page_of(&versions, target, index);
-
-    // Every version on this page belongs to the one project asked for, so a
-    // single lookup names them all. A file added from here is recorded with
-    // that name and icon, the way the CurseForge path already does it.
-    if !files.is_empty() {
-        if let Some(project) = fetch_project(project_id, client).await {
-            for file in &mut files {
-                file.project_name = project.title.clone();
-                file.icon_url = project.icon_url.clone();
-            }
-        }
-    }
-    Ok(files)
+    Ok(versions)
 }
 
 /// One page of `versions` as project files, in the order given.
@@ -458,6 +517,13 @@ impl ResolvedFiles {
 /// lookup.
 pub async fn name_entries_by_project(entries: &mut [ModListEntry], client: &reqwest::Client) {
     ResolvedFiles::of(entries.iter(), client).await.name(entries);
+}
+
+/// Give the entries of Modrinth's mods their names. The others have theirs already.
+pub async fn name_modrinth_entries(entries: &mut [ModListEntry], client: &reqwest::Client) {
+    let nameless = entries.iter().filter(|entry| entry.project_name.is_empty());
+    let found = ResolvedFiles::of(nameless, client).await;
+    found.name(entries);
 }
 
 #[cfg(test)]

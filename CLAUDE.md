@@ -65,6 +65,11 @@ src-tauri/src/
 │       ├── fingerprints.rs  # `Fingerprints`: what tells that something changed
 │       ├── transfer.rs      # `Transfer`: upload, publish, download of a revision
 │       └── swap.rs          # `Swap`: puts a download in place, or undoes it
+├── yaminabe/                # A modpack of random mods for two or more players
+│   ├── mod.rs               # `Sites`: the real mods to draw from; installs what a room served
+│   ├── draw.rs              # Draws random mods that pass the recipe's filters, with what they need
+│   └── room.rs              # `Room`: the host's listener and the guests' connections (JSON lines
+│                            # over TCP), which keep one `Table` the same for all players
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
@@ -79,6 +84,7 @@ src-tauri/src/
 │   ├── minecraft.rs         # Mojang version-manifest-v2 fetch + cache
 │   ├── modfile.rs           # Bridge to mod_repo: search, files, install, download
 │   ├── settings.rs          # get/save AppSettings, pick_folder, subfolder helpers
+│   ├── yaminabe.rs          # Room commands: open, join, leave, settings, start; reveal_mods
 │   ├── window.rs            # Startup splash (public/splash.html): close_splashscreen
 │   │                        # shows the hidden main window once the frontend mounts;
 │   │                        # closing it while an instance is busy only minimizes it
@@ -123,6 +129,7 @@ src-ui/src/
 │   │                        # tabs; side switch to Bookmarks (List / Cards layouts) and Cloud
 │   ├── instance_detail.rs   # `/library/:id` — Description / Mods / Settings tabs
 │   ├── play.rs              # `/library/:id/play` — runs the launcher, shows logs
+│   ├── yaminabe.rs          # `/yaminabe` — open or join a room, its players and settings
 │   ├── search.rs            # `/search` — CurseForge modpack search
 │   └── settings.rs          # `/settings`
 ├── components.rs / components/
@@ -137,6 +144,7 @@ src-ui/src/
 │   ├── card/                # Card components, grouped under one module
 │   │   ├── instance_card.rs        # Library card for one instance, as a tile or a list
 │   │   │                           # row: art (icon or initials), hover play, activity chip
+│   │   ├── hidden_mods_card.rs     # Mods tab of a yaminabe, until its mods are shown
 │   │   ├── managed_notice_card.rs  # Read-only "managed by a modpack" notice
 │   │   │                           # for the Mods tab (with upgrade action)
 │   │   ├── pack_tile.rs            # Square-logo modpack tile (Home popular,
@@ -168,6 +176,7 @@ src-ui/src/
 │   ├── pack_backup.rs       # Instance settings: put back what a modpack upgrade replaced
 │   ├── pack_description.rs  # Description tab: the modpack's page from its site
 │   ├── sandbox.rs           # Sandbox switches of all instances and of one, network level, own domains
+│   ├── recipe_form.rs       # A yaminabe's settings: version, loader, filters
 │   ├── pagination.rs        # Numeric pager with first/last/current ± 1 visible,
 │   │                        # ellipsis gaps elsewhere
 │   └── settings.rs          # SettingsSection / SettingsProp / SaveState scaffolding

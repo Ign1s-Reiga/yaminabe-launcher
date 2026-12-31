@@ -606,7 +606,7 @@ pub async fn delete_cloud_instance(id: String, state: State<'_, AppState>) -> Re
 
 /// `name`, or with a number if another instance's folder has it already. One that
 /// is not a plain name is not looked up, and `create_instance_dir` refuses it.
-fn free_name(root: &Path, name: &str) -> String {
+pub fn free_name(root: &Path, name: &str) -> String {
     let is_free = |name: &String| {
         let folder = name.trim().to_lowercase();
         !is_bare_file_name(&folder) || !root.join(folder).exists()

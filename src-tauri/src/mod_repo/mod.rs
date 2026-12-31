@@ -82,6 +82,72 @@ pub async fn list_project_files(
     }
 }
 
+/// One build of a mod, for drawing it at random.
+#[derive(Debug, Clone)]
+pub struct ModBuild {
+    pub file: ProjectFileInfo,
+    /// The mods that must be there with it, and those that must not.
+    pub needs: Vec<ProjectId>,
+    pub conflicts: Vec<ProjectId>,
+}
+
+impl ModBuild {
+    pub fn is_of(&self, id: &ProjectId) -> bool {
+        self.file.source.project_id().as_ref() == Some(id)
+    }
+}
+
+/// The builds of a mod for a game version and loader, newest first.
+pub async fn list_mod_builds(
+    id: &ProjectId,
+    game_version: &str,
+    mod_loader: &ModLoader,
+    client: &Client,
+    api_key: &str,
+) -> Result<Vec<ModBuild>, Error> {
+    match id {
+        ProjectId::CurseForge(id) => {
+            curseforge::list_mod_builds(*id, game_version, mod_loader, client, api_key).await
+        }
+        ProjectId::Modrinth(id) => modrinth::list_mod_builds(id, game_version, mod_loader, client).await,
+    }
+}
+
+/// Download the mods `sources` into an instance. They can come from another computer,
+/// so only what the sites themselves say about each ID counts.
+pub async fn download_mods_of(
+    sources: &[DownloadSource],
+    instance_path: &Path,
+    client: &Client,
+    api_key: &str,
+    report: impl Fn(usize, usize),
+) -> Result<Vec<ModListEntry>, Error> {
+    let file_ids: Vec<u32> = sources.iter().filter_map(DownloadSource::curseforge_ids).map(|(_, file)| file).collect();
+    let version_ids: Vec<&str> = sources
+        .iter()
+        .filter_map(|source| match source {
+            DownloadSource::Modrinth { version_id, .. } => Some(version_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let from_curseforge = curseforge::resolve_project_files(&file_ids, api_key, client).await?;
+    let mut files = modrinth::mod_files_of(&version_ids, client).await?;
+    files.extend(from_curseforge);
+    if files.len() != sources.len() {
+        return Err(Error::Room("some of the mods are not on their site any more.".into()));
+    }
+    if let Some(file) = files.iter().find(|f| f.target != ProjectFileTarget::Mod || !f.file_name.to_lowercase().ends_with(".jar")) {
+        return Err(Error::Invalid(format!("'{}' is not a mod", file.file_name)));
+    }
+    let mut entries = download_and_report(files.clone(), instance_path, client, report).await?;
+    // Tried again, as a player who lacks a mod cannot play with the others.
+    files.retain(|file| entries.iter().any(|e| e.state == ModState::DownloadFailed && e.file_name == file.file_name));
+    entries.retain(|entry| entry.state != ModState::DownloadFailed);
+    entries.extend(download_project_files(files, instance_path, client).await?);
+    modrinth::name_modrinth_entries(&mut entries, client).await;
+    Ok(entries)
+}
+
 /// Install the modpack version `source` as a new instance.
 pub async fn install_modpack(job: Job<'_>, category: String, source: DownloadSource, state: &AppState) -> Result<(), Error> {
     match source {
@@ -165,11 +231,21 @@ pub async fn download_project_files(
     instance_path: &Path,
     client: &Client,
 ) -> Result<Vec<ModListEntry>, Error> {
+    download_and_report(files, instance_path, client, |_, _| {}).await
+}
+
+/// As [`download_project_files`], telling `report` how many of how many are done.
+async fn download_and_report(
+    files: Vec<ProjectFileInfo>,
+    instance_path: &Path,
+    client: &Client,
+    report: impl Fn(usize, usize),
+) -> Result<Vec<ModListEntry>, Error> {
     let download = |file| {
         let (instance_path, client) = (instance_path.to_path_buf(), client.clone());
         async move { download_project_file(file, &instance_path, &client).await }
     };
-    let entries = download_each(files, download, |_, _| {}).await?;
+    let entries = download_each(files, download, report).await?;
     entries.into_iter().filter_map(Result::transpose).collect()
 }
 

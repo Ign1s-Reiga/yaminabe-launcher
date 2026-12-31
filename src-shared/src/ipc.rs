@@ -15,6 +15,8 @@ pub const EVT_MS_LOGIN_RESULT: &str = "ms-login-result";
 pub const EVT_ACCOUNTS_CHANGED: &str = "accounts-changed";
 /// Carries an [`UpdateProgress`].
 pub const EVT_UPDATE_PROGRESS: &str = "update-download-progress";
+/// Carries a [`RoomView`](crate::datamodels::RoomView), after each change of the room.
+pub const EVT_ROOM: &str = "yaminabe-room";
 
 /// One log line emitted by an instance launch, as [`EVT_INSTANCE_LOG`], from
 /// the backend's `launch_instance` and consumed by `PlayPage` on the frontend.
@@ -29,6 +31,9 @@ pub struct LogLine {
     pub event: Option<LogEvent>,
     pub done: bool,
     pub error: Option<String>,
+    /// Whether the ended game gave an exit code other than 0, as after a crash.
+    #[serde(default)]
+    pub crashed: bool,
 }
 
 /// When, where and how severely the game logged a line, as log4j reports it.

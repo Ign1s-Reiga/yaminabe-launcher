@@ -4,7 +4,8 @@ use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::pack_backup::PackBackupSection;
 use crate::components::sandbox::SandboxSection;
 use crate::components::pack_description::PackDescription;
-use crate::components::activity_dock::RunningRegistry;
+use crate::components::activity_dock::{RunStatus, RunningRegistry};
+use crate::components::card::hidden_mods_card::HiddenModsCard;
 use crate::components::card::managed_notice_card::ManagedNoticeCard;
 use crate::components::modal::upgrade_modal::UpgradeModpackModal;
 use crate::signal_ext::VecSignalExt;
@@ -104,6 +105,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     let meta_text = format!("MC {}  ·  {}  ·  {}", instance.game_version, instance.mod_loader, category_label);
 
     let instance_id = StoredValue::new(instance.id.clone());
+    let instances_ctx = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     let dropdown_open: RwSignal<bool> = RwSignal::new(false);
     let launch_mode: RwSignal<LaunchMode> = RwSignal::new(LaunchMode::Online);
 
@@ -112,6 +114,24 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     let registry = use_context::<RunningRegistry>().expect("running registry");
     let is_running = Signal::derive(move || {
         instance_id.with_value(|id| registry.map_by_id(id, |r| r.status.is_active())).unwrap_or(false)
+    });
+
+    // A yaminabe's mods, until the user asks for them or needs them to see what failed.
+    let mods_secret = RwSignal::new(instance.mods_hidden);
+    let mods_hidden = Memo::new(move |_| {
+        let failed = instance_id.with_value(|id| {
+            registry.map_by_id(id, |r| r.crashed || matches!(r.status, RunStatus::Errored(_)))
+        });
+        mods_secret.get() && failed != Some(true)
+    });
+    let on_reveal = Callback::new(move |()| {
+        mods_secret.set(false);
+        // Untracked for the same reason as after a save of the settings.
+        instances_ctx.update_untracked(|list| {
+            if let Some(meta) = list.iter_mut().find(|meta| meta.id == instance_id.get_value()) {
+                meta.mods_hidden = false;
+            }
+        });
     });
 
     let sync = InstanceSync::new(instance.id.clone());
@@ -130,7 +150,6 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     });
 
     let description_sig = RwSignal::new(instance.description.clone());
-    let instances_ctx = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");
     // What the Settings form starts from. Switching tabs rebuilds the form, so a
     // save updates it, or the next save would write the old values back.
     let saved = StoredValue::new(instance.clone());
@@ -234,7 +253,10 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
         </Show>
 
         // ── Mods tab ──────────────────────────────────────────────────────────
-        <Show when=move || active_tab.get() == "Mods">
+        <Show when=move || active_tab.get() == "Mods" && mods_hidden.get()>
+            <HiddenModsCard instance_id=instance_id.get_value() on_reveal=on_reveal />
+        </Show>
+        <Show when=move || active_tab.get() == "Mods" && !mods_hidden.get()>
             {if instance.origin.is_managed() {
                 view! {
                     <ManagedNoticeCard
