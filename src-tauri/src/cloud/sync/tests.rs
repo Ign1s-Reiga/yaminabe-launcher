@@ -781,6 +781,26 @@ async fn the_mod_records_that_1_7_1_compared_are_no_change() {
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded, "a real change");
 }
 
+/// 2.1.1 wrote `"enabled":false` beside the choice.
+#[tokio::test]
+async fn a_sandbox_switched_off_in_2_1_1_is_no_change() {
+    let fake = FakeDrive::start().await;
+    let desktop = Computer::new("switched-off", "desktop");
+    desktop.write("saves/a", "a");
+    desktop.set_meta(|meta| meta.sandbox.switched_off = true);
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
+    let meta = InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..desktop.meta() };
+    let json = serde_json::to_string(&meta).unwrap();
+    let older = json.replace(r#"{"switchedOff":true"#, r#"{"enabled":false,"switchedOff":true"#);
+    assert_ne!(older, json);
+    let sha1 = |text: &str| crate::http_utils::sha1_hex(text.as_bytes());
+    let mut state = SyncState::load(&desktop.0).unwrap();
+    let records = Some(sha1(&format!("instance.json\n{}\n", sha1(&older))));
+    state.synced.as_mut().unwrap().fingerprints.set(LAUNCHER_DIR, records);
+    state.save(&desktop.0).unwrap();
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::UpToDate);
+}
+
 /// It would be uploaded, or asked about on a second computer.
 #[tokio::test]
 async fn a_sandbox_that_older_versions_wrote_as_off_is_no_change() {
