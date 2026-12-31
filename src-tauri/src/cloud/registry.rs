@@ -404,16 +404,16 @@ impl<'a> CloudFolder<'a> {
         for folder in &folders {
             found.extend(self.drive.list(&folder.id).await?);
         }
-        let is_noted = found.iter().any(|f| f.name == DELETED_FILE);
-        if !is_noted && newest_revision(&found).is_none() {
-            return Err(Error::Cloud("this instance is not there any more.".into()));
+        if newest_revision(&found).is_none() {
+            // Also after a try that was complete, but whose answer was lost.
+            let is_noted = found.iter().any(|f| f.name == DELETED_FILE);
+            return if is_noted { Ok(()) } else { Err(Error::Cloud("this instance is not there any more.".into())) };
         }
         let delete = async {
-            let folder = self.instance_folder(id).await?;
-            // First, so that no other computer finds it gone without the note.
-            if !is_noted {
-                self.write(Target::New { folder: &folder, name: DELETED_FILE }, &marker_of(computer)).await?;
-            }
+            // First, so that no other computer finds it gone without the note. In a folder of
+            // its own, which counts once the older one is gone, with all its files in one step.
+            let folder = self.drive.create_folder(&self.instances, id).await?;
+            self.write(Target::New { folder: &folder, name: DELETED_FILE }, &marker_of(computer)).await?;
             let mut registry = match self.registry().await {
                 Err(Error::ParseJson(_)) => self.repair().await?,
                 registry => registry?,
@@ -422,16 +422,9 @@ impl<'a> CloudFolder<'a> {
             registry.uploads.retain(|u| u.instance != id);
             // A repair adds it again if the rest then breaks off.
             self.write_registry(&registry).await?;
-            for other in folders.iter().filter(|other| other.id != folder) {
-                self.drive.delete(&other.id).await?;
-            }
-            // The newest manifest goes last of them and before the archives, so that it is
-            // whole or gone.
-            let mut files = self.drive.list(&folder).await?;
-            files.retain(|f| f.name != DELETED_FILE && f.name != lock_file(computer));
-            files.sort_by_key(|f| manifest_revision(f).unwrap_or(u64::MAX));
-            for file in &files {
-                self.drive.delete(&file.id).await?;
+            // The oldest last, as that is the one in use.
+            for folder in folders.iter().rev() {
+                self.drive.delete(&folder.id).await?;
             }
             Ok(())
         };
@@ -729,13 +722,17 @@ mod tests {
                 }
                 _ => panic!("{allowed}"),
             }
-            let is_whole = deleted.is_ok() && !fake.names().iter().any(|name| name.starts_with("uploading-"));
+            let is_whole = deleted.is_ok();
+            if cloud.newest("1").await.unwrap().is_empty() {
+                assert!(!fake.names().iter().any(|name| name.starts_with("saves-")), "{allowed}: archives are left");
+            }
             cloud.delete_instance("1", "DESKTOP").await.unwrap();
             let folder = cloud.instance_folder("1").await.unwrap();
             let left: Vec<String> = fake.drive.list(&folder).await.unwrap().into_iter().map(|f| f.name).collect();
             assert_eq!(left, [DELETED_FILE], "{allowed}");
+            assert_eq!(fake.names().iter().filter(|name| *name == "1").count(), 1, "{allowed}");
             if is_whole {
-                assert!(allowed > 5);
+                assert!(allowed > 3);
                 return;
             }
         }

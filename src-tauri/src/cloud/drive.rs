@@ -224,13 +224,19 @@ impl Drive {
         if let Some(folder) = self.search(&query).await?.into_iter().next() {
             return Ok(folder.id);
         }
+        let made = self.create_folder(parent, name).await?;
+        Ok(self.search(&query).await?.into_iter().next().map_or(made, |folder| folder.id))
+    }
+
+    /// The ID of a new folder in `parent`, also if another one has that name.
+    pub async fn create_folder(&self, parent: &str, name: &str) -> Result<String, Error> {
         let body = NewFile { name: Some(name), mime_type: Some(FOLDER_TYPE), parents: Some([parent]) };
         let made: DriveFile = self
             .json(|| {
                 self.http.post(format!("{}/drive/v3/files", self.api_url)).query(&[("fields", FILE_FIELDS)]).json(&body)
             })
             .await?;
-        Ok(self.search(&query).await?.into_iter().next().unwrap_or(made).id)
+        Ok(made.id)
     }
 
     /// Delete a file for good, without the trash. One already gone is fine.
