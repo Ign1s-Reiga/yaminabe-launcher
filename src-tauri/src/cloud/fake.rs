@@ -24,6 +24,7 @@ struct Store {
     allowed: Option<u32>,
     /// The same for uploads and deletions together.
     allowed_changes: Option<u32>,
+    lose_folder_answer: bool,
     /// What each upload session makes or replaces.
     sessions: Vec<Session>,
     before_upload: Option<(String, String, Vec<u8>)>,
@@ -113,6 +114,9 @@ impl Store {
                 assert!(String::from_utf8_lossy(body).contains(FOLDER_TYPE));
                 let meta: Metadata = serde_json::from_slice(body).unwrap();
                 let id = self.add(&meta.parents[0], &meta.name, true, b"");
+                if std::mem::take(&mut self.lose_folder_answer) {
+                    return ("503 Service Unavailable", String::new(), Vec::new());
+                }
                 ("200 OK", String::new(), self.describe(&id).into())
             }
             ("POST" | "PATCH", _) if path.starts_with("/upload/") => {
@@ -213,6 +217,11 @@ impl FakeDrive {
 
     pub fn refuse_changes_after(&self, allowed: u32) {
         self.store.lock().unwrap().allowed_changes = Some(allowed);
+    }
+
+    /// Make the next new folder, but answer with an error.
+    pub fn lose_answer_to_next_folder(&self) {
+        self.store.lock().unwrap().lose_folder_answer = true;
     }
 
     pub fn size(&self, name: &str) -> usize {
