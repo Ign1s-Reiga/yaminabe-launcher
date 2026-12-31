@@ -113,6 +113,10 @@ impl SyncRun<'_> {
             state.save(dir)?;
         }
         self.settle_publishing(&mut state, &newest).await?;
+        // Any deletion of what is there now comes after the switch.
+        if !newest.is_empty() && state.switched_on_at.take().is_some() {
+            state.save(dir)?;
+        }
         // Without a common revision, the user has switched the sync on again since.
         if newest.is_empty()
             && state.synced.is_some()
