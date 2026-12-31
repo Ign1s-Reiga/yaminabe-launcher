@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use log::warn;
 use yaminabe_launcher_shared::datamodels::{
-    DownloadSource, ModProjectInfo, ModProjectSearchResults, Platform, ProjectFileReleaseType, ProjectId, Recipe,
+    DownloadSource, ModLoader, ModProjectInfo, ModProjectSearchResults, Platform, ProjectFileReleaseType, ProjectId, Recipe,
 };
 use yaminabe_launcher_shared::error::Error;
 
@@ -18,13 +18,17 @@ const MAX_MISSES: u32 = 40;
 /// The most mods that may come along because one mod needs them.
 const MAX_NEEDED: usize = 20;
 
+/// Fabric API on Modrinth and CurseForge, and what Quilt has instead of it on Modrinth.
+const FABRIC_API: (&str, u32) = ("P7dR8mSH", 306_612);
+const QUILTED_FABRIC_API: &str = "qvIfYCYJ";
+
 /// Where mods come from. The tests have one of their own.
 pub trait Market: Sync {
     /// The mods for the recipe's game from `index` on, with the most downloads first.
     fn page(&self, site: Platform, index: u32) -> impl Future<Output = Result<ModProjectSearchResults, Error>> + Send;
 
-    /// The builds of a mod for the recipe's game, newest first.
-    fn builds(&self, id: &ProjectId) -> impl Future<Output = Result<Vec<ModBuild>, Error>> + Send;
+    /// The builds of a mod for the recipe's game version and `loader`, newest first.
+    fn builds(&self, id: &ProjectId, loader: &ModLoader) -> impl Future<Output = Result<Vec<ModBuild>, Error>> + Send;
 }
 
 /// Draw `count` random mods from `sites`, and what they need. `report` gets how many
@@ -133,7 +137,7 @@ async fn with_needed(
         if pot.iter().chain(&new).any(|there| there.is_of(&id)) {
             if is_drawn { return Ok(None) } else { continue }
         }
-        let Some(build) = best(market.builds(&id).await?) else { return Ok(None) };
+        let Some(build) = find_build(market, &recipe.mod_loader, &id).await? else { return Ok(None) };
         if recipe.bans(&build.file.project_name) || new.len() > MAX_NEEDED {
             return Ok(None);
         }
@@ -148,6 +152,27 @@ async fn with_needed(
     let clashes = |a: &ModBuild, b: &ModBuild| a.conflicts.iter().any(|id| b.is_of(id));
     let fits = new.iter().all(|a| pot.iter().chain(&new).all(|b| !clashes(a, b) && !clashes(b, a)));
     Ok(fits.then_some(new))
+}
+
+/// The build of a mod to take. Quilt also runs the builds for Fabric, and many mods that
+/// others need have no build of their own for it.
+async fn find_build(market: &impl Market, loader: &ModLoader, id: &ProjectId) -> Result<Option<ModBuild>, Error> {
+    let own = best(market.builds(id, loader).await?);
+    if own.is_some() || *loader != ModLoader::Quilt {
+        return Ok(own);
+    }
+    let is_fabric_api = match id {
+        ProjectId::Modrinth(id) => id == FABRIC_API.0,
+        ProjectId::CurseForge(id) => *id == FABRIC_API.1,
+    };
+    // Not both, as each brings the same parts.
+    if is_fabric_api {
+        let quilted = best(market.builds(&ProjectId::Modrinth(QUILTED_FABRIC_API.into()), loader).await?);
+        if quilted.is_some() {
+            return Ok(quilted);
+        }
+    }
+    Ok(best(market.builds(id, &ModLoader::Fabric).await?))
 }
 
 /// The newest build that every launcher can download, a release if there is one.
@@ -194,7 +219,7 @@ fn random_below(limit: u32) -> Result<u32, Error> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use yaminabe_launcher_shared::datamodels::{ModCategory, ModLoader, ProjectFileInfo, ProjectFileTarget};
+    use yaminabe_launcher_shared::datamodels::{ModCategory, ProjectFileInfo, ProjectFileTarget};
 
     pub fn recipe() -> Recipe {
         Recipe {
@@ -250,7 +275,7 @@ pub mod tests {
             Ok(ModProjectSearchResults { items: items.collect(), total: self.0.len() as u32 })
         }
 
-        async fn builds(&self, id: &ProjectId) -> Result<Vec<ModBuild>, Error> {
+        async fn builds(&self, id: &ProjectId, _: &ModLoader) -> Result<Vec<ModBuild>, Error> {
             Ok(self.0.iter().filter(|(build, ..)| build.is_of(id)).map(|(build, ..)| build.clone()).collect())
         }
     }
@@ -301,6 +326,45 @@ pub mod tests {
         assert_eq!(fits("enemy").await, None);
         assert_eq!(fits("lost").await, None);
         assert_eq!(fits("needy").await, Some(1), "what it needs is there");
+    }
+
+    /// Mods with the loader that each is for.
+    struct Loaders(Vec<(ModBuild, ModLoader)>);
+
+    impl Market for Loaders {
+        async fn page(&self, _: Platform, _: u32) -> Result<ModProjectSearchResults, Error> {
+            unreachable!("nothing is drawn")
+        }
+
+        async fn builds(&self, id: &ProjectId, loader: &ModLoader) -> Result<Vec<ModBuild>, Error> {
+            Ok(self.0.iter().filter(|(build, of)| build.is_of(id) && of == loader).map(|(build, _)| build.clone()).collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn quilt_takes_what_a_mod_needs_from_fabric() {
+        let needing = |id: &str, needs: &[&str]| {
+            let mut build = build(id, id);
+            build.needs = needs.iter().map(|id| modrinth(id)).collect();
+            (build, ModLoader::Quilt)
+        };
+        let mut market = Loaders(vec![
+            needing("a", &[FABRIC_API.0, "lib"]),
+            (build(FABRIC_API.0, "Fabric API"), ModLoader::Fabric),
+            (build("lib", "Lib"), ModLoader::Fabric),
+        ]);
+        let quilt = Recipe { mod_loader: ModLoader::Quilt, ..recipe() };
+        let with = async |market: &Loaders, recipe: &Recipe, pot: &[ModBuild]| {
+            let new = with_needed(market, recipe, pot, &modrinth("a")).await.unwrap()?;
+            Some(ids(&new.into_iter().map(|build| build.file.source).collect::<Vec<_>>()))
+        };
+        assert_eq!(with(&market, &quilt, &[]).await.unwrap(), [FABRIC_API.0, "a", "lib"]);
+        assert_eq!(with(&market, &Recipe { mod_loader: ModLoader::Forge, ..recipe() }, &[]).await, None);
+
+        let quilted = build(QUILTED_FABRIC_API, "QFAPI");
+        market.0.push((quilted.clone(), ModLoader::Quilt));
+        assert_eq!(with(&market, &quilt, &[]).await.unwrap(), ["a", "lib", QUILTED_FABRIC_API]);
+        assert_eq!(with(&market, &quilt, &[quilted]).await.unwrap(), ["a", "lib"], "it is there already");
     }
 
     #[tokio::test]

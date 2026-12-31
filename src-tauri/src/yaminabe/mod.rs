@@ -4,7 +4,7 @@ mod room;
 use std::path::Path;
 
 use yaminabe_launcher_shared::datamodels::{
-    InstanceMeta, ModProjectSearchResults, ModState, Platform, ProjectFileTarget, ProjectId, ProjectSortField, Recipe,
+    InstanceMeta, ModLoader, ModProjectSearchResults, ModState, Platform, ProjectFileTarget, ProjectId, ProjectSortField, Recipe,
     SearchOptions,
 };
 use yaminabe_launcher_shared::error::Error;
@@ -41,9 +41,8 @@ impl Market for Sites<'_> {
         mod_repo::search_projects(&option, self.client, self.api_key).await
     }
 
-    async fn builds(&self, id: &ProjectId) -> Result<Vec<ModBuild>, Error> {
-        let Recipe { game_version, mod_loader, .. } = self.recipe;
-        mod_repo::list_mod_builds(id, game_version, mod_loader, self.client, self.api_key).await
+    async fn builds(&self, id: &ProjectId, loader: &ModLoader) -> Result<Vec<ModBuild>, Error> {
+        mod_repo::list_mod_builds(id, &self.recipe.game_version, loader, self.client, self.api_key).await
     }
 }
 
