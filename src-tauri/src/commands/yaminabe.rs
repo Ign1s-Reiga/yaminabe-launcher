@@ -24,6 +24,11 @@ impl AppState {
         self.room.lock().unwrap().clone().ok_or_else(|| Error::Room("you are in no room.".into()))
     }
 
+    /// Fails while another room is being opened or joined.
+    fn start_entering(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Error> {
+        self.entering_room.try_lock().map_err(|_| Error::Room("a room is being opened or joined already.".into()))
+    }
+
     async fn guest(&self, name: String, mods: u32) -> Guest {
         Guest { name, mods, curseforge: self.can_use_curseforge().await }
     }
@@ -60,6 +65,10 @@ fn enter(app: AppHandle, state: &AppState, room: Room) -> RoomView {
     // Not the room itself, which could then never be left.
     let seat = Arc::downgrade(&room);
     *state.room.lock().unwrap() = Some(room);
+    // Also for a page that was opened again meanwhile, which does not get the answer.
+    if let Err(e) = app.emit(EVT_ROOM, &view) {
+        warn!("failed to emit {EVT_ROOM}: {e}");
+    }
     tauri::async_runtime::spawn(async move {
         while changes.changed().await.is_ok() {
             let table = changes.borrow_and_update().clone();
@@ -96,6 +105,7 @@ pub async fn open_room(
     recipe: Recipe,
     state: State<'_, AppState>,
 ) -> Result<RoomView, Error> {
+    let _entering = state.start_entering()?;
     let room = Room::open(state.guest(name, mods).await, recipe).await?;
     Ok(enter(app, &state, room))
 }
@@ -108,6 +118,7 @@ pub async fn join_room(
     mods: u32,
     state: State<'_, AppState>,
 ) -> Result<RoomView, Error> {
+    let _entering = state.start_entering()?;
     let room = Room::join(&invite, state.guest(name, mods).await).await?;
     Ok(enter(app, &state, room))
 }
