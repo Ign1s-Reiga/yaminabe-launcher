@@ -392,6 +392,26 @@ async fn a_copy_deleted_with_the_launcher_stays_deleted() {
 }
 
 #[tokio::test]
+async fn a_sync_switched_on_after_the_deletion_stays_on() {
+    let fake = FakeDrive::start().await;
+    let (desktop, laptop) = in_step("on-again", &fake).await;
+    let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+    let switch = |computer: &Computer, on| SyncState::save_settings(&computer.0, Some(on), None).unwrap();
+    switch(&laptop, false);
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+    switch(&laptop, true);
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Uploaded);
+    assert!(SyncState::settings(&laptop.0, false, &[]).unwrap().enabled);
+
+    // One deleted later still counts.
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+    assert_eq!(laptop.sync(&fake).await, SyncOutcome::Removed);
+    switch(&desktop, true);
+    switch(&desktop, false);
+    assert_eq!(desktop.sync(&fake).await, SyncOutcome::Removed, "it was switched off again");
+}
+
+#[tokio::test]
 async fn a_revision_of_another_cloud_does_not_count() {
     let (before, now) = (FakeDrive::start().await, FakeDrive::start().await);
     let (desktop, laptop) = in_step("other-cloud", &before).await;
