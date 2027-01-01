@@ -181,15 +181,22 @@ impl AppState {
     /// The signed-in user's Google Drive.
     fn drive(&self) -> Result<Drive, Error> {
         let client = client()?;
-        let refresh_token = read_optional(REFRESH_ENTRY)?
+        let refresh_token = self.google_sign_in()?
             .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
-        // Here, as up to 2.3.1 it was not noted.
-        if self.settings.read().unwrap().has_google_sign_in != Some(true)
-            && let Err(e) = self.change_settings(|settings| settings.has_google_sign_in = Some(true))
-        {
-            warn!("cannot note the sign-in to Google Drive: {e}");
-        }
         Ok(Drive::new(self.http_client.clone(), client, refresh_token))
+    }
+
+    /// The sign-in to Google Drive, if there is one. Whether there is gets noted, for when
+    /// it cannot be read. Up to 2.3.1 it was not.
+    fn google_sign_in(&self) -> Result<Option<String>, Error> {
+        let token = read_optional(REFRESH_ENTRY)?;
+        let found = Some(token.is_some());
+        if self.settings.read().unwrap().has_google_sign_in != found
+            && let Err(e) = self.change_settings(|settings| settings.has_google_sign_in = found)
+        {
+            warn!("cannot note whether there is a sign-in to Google Drive: {e}");
+        }
+        Ok(token)
     }
 
     fn storage(&self, provider: SyncProvider) -> Result<Storage, Error> {
@@ -221,7 +228,7 @@ impl AppState {
         match provider {
             SyncProvider::GoogleDrive => {
                 GoogleClient::built_in().is_some()
-                    && read_optional(REFRESH_ENTRY).map_or(settings.has_google_sign_in != Some(false), |token| token.is_some())
+                    && self.google_sign_in().map_or(settings.has_google_sign_in != Some(false), |token| token.is_some())
             }
             SyncProvider::Folder => !settings.sync_folder.is_empty(),
             SyncProvider::WebDav => settings.sync_webdav.is_some(),
