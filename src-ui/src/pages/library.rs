@@ -1,5 +1,6 @@
 use crate::app::LibraryError;
 use crate::bookmarks::Bookmarks;
+use crate::components::activity_dock::InstallJob;
 use crate::components::card::pack_tile::PackTile;
 use crate::components::card::result_card::ResultCard;
 use crate::components::cloud_library::{CloudInstances, CloudShelf};
@@ -20,6 +21,13 @@ use crate::components::card::Layout;
 /// category named "Default" gets no tab of its own.
 fn matches_active_category(inst: &InstanceMeta, active: &str) -> bool {
     inst.category == active || (active == "Default" && inst.category.is_empty())
+}
+
+/// What the job of the instance `id` is doing now.
+fn install_step(jobs: RwSignal<Vec<InstallJob>>, id: String) -> Signal<String> {
+    Signal::derive(move || {
+        jobs.with(|jobs| jobs.iter().find(|job| job.id == id).map(|job| job.step.clone()).unwrap_or_default())
+    })
 }
 
 /// One choice an `IconSwitch` offers.
@@ -88,7 +96,22 @@ pub fn LibraryPage() -> impl IntoView {
 
     // ── modal state ────────────────────────────────────────────────────────
     let show_create_modal = RwSignal::new(false);
-    let pending_instances: RwSignal<Vec<InstanceMeta>> = RwSignal::new(vec![]);
+
+    // The instances that are being made, from any page, until they are in the list.
+    let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs context");
+    let installing = Memo::new(move |_| {
+        jobs.with(|jobs| instances.with(|there| {
+            jobs.iter()
+                .filter(|job| !job.done && job.error.is_none() && !there.iter().any(|inst| inst.id == job.id))
+                .map(|job| InstanceMeta {
+                    id: job.id.clone(),
+                    name: job.name.clone(),
+                    category: job.category.clone(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        }))
+    });
 
     // ── category state ─────────────────────────────────────────────────────
     let extra_categories: RwSignal<Vec<String>> = RwSignal::new(vec![]);
@@ -107,7 +130,7 @@ pub fn LibraryPage() -> impl IntoView {
     // ── derived tab list ───────────────────────────────────────────────────
     let all_tabs = Signal::derive(move || {
         let mut v = vec!["Default".to_string()];
-        for inst in instances.get() {
+        for inst in instances.get().into_iter().chain(installing.get()) {
             if !inst.category.is_empty() && !v.contains(&inst.category) {
                 v.push(inst.category.clone());
             }
@@ -162,7 +185,7 @@ pub fn LibraryPage() -> impl IntoView {
     };
     let title = move || format!("# {}", view_mode.get().label());
 
-    // The category's instances, then the ones of it still being created.
+    // The category's instances, then the ones of it still being made.
     let instance_cards = move |layout: Layout| view! {
         <For
             each=move || {
@@ -179,14 +202,14 @@ pub fn LibraryPage() -> impl IntoView {
         <For
             each=move || {
                 let active = active_category.get();
-                pending_instances.get().into_iter()
+                installing.get().into_iter()
                     .filter(|inst| matches_active_category(inst, &active))
                     .collect::<Vec<_>>()
             }
             key=|v| v.id.clone()
             let(inst)
         >
-            <InstanceCard instance=inst pending=true layout=layout />
+            <InstanceCard installing=install_step(jobs, inst.id.clone()) instance=inst layout=layout />
         </For>
     };
     let load_error = css! {
@@ -258,14 +281,7 @@ pub fn LibraryPage() -> impl IntoView {
         </div>
 
         // ── create instance modal ─────────────────────────────────────────
-        <CreateInstanceModal
-            show=show_create_modal
-            on_creating=Callback::new(move |inst: InstanceMeta| pending_instances.update(|v| v.push(inst)))
-            on_created=Callback::new(move |name: String| {
-                pending_instances.update(|v| v.retain(|i| i.name != name));
-                refresh.update(|n| *n += 1);
-            })
-        />
+        <CreateInstanceModal show=show_create_modal />
 
         // ── add category modal ────────────────────────────────────────────
         <Show when=move || show_add_category_modal.get()>

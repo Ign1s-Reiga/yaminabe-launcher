@@ -86,6 +86,8 @@ impl LogLevel {
 pub struct InstallProgress {
     pub id: String,
     pub name: String,
+    /// The category of an instance that is being made. Else empty.
+    pub category: String,
     pub step: String,
     pub done: bool,
     pub error: Option<String>,

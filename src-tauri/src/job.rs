@@ -10,6 +10,8 @@ pub struct Job<'a> {
     pub id: &'a str,
     /// The instance's name.
     pub name: &'a str,
+    /// The category of a new instance, for its card until it is there. Else empty.
+    pub category: &'a str,
 }
 
 impl Job<'_> {
@@ -39,6 +41,7 @@ impl Job<'_> {
         let progress = InstallProgress {
             id: self.id.to_string(),
             name: self.name.to_string(),
+            category: self.category.to_string(),
             step: step.to_string(),
             done,
             error,
