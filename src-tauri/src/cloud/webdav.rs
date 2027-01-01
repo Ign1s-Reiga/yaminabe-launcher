@@ -191,13 +191,14 @@ impl WebDav {
         self.delete_at(&self.url(id)?).await
     }
 
-    pub async fn remove_left_overs(&self, folder: &str) -> Result<(), Error> {
+    pub async fn remove_left_overs(&self, folder: &str, name: Option<&str>) -> Result<(), Error> {
+        let mut all = Ok(());
         for Found { stored, .. } in self.find(&self.url(folder)?, "1").await?.unwrap_or_default() {
-            if is_left_over(&stored) {
-                self.delete_at(&below(&self.own, &format!("{folder}{stored}"))).await?;
+            if is_left_over(&stored, name) {
+                all = all.and(self.delete_at(&below(&self.own, &format!("{folder}{stored}"))).await);
             }
         }
-        Ok(())
+        all
     }
 
     async fn delete_at(&self, url: &Url) -> Result<(), Error> {
