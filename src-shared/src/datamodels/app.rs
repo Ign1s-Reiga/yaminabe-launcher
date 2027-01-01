@@ -144,6 +144,9 @@ pub struct AppSettings {
     /// The storage that instances sync with, if it is set up.
     #[serde(default)]
     pub sync_provider: SyncProvider,
+    /// Whether the user signed in to Google Drive, for when the sign-in cannot be read.
+    #[serde(default)]
+    pub google_signed_in: bool,
     /// Empty unless a folder is set up as a storage.
     #[serde(default)]
     pub sync_folder: String,
@@ -171,6 +174,7 @@ impl Default for AppSettings {
             window_height: 0,
             last_played_instance_id: String::new(),
             sync_provider: SyncProvider::default(),
+            google_signed_in: false,
             sync_folder: String::new(),
             sync_webdav: None,
             sync_all: false,

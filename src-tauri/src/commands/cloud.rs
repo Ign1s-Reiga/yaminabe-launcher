@@ -142,7 +142,10 @@ pub async fn use_storage(provider: SyncProvider, state: State<'_, AppState>) -> 
 #[tauri::command]
 pub async fn remove_storage(provider: SyncProvider, state: State<'_, AppState>) -> Result<(), Error> {
     let forget = || match provider {
-        SyncProvider::GoogleDrive => delete_one(REFRESH_ENTRY),
+        SyncProvider::GoogleDrive => {
+            delete_one(REFRESH_ENTRY)?;
+            state.change_settings(|settings| settings.google_signed_in = false)
+        }
         SyncProvider::Folder => state.change_settings(|settings| settings.sync_folder.clear()),
         SyncProvider::WebDav => {
             delete_one(WEBDAV_ENTRY)?;
@@ -180,6 +183,12 @@ impl AppState {
         let client = client()?;
         let refresh_token = read_optional(REFRESH_ENTRY)?
             .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
+        // Here, as up to 2.3.1 it was not noted.
+        if !self.settings.read().unwrap().google_signed_in
+            && let Err(e) = self.change_settings(|settings| settings.google_signed_in = true)
+        {
+            warn!("cannot note the sign-in to Google Drive: {e}");
+        }
         Ok(Drive::new(self.http_client.clone(), client, refresh_token))
     }
 
@@ -205,12 +214,14 @@ impl AppState {
         self.storage(provider)
     }
 
-    /// One whose sign-in or password cannot be read counts too, and its check says why.
+    /// One whose sign-in or password cannot be read counts too, and its check says why. But
+    /// not Google Drive without a sign-in, as that is in use from the start.
     fn is_set_up(&self, provider: SyncProvider) -> bool {
         let settings = self.settings.read().unwrap().clone();
         match provider {
             SyncProvider::GoogleDrive => {
-                GoogleClient::built_in().is_some() && !matches!(read_optional(REFRESH_ENTRY), Ok(None))
+                GoogleClient::built_in().is_some()
+                    && read_optional(REFRESH_ENTRY).map_or(settings.google_signed_in, |token| token.is_some())
             }
             SyncProvider::Folder => !settings.sync_folder.is_empty(),
             SyncProvider::WebDav => settings.sync_webdav.is_some(),
