@@ -78,6 +78,8 @@ pub async fn launch_instance(
     // duplicate IPC call (e.g. after a WebView reload, whose registry no longer
     // remembers the live process) must not disturb the existing entry. The guard
     // frees only our own claim, and only on paths that reach here after claiming it.
+    // Changing the storage takes a while if the old one does not answer. Else the claim fails.
+    drop(state.storage_change.read().await);
     let activity = state.claim(&instance_id, InstanceActivity::Preparing)?;
     // A second copy would share the first one's worlds.
     refuse_while_game_runs(&state.instance_dir(&instance_id)?, true).await?;
