@@ -10,7 +10,7 @@ use reqwest::{Body, Client, Method, RequestBuilder, Response, StatusCode, Url};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use yaminabe_launcher_shared::error::Error;
 use super::http::{self, Failure, MAX_RETRIES, REQUEST_TIMEOUT};
-use super::storage::{CloudFile, OWN_FOLDER, Target, check_id, name_in, places, stamped_after};
+use super::storage::{CloudFile, OWN_FOLDER, Target, check_id, is_left_over, name_in, places, stamped_after};
 use crate::http_utils::rejected_status;
 
 /// How much of a file is handed over at once, and how long the server may take for it.
@@ -189,6 +189,15 @@ impl WebDav {
 
     pub async fn delete(&self, id: &str) -> Result<(), Error> {
         self.delete_at(&self.url(id)?).await
+    }
+
+    pub async fn remove_left_overs(&self, folder: &str) -> Result<(), Error> {
+        for Found { stored, .. } in self.find(&self.url(folder)?, "1").await?.unwrap_or_default() {
+            if is_left_over(&stored) {
+                self.delete_at(&below(&self.own, &format!("{folder}{stored}"))).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn delete_at(&self, url: &Url) -> Result<(), Error> {

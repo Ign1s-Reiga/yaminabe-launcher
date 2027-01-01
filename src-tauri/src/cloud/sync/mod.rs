@@ -188,6 +188,9 @@ impl SyncRun<'_> {
             warn!("cannot tell other computers that '{}' is being uploaded: {e}", local.meta.name);
         }
         let work = async {
+            if let Err(e) = cloud.remove_left_overs(&id).await {
+                warn!("cannot remove what broken uploads left in the cloud: {e}");
+            }
             let revision = self.transfer.upload(&local, newest).await?;
             self.transfer.publish(&mut local.state, revision).await
         };
