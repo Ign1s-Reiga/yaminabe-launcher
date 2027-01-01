@@ -47,20 +47,22 @@ pub async fn draw(
             Ok(size) => pools.push((*site, size)),
             Err(e) => {
                 warn!("nothing is drawn from {site:?}: {e}");
-                failed = Some(e);
+                failed = Some((*site, e));
             }
         }
     }
-    if pools.is_empty() && let Some(e) = failed {
-        return Err(e);
-    }
+    let outage = match failed {
+        Some((_, e)) if pools.is_empty() => return Err(e),
+        Some((site, e)) => format!(" {site:?} could not be read, so its mods are missing: {e}"),
+        None => String::new(),
+    };
     let total: u32 = pools.iter().map(|(_, size)| size).sum();
     let mut pot: Vec<ModBuild> = Vec::new();
     let (mut drawn, mut misses) = (0, 0);
     while drawn < count {
         if total == 0 || misses == MAX_MISSES {
             return Err(Error::Room(format!(
-                "only {drawn} of {count} mods could be found that fit together. Loosen the filters, or throw in fewer."
+                "only {drawn} of {count} mods could be found that fit together. Loosen the filters, or throw in fewer.{outage}"
             )));
         }
         match draw_one(market, recipe, &pools, random_below(total)?, &pot).await {
@@ -327,6 +329,8 @@ pub mod tests {
         let stall = Stall(vec![(build("a", "A"), 1, "")]);
         let both = [Platform::Modrinth, Platform::CurseForge];
         assert_eq!(ids(&draw(&stall, &recipe(), &both, 1, |_| {}).await.unwrap()), ["a"]);
+        let error = draw(&Stall(Vec::new()), &recipe(), &both, 1, |_| {}).await.unwrap_err().to_string();
+        assert!(error.contains("CurseForge could not be read"), "{error}");
         let error = draw(&stall, &recipe(), &both[1..], 1, |_| {}).await.unwrap_err();
         assert!(matches!(error, Error::HttpRequestRejected(503, _)));
     }
