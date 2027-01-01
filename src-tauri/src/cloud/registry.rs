@@ -421,7 +421,9 @@ impl<'a> CloudFolder<'a> {
             if !is_noted {
                 return Err(Error::Cloud("this instance is not there any more.".into()));
             }
-            return self.storage.remove_left_overs(&self.instances, Some(id)).await;
+            let left = self.storage.remove_left_overs(&self.instances, Some(id)).await;
+            // Up to 2.3.1 they were named so for every instance, and may be of this one.
+            return left.and(self.storage.remove_left_overs(&self.instances, Some("folder")).await);
         }
         let delete = async {
             // First, so that no other computer finds it gone without the note. In a folder of
