@@ -6,8 +6,10 @@ use yaminabe_launcher_shared::datamodels::{DownloadSource, NetworkLevel, Sandbox
 use super::folders::{DEFAULT_FOLDERS, OLD_DEFAULT_FOLDERS};
 use super::swap::{BACKUP_DIR, READY_DIR, STAGING_DIR, SWAP_FILE, Swap};
 use super::*;
-use crate::cloud::fake::FakeDrive;
+use crate::cloud::fake::{FakeDrive, serve_webdav};
+use crate::cloud::folder::LocalFolder;
 use crate::cloud::registry::CloudFolder;
+use crate::cloud::storage::{OWN_FOLDER, Storage};
 use crate::commands::instance::LAUNCHER_DIR;
 use crate::json::write_json;
 
@@ -55,12 +57,12 @@ impl Computer {
         self.read(&format!("{LAUNCHER_DIR}/{BACKUP_DIR}/{path}"))
     }
 
-    async fn try_sync(&self, fake: &FakeDrive, keep: Option<SyncChoice>) -> Result<SyncOutcome, Error> {
+    async fn try_sync(&self, fake: &impl AsRef<Storage>, keep: Option<SyncChoice>) -> Result<SyncOutcome, Error> {
         self.run_sync(fake, keep, false).await
     }
 
-    async fn run_sync(&self, fake: &FakeDrive, keep: Option<SyncChoice>, launching: bool) -> Result<SyncOutcome, Error> {
-        let cloud = CloudFolder::open(&fake.drive).await?;
+    async fn run_sync(&self, fake: &impl AsRef<Storage>, keep: Option<SyncChoice>, launching: bool) -> Result<SyncOutcome, Error> {
+        let cloud = CloudFolder::open(fake.as_ref()).await?;
         let transfer = Transfer { cloud: &cloud, dir: &self.0, report: &|_| {} };
         let outcome = SyncRun { transfer, excluded: &[], keep: keep.as_ref(), launching }.run().await;
         for left in [STAGING_DIR, READY_DIR] {
@@ -69,18 +71,18 @@ impl Computer {
         outcome
     }
 
-    async fn sync(&self, fake: &FakeDrive) -> SyncOutcome {
+    async fn sync(&self, fake: &impl AsRef<Storage>) -> SyncOutcome {
         self.try_sync(fake, None).await.unwrap()
     }
 
     /// Sync with a conflict, and keep what this computer has.
-    async fn keep_here(&self, fake: &FakeDrive, launching: bool) -> SyncOutcome {
+    async fn keep_here(&self, fake: &impl AsRef<Storage>, launching: bool) -> SyncOutcome {
         let SyncOutcome::Conflict(cloud) = self.run_sync(fake, None, launching).await.unwrap() else { panic!("no conflict") };
         self.run_sync(fake, Some(SyncChoice::Here(cloud)), launching).await.unwrap()
     }
 
     /// Sync with a conflict, and take the cloud's only other revision.
-    async fn take_cloud(&self, fake: &FakeDrive) -> SyncOutcome {
+    async fn take_cloud(&self, fake: &impl AsRef<Storage>) -> SyncOutcome {
         let SyncOutcome::Conflict(cloud) = self.sync(fake).await else { panic!("no conflict") };
         let [theirs] = &cloud[..] else { panic!("{} choices", cloud.len()) };
         self.try_sync(fake, Some(SyncChoice::Cloud(theirs.clone()))).await.unwrap()
@@ -106,7 +108,7 @@ async fn download_new(cloud: &CloudFolder<'_>, id: &str, to: &Computer) -> Resul
 }
 
 /// Two computers that have the same revision.
-async fn in_step(test: &str, fake: &FakeDrive) -> (Computer, Computer) {
+async fn in_step(test: &str, fake: &impl AsRef<Storage>) -> (Computer, Computer) {
     let (desktop, laptop) = (Computer::new(test, "desktop"), Computer::new(test, "laptop"));
     desktop.write("saves/World/level.dat", "day 1");
     desktop.write("mods/a.jar", "a");
@@ -1055,4 +1057,96 @@ fn bad_folders_are_refused() {
     assert!(bad.contains("../.."));
     computer.write(&SyncState::path(), &bad);
     assert_eq!(SyncState::load(&computer.0).unwrap().folders, None);
+}
+
+/// An empty folder for a storage, removed when dropped.
+fn place(test: &str) -> Computer {
+    let place = Computer::new(test, "storage");
+    fs::remove_dir_all(&place.0).unwrap();
+    fs::create_dir(&place.0).unwrap();
+    place
+}
+
+/// What every storage has to do, with one computer after the other.
+async fn syncs(test: &str, storage: Storage, place: &Computer) {
+    let (desktop, laptop) = in_step(test, &storage).await;
+    desktop.write("saves/World/level.dat", &"day 2 ".repeat(200_000));
+    desktop.write("note #1 100%.txt", "a name that an address has to quote");
+    for day in ["day 3", "day 4", "day 5"] {
+        desktop.write("saves/World/region.mca", day);
+        assert_eq!(desktop.sync(&storage).await, SyncOutcome::Uploaded);
+    }
+    assert_eq!(laptop.sync(&storage).await, SyncOutcome::Downloaded);
+    assert_eq!(laptop.read("saves/World/region.mca").unwrap(), "day 5");
+    assert_eq!(laptop.read("note #1 100%.txt"), desktop.read("note #1 100%.txt"));
+    assert_eq!(desktop.sync(&storage).await, SyncOutcome::UpToDate);
+
+    desktop.write("saves/World/region.mca", "desktop");
+    laptop.write("saves/World/region.mca", "laptop");
+    assert_eq!(desktop.sync(&storage).await, SyncOutcome::Uploaded);
+    assert_eq!(laptop.keep_here(&storage, false).await, SyncOutcome::Uploaded);
+    assert_eq!(desktop.sync(&storage).await, SyncOutcome::Downloaded);
+    assert_eq!(desktop.read("saves/World/region.mca").unwrap(), "laptop");
+
+    let cloud = CloudFolder::open(&storage).await.unwrap();
+    cloud.set_running("1", "LAPTOP", true).await.unwrap();
+    assert_eq!(cloud.running("1").await.unwrap()[0].computer, "LAPTOP");
+    cloud.set_running("1", "LAPTOP", false).await.unwrap();
+    assert!(cloud.running("1").await.unwrap().is_empty());
+    assert_eq!(cloud.repair().await.unwrap().instances.len(), 1);
+    // Another computer that locks it, whatever its clock says.
+    let refused = cloud.locked("1", "DESKTOP", async { cloud.locked("1", "LAPTOP", async { Ok(()) }).await }).await;
+    assert!(matches!(refused, Err(Error::Busy(_))), "{refused:?}");
+
+    // Only the last two revisions are left, and nothing of the uploads.
+    let own = place.0.join(OWN_FOLDER);
+    let mut names = Vec::new();
+    let mut folders = vec![own];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            }
+            names.push(entry.file_name().into_string().unwrap());
+        }
+    }
+    assert!(names.iter().all(|name| name.contains('~')), "{names:?}");
+    assert_eq!(names.iter().filter(|name| name.contains("~manifest-")).count(), 2, "{names:?}");
+    assert_eq!(names.iter().filter(|name| name.contains("~saves-")).count(), 2, "{names:?}");
+
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+    assert_eq!(laptop.sync(&storage).await, SyncOutcome::Removed);
+}
+
+#[tokio::test]
+async fn a_folder_syncs() {
+    let place = place("folder");
+    syncs("folder", Storage::Folder(LocalFolder::new(&place.0)), &place).await;
+}
+
+#[tokio::test]
+async fn a_webdav_server_syncs() {
+    let place = place("webdav");
+    let storage = Storage::WebDav(serve_webdav(place.0.clone()).await);
+    syncs("webdav", storage, &place).await;
+}
+
+#[tokio::test]
+async fn another_storage_gets_a_copy_of_its_own() {
+    let (first, second) = (place("first"), place("second"));
+    let [first, second] = [&first, &second].map(|place| Storage::Folder(LocalFolder::new(&place.0)));
+    let (desktop, laptop) = in_step("switch", &first).await;
+    assert_eq!(desktop.sync(&second).await, SyncOutcome::Uploaded);
+    // It has the same files, but that is only known once it has the same revision.
+    assert!(matches!(laptop.sync(&second).await, SyncOutcome::Conflict(_)));
+    assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 1");
+}
+
+#[tokio::test]
+async fn a_drive_that_is_not_there_is_not_made() {
+    let place = place("gone");
+    let storage = Storage::Folder(LocalFolder::new(&place.0.join("NAS")));
+    let error = CloudFolder::open(&storage).await.err().unwrap().to_string();
+    assert!(error.contains("cannot be reached"), "{error}");
+    assert!(!place.0.join("NAS").exists());
 }

@@ -1,30 +1,17 @@
-use bamboo_css_macro::{css, cx};
+use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
-use leptos_router::components::A;
 use phosphor_leptos::{Icon, GOOGLE_DRIVE_LOGO};
-use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{AppSettings, DEFAULT_FOLDERS, DriveAccount, GoogleDriveStatus, OTHER_FILES};
+use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus};
 
-use crate::components::instance_sync::sync_folder_label;
-use crate::components::settings::SettingsProp;
 use crate::components::ui::*;
 use crate::ipc;
 
-#[derive(Serialize)]
-struct SyncAllArgs {
-    on: bool,
-}
-
-#[derive(Serialize)]
-struct ExcludedArgs {
-    folders: Vec<String>,
-}
-
-/// Connects the user's Google Drive: the sign-in, and after that whose Drive it
-/// is, how full it is, and what syncs with it.
+/// Connects the user's Google Drive: the sign-in, and after that whose Drive it is and
+/// how full it is. `in_use` says whether the instances are kept there, and `on_change`
+/// is called when that may have changed.
 #[component]
-pub fn GoogleDriveSection() -> impl IntoView {
+pub fn GoogleDrivePanel(#[prop(into)] in_use: Signal<bool>, on_change: Callback<()>) -> impl IntoView {
     // `None` until the backend has answered.
     let status: RwSignal<Option<GoogleDriveStatus>> = RwSignal::new(None);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
@@ -56,7 +43,10 @@ pub fn GoogleDriveSection() -> impl IntoView {
     };
     let run = move |command: &'static str| {
         error.set(None);
-        leptos::task::spawn_local(async move { show(ipc::call_noargs(command).await) });
+        leptos::task::spawn_local(async move {
+            show(ipc::call_noargs(command).await);
+            on_change.try_run(());
+        });
     };
     let cancel = move || {
         leptos::task::spawn_local(async move {
@@ -72,60 +62,26 @@ pub fn GoogleDriveSection() -> impl IntoView {
             let answer = ipc::call_noargs("connect_google_drive").await;
             signing_in.try_set(false);
             show(answer);
+            on_change.try_run(());
         });
     });
 
-    run("get_google_drive_status");
+    let use_it = Callback::new(move |_| {
+        error.set(None);
+        leptos::task::spawn_local(async move {
+            if let Err(e) = ipc::call_noargs::<()>("use_google_drive").await {
+                error.try_set(Some(e));
+            }
+            on_change.try_run(());
+        });
+    });
+
+    leptos::task::spawn_local(async move { show(ipc::call_noargs("get_google_drive_status").await) });
     on_cleanup(move || {
         if signing_in.get_untracked() {
             cancel();
         }
     });
-
-    // `None` until they are loaded.
-    let sync_all: RwSignal<Option<bool>> = RwSignal::new(None);
-    let excluded: RwSignal<Option<Vec<String>>> = RwSignal::new(None);
-    leptos::task::spawn_local(async move {
-        match ipc::call_noargs::<AppSettings>("get_settings").await {
-            Ok(settings) => {
-                sync_all.try_set(Some(settings.sync_all));
-                excluded.try_set(Some(settings.sync_excluded));
-            }
-            Err(e) => { error.try_set(Some(e)); }
-        }
-    });
-    let set_sync_all = Callback::new(move |on: bool| {
-        error.set(None);
-        leptos::task::spawn_local(async move {
-            match ipc::call::<_, ()>("set_sync_all", SyncAllArgs { on }).await {
-                Ok(()) => { sync_all.try_set(Some(on)); }
-                Err(e) => { error.try_set(Some(e)); }
-            }
-        });
-    });
-    let is_included = move |name: &str| {
-        excluded.with(|list| list.iter().flatten().all(|e| !e.eq_ignore_ascii_case(name)))
-    };
-    // While one change is saved, no other can be made.
-    let saving = RwSignal::new(false);
-    let include = move |name: &'static str, on: bool| {
-        error.set(None);
-        saving.set(true);
-        let before = excluded.get_untracked();
-        let folders: Vec<String> = DEFAULT_FOLDERS
-            .into_iter()
-            .filter(|f| if *f == name { !on } else { !untrack(|| is_included(f)) })
-            .map(str::to_string)
-            .collect();
-        excluded.set(Some(folders.clone()));
-        leptos::task::spawn_local(async move {
-            if let Err(e) = ipc::call::<_, ()>("set_sync_excluded", ExcludedArgs { folders }).await {
-                error.try_set(Some(e));
-                excluded.try_set(before);
-            }
-            saving.try_set(false);
-        });
-    };
 
     let text = css! {
         font-size: 0.88rem;
@@ -180,29 +136,6 @@ pub fn GoogleDriveSection() -> impl IntoView {
         flex-shrink: 0;
         gap: 8px;
     };
-    let control = css! {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-height: 40px;
-        font-size: 0.88rem;
-    };
-    let folder_list = css! {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-        gap: 10px 16px;
-        padding: 11px 0 4px 0;
-        font-size: 0.88rem;
-    };
-    let folder = css! {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        cursor: pointer;
-        & input { flex-shrink: 0; accent-color: #3a9e5f; }
-    };
-    let wide = css! { grid-column: 1 / -1; };
-
     let account_details = move || match account.get() {
         None => view! { <p class=state>"Checking the connection…"</p> }.into_any(),
         Some(Ok(a)) => {
@@ -224,25 +157,13 @@ pub fn GoogleDriveSection() -> impl IntoView {
             <p class=failed role="alert">{e}</p>
         }.into_any(),
     };
-    let folders = move || DEFAULT_FOLDERS.into_iter().map(|name| view! {
-        <label class=cx!(folder, if name == OTHER_FILES { wide } else { "" })>
-            <input
-                type="checkbox"
-                prop:checked=move || is_included(name)
-                prop:disabled=move || saving.get() || excluded.with(Option::is_none)
-                on:change=move |ev| include(name, event_target_checked(&ev))
-            />
-            <span>{sync_folder_label(name)}</span>
-        </label>
-    }).collect_view();
-
     view! {
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
         {move || match status.get() {
             None if error.with(Option::is_some) => ().into_any(),
             None => view! { <p class=text>"Loading…"</p> }.into_any(),
             Some(GoogleDriveStatus::Unavailable) => view! {
-                <p class=text>"This build of the launcher has no Google sign-in, so Cloud Sync is not available."</p>
+                <p class=text>"This build of the launcher has no Google sign-in, so choose another storage."</p>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) if signing_in.get() => view! {
                 <p class=text role="status">
@@ -262,6 +183,9 @@ pub fn GoogleDriveSection() -> impl IntoView {
                     <Icon icon=GOOGLE_DRIVE_LOGO size="32px" />
                     <div class=details>{account_details}</div>
                     <div class=actions>
+                        <Show when=move || !in_use.get()>
+                            <Button variant=ButtonVariant::Primary size=ButtonSize::Small on_click=use_it>"Use Google Drive"</Button>
+                        </Show>
                         <Show when=move || matches!(account.get(), Some(Err(_)))>
                             <Button variant=ButtonVariant::Secondary size=ButtonSize::Small on_click=Callback::new(move |_| check())>"Try again"</Button>
                         </Show>
@@ -274,33 +198,6 @@ pub fn GoogleDriveSection() -> impl IntoView {
                         </Button>
                     </div>
                 </div>
-                <p class=text>
-                    {move || match sync_all.get() {
-                        None => "",
-                        Some(true) => "Your instances sync before each launch and after the game ends. ",
-                        Some(false) => "Next, choose what to sync: all instances here, or single ones in their own Settings tab. ",
-                    }}
-                    "To get an instance from another computer, open Cloud in the "
-                    <A href="/library">"Library"</A>
-                    "."
-                </p>
-                <SettingsProp label="Sync all instances" hint="Also new ones. Those you switched off in their own settings stay off.">
-                    <div class=control>
-                        <Switch
-                            checked=Signal::derive(move || sync_all.get().unwrap_or(false))
-                            disabled=Signal::derive(move || sync_all.get().is_none())
-                            on_change=set_sync_all
-                            label="Sync all instances"
-                        />
-                        <span>{move || sync_all.get().map(|on| if on { "On" } else { "Off" })}</span>
-                    </div>
-                </SettingsProp>
-                <SettingsProp
-                    label="What to sync"
-                    hint="For instances that have not synced yet. You can change it for each one in its own Settings tab. A modpack's mods and resource packs come from its site instead."
-                >
-                    <div class=folder_list role="group" aria-label="What to sync">{folders}</div>
-                </SettingsProp>
             }.into_any(),
         }}
     }

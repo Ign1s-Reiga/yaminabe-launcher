@@ -2,6 +2,19 @@ use super::app::RunningMarker;
 use super::minecraft::ModLoader;
 use serde::{Deserialize, Serialize};
 
+/// Where Cloud Sync keeps the instances of all computers. A password is never in here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum SyncStorage {
+    /// The user has stopped using the last one.
+    Off,
+    /// Also before anybody has signed in.
+    #[default]
+    GoogleDrive,
+    /// A folder on a drive or a network share.
+    Folder { path: String },
+    WebDav { url: String, user: String },
+}
+
 /// Whether the user is signed in to Google Drive.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GoogleDriveStatus {

@@ -12,7 +12,7 @@ struct DeleteArgs {
     id: String,
 }
 
-/// Deletes an instance's copy in Google Drive, once the user has confirmed it.
+/// Deletes an instance's copy in the cloud, once the user has confirmed it.
 #[component]
 pub fn DeleteCloudCopy(
     id: String,
@@ -80,8 +80,8 @@ pub fn DeleteCloudCopy(
         <Show when=move || open.get()>
             <DialogOverlay>
                 <DialogBox>
-                    <div role="alertdialog" aria-label="Delete from Google Drive">
-                        <p class=title>"Delete from Google Drive"</p>
+                    <div role="alertdialog" aria-label="Delete from the cloud">
+                        <p class=title>"Delete from the cloud"</p>
                         <p class=text>{question.get_value()}</p>
                         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
                     </div>

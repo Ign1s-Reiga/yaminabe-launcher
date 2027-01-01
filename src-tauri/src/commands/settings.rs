@@ -103,6 +103,7 @@ pub fn save_settings(
     let mut current = state.settings.write().unwrap();
     let settings = AppSettings {
         last_played_instance_id: current.last_played_instance_id.clone(),
+        sync_storage: current.sync_storage.clone(),
         sync_all: current.sync_all,
         sync_excluded: current.sync_excluded.clone(),
         sandbox_all: current.sandbox_all,

@@ -209,7 +209,7 @@ pub fn SandboxSection(instance_id: String, settings: RwSignal<SandboxSettings>) 
             <summary>"What it protects"</summary>
             <ul>
                 <li>"Your files, passwords saved in Windows, browsers and other programs"</li>
-                <li>"Your Microsoft and Google sign-ins in the launcher"</li>
+                <li>"Your Microsoft, Google and WebDAV sign-ins in the launcher"</li>
                 <li>"Other instances, and the game files that all instances share"</li>
                 <li>"What you copied, unless you allow copy and paste"</li>
             </ul>

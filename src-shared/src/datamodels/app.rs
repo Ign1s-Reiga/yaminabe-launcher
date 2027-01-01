@@ -1,3 +1,4 @@
+use super::cloud::SyncStorage;
 use super::minecraft::ModLoader;
 use super::project::DownloadSource;
 use super::sandbox::SandboxSettings;
@@ -128,6 +129,8 @@ pub struct AppSettings {
     pub window_height: u32,
     #[serde(default)]
     pub last_played_instance_id: String,
+    #[serde(default)]
+    pub sync_storage: SyncStorage,
     /// Whether an instance is synced that has no choice of its own.
     #[serde(default)]
     pub sync_all: bool,
@@ -149,6 +152,7 @@ impl Default for AppSettings {
             window_width: 0,
             window_height: 0,
             last_played_instance_id: String::new(),
+            sync_storage: SyncStorage::default(),
             sync_all: false,
             sync_excluded: Vec::new(),
             sandbox_all: false,

@@ -15,14 +15,14 @@ struct DownloadArgs {
     instance: CloudInstance,
 }
 
-/// What the user's Google Drive holds, as the Library last heard.
+/// What the cloud holds, as the Library last heard.
 #[derive(Clone, Copy)]
 pub struct CloudShelf {
     library: RwSignal<CloudLibrary>,
     error: RwSignal<Option<String>>,
     /// Whether an answer has come at all.
     checked: RwSignal<bool>,
-    /// Raised to ask Google again.
+    /// Raised to ask again.
     attempt: RwSignal<u32>,
 }
 
@@ -59,14 +59,14 @@ impl CloudShelf {
         shelf
     }
 
-    /// Whether Google Drive has a newer version of a local instance, or `None`
+    /// Whether the cloud has a newer version of a local instance, or `None`
     /// if it is not synced.
     pub fn newer(self, id: String) -> Signal<Option<bool>> {
         Signal::derive(move || self.library.with(|l| l.synced.iter().find(|s| s.id == id).map(|s| s.newer)))
     }
 }
 
-/// The instances that are only in Google Drive, each with a button that starts its
+/// The instances that are only in the cloud, each with a button that starts its
 /// sync here.
 #[component]
 pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
@@ -129,10 +129,10 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
         });
         let label = format!("Sync {}", instance.name);
         let name = instance.name.clone();
-        let delete_label = format!("Delete {name} from Google Drive");
+        let delete_label = format!("Delete {name} from the cloud");
         let own_id = instance.id.clone();
         let question = format!(
-            "Delete \"{name}\" from Google Drive? It is not on this computer. This cannot be undone, and its \
+            "Delete \"{name}\" from the cloud? It is not on this computer. This cannot be undone, and its \
              worlds are gone unless another computer has them. Computers that have it keep it, but stop syncing it."
         );
         let about = format!(
@@ -178,7 +178,7 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
     view! {
         {move || shelf.error.get().map(|e| view! {
             <div class=problem role="status">
-                <span>{format!("Google Drive could not be checked. {e}")}</span>
+                <span>{format!("The cloud could not be checked. {e}")}</span>
                 <Button
                     variant=ButtonVariant::Secondary
                     on_click=Callback::new(move |_| shelf.attempt.update(|n| *n += 1))
@@ -194,10 +194,10 @@ pub fn CloudInstances(shelf: CloudShelf) -> impl IntoView {
                     <div class=status_area role="status">
                         <Icon icon=CLOUD size="40px" />
                         {move || if shelf.checked.get() {
-                            "Nothing to sync. Instances in your Google Drive that are not on this computer \
+                            "Nothing to sync. Instances in the cloud that are not on this computer \
                              show up here once you are signed in under Settings → Cloud Sync."
                         } else {
-                            "Checking Google Drive…"
+                            "Checking the cloud…"
                         }}
                     </div>
                 </Show>

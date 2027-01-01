@@ -22,7 +22,7 @@ tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 serde.workspace = true
 serde_json.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 tokio = { version = "1", features = ["full"] }
 log.workspace = true
 # bzip2/zstd/lzma are rare in modpack zips and installer jars, but a pack
@@ -42,6 +42,9 @@ flate2 = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 keyring-core = "1"
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false }
+percent-encoding = "2"
+quick-xml = "0.39"
 ammonia = "4"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 

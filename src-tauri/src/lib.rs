@@ -18,9 +18,10 @@ use crate::commands::auth::{
 };
 use crate::commands::bookmark::{add_bookmark, get_bookmarks, load_bookmarks, remove_bookmark};
 use crate::commands::cloud::{
-    cancel_google_drive_sign_in, check_google_drive, connect_google_drive, delete_cloud_instance,
+    cancel_google_drive_sign_in, check_google_drive, check_storage, connect_google_drive, delete_cloud_instance,
     disconnect_google_drive, download_cloud_instance, get_cloud_library, get_google_drive_status, get_sync_settings,
-    prepare_launch, save_sync_settings, set_sync_all, set_sync_excluded, sync_instance,
+    is_cloud_connected, prepare_launch, save_sync_settings, set_sync_all, set_sync_excluded, stop_using_storage,
+    sync_instance, use_google_drive, use_sync_folder, use_webdav,
 };
 use crate::commands::instance::{
     create_instance, delete_instance, find_instance_dir, get_instance_icon, get_instances, list_instance_mods,
@@ -131,7 +132,7 @@ pub struct AppState {
     pub google_sign_in_cancel: tokio::sync::Notify,
     /// Woken again and again while a launch waits for a sync to end.
     pub launch_waits: tokio::sync::Notify,
-    /// The instances that Google Drive says run on this computer, to take that
+    /// The instances that the cloud says run on this computer, to take that
     /// back also if their sync is switched off meanwhile.
     pub marked_running: Mutex<HashSet<String>>,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
@@ -498,6 +499,12 @@ pub fn run() {
             connect_google_drive,
             cancel_google_drive_sign_in,
             check_google_drive,
+            use_google_drive,
+            use_sync_folder,
+            use_webdav,
+            stop_using_storage,
+            check_storage,
+            is_cloud_connected,
             disconnect_google_drive,
             delete_cloud_instance,
             open_room,

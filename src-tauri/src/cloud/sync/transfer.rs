@@ -11,8 +11,8 @@ use super::folders::{Folders, other_files};
 use super::state::{PackState, Revision, SyncState};
 use super::swap::{Swap, SwapFolders};
 use crate::archive::{self, Archive};
-use crate::cloud::drive::Target;
 use crate::cloud::registry::{ArchiveRef, CloudFolder, Manifest, archive_name};
+use crate::cloud::storage::Target;
 use crate::commands::instance::{LAUNCHER_DIR, instance_meta_file};
 use crate::commands::launch::now_ms;
 use crate::json::{read_json, replace_file, write_json};
@@ -88,10 +88,10 @@ impl Transfer<'_> {
         let mut file = tokio::fs::File::open(&packed).await?;
         let progress = self.percent(format!("Uploading {}", label(path)), size);
         let target = Target::New { folder, name: &name };
-        let uploaded = self.cloud.drive.upload(target, &mut file, size, &sha1, progress).await?;
+        let file_id = self.cloud.storage.upload(target, &mut file, size, &sha1, progress).await?;
         drop(file);
         tokio::fs::remove_file(&packed).await?;
-        Ok(ArchiveRef { path: path.to_string(), file_id: uploaded.id, size, sha1 })
+        Ok(ArchiveRef { path: path.to_string(), file_id, size, sha1 })
     }
 
     /// Make an uploaded revision count. `false` is a conflict.
@@ -202,7 +202,7 @@ impl Transfer<'_> {
         let staging = SwapFolders::of(self.dir).staging();
         let packed = staging.join("download.tar.gz");
         let progress = self.percent(format!("Downloading {}", label(&archive.path)), archive.size);
-        self.cloud.drive.download(&archive.file_id, archive.size, &packed, progress).await?;
+        self.cloud.storage.download(&archive.file_id, archive.size, &packed, progress).await?;
         (self.report)(&format!("Unpacking {}", label(&archive.path)));
         let expected = Archive { size: archive.size, sha1: archive.sha1.clone() };
         let name = archive.path.clone();

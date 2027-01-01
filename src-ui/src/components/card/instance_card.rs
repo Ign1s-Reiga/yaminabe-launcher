@@ -37,7 +37,7 @@ pub fn InstanceCard(
     #[prop(optional)] pending: bool,
     /// A square tile for a grid, or a full-width row for a list.
     #[prop(optional)] layout: Layout,
-    /// Whether Google Drive has a newer version, or `None` for an instance that
+    /// Whether the cloud has a newer version, or `None` for an instance that
     /// is not there.
     #[prop(optional, into)] cloud: Signal<Option<bool>>,
 ) -> impl IntoView {
@@ -401,9 +401,9 @@ pub fn InstanceCard(
     };
     let cloud_mark = move || cloud.get().map(|newer| {
         let (icon, text) = if newer {
-            (CLOUD_ARROW_DOWN, "Newer in Google Drive")
+            (CLOUD_ARROW_DOWN, "Newer in the cloud")
         } else {
-            (CLOUD, "In Google Drive")
+            (CLOUD, "In the cloud")
         };
         view! {
             <span class=cloud_style>
@@ -572,7 +572,7 @@ pub fn InstanceCard(
                                 "Delete \"{}\"? This permanently removes the instance folder \
                                  and cannot be undone.{}",
                                 instance_name.get_value(),
-                                if cloud.get().is_some() { " Its last synced version stays in Google Drive." } else { "" },
+                                if cloud.get().is_some() { " Its last synced version stays in the cloud." } else { "" },
                             )}
                         </p>
                         {move || match dialog.get() {
