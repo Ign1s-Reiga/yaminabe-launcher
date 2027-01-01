@@ -7,7 +7,7 @@ use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary, AppSe
 
 use crate::accounts::{avatar_url, session_problem, Accounts};
 use crate::components::activity_dock::{InstallJob, RunningRegistry};
-use crate::components::google_drive::GoogleDriveSection;
+use crate::components::cloud_sync::CloudSyncSection;
 use crate::components::modal::login_modal::LoginModal;
 use crate::components::sandbox::SandboxAllSwitch;
 use crate::components::settings::{SaveState, SettingsSection, SettingsProp};
@@ -47,6 +47,9 @@ pub fn SettingsPage() -> impl IntoView {
             window_height: get_u32("window_height"),
             // Not editable here: the backend keeps the saved ones.
             last_played_instance_id: String::new(),
+            sync_provider: Default::default(),
+            sync_folder: String::new(),
+            sync_webdav: None,
             sync_all: false,
             sync_excluded: Vec::new(),
             sandbox_all: false,
@@ -142,7 +145,7 @@ pub fn SettingsPage() -> impl IntoView {
                                     <SandboxAllSwitch saved=s.sandbox_all />
                                 </SettingsSection>
                                 <SettingsSection id="cloud-sync" heading="Cloud Sync">
-                                    <GoogleDriveSection />
+                                    <CloudSyncSection />
                                 </SettingsSection>
                                 <SettingsSection id="api-keys" heading="API Keys" save_state=save_state>
                                     <SettingsProp

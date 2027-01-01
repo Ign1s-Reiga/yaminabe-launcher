@@ -52,8 +52,13 @@ src-tauri/src/
 ├── http_utils.rs            # Shared HTTP+sha1: download_resource,
 │                            # fetch_and_verify, verify_sha1, download_from_maven
 ├── cloud/
+│   ├── storage.rs           # `Storage`: Google Drive, a folder or WebDAV; the names and IDs
+│   │                        # that the last two share
 │   ├── drive.rs             # Google Drive files: list, folders, upload in parts, download
-│   ├── fake.rs              # Tests only: a Google Drive in memory
+│   ├── folder.rs            # `LocalFolder`: a folder on a drive or a network share
+│   ├── webdav.rs            # `WebDav`: a folder on a WebDAV server
+│   ├── http.rs              # Repeats and resumed downloads of Google Drive and WebDAV
+│   ├── fake.rs              # Tests only: a Google Drive in memory, a WebDAV server
 │   ├── google.rs            # Google Drive sign-in with the built-in OAuth client:
 │   │                        # browser + loopback listener, which answers with
 │   │                        # sign_in_page.html
@@ -73,7 +78,7 @@ src-tauri/src/
 ├── commands/                # `#[tauri::command]` handlers
 │   ├── mod.rs
 │   ├── bookmark.rs          # Bookmarked modpacks (bookmarks.json): get / add / remove
-│   ├── cloud.rs             # Google Drive: sign in / out, check;
+│   ├── cloud.rs             # Google Drive: sign in / out, check; choice of the storage;
 │   │                        # sync_instance, the syncs around a launch, the sync settings,
 │   │                        # delete_cloud_instance,
 │   │                        # the cloud's instances and their download
@@ -159,12 +164,13 @@ src-ui/src/
 │   │   ├── install_modpack_modal.rs  # CurseForge modpack install flow; any page
 │   │   │                             # opens it via `ModpackInstaller`
 │   │   ├── login_modal.rs   # Microsoft device-code login dialog
+│   │   ├── storage_modal.rs # Sets up a storage for Cloud Sync: kind, then its settings
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
-│   ├── cloud_library.rs     # Library's Cloud view: instances only in Google Drive, with their sync,
+│   ├── cloud_library.rs     # Library's Cloud view: instances only in the cloud, with their sync,
 │   │                        # and which local ones are there too
 │   ├── delete_cloud_copy.rs # Button + confirmation that deletes an instance from Google Drive
-│   ├── google_drive.rs      # Settings' Google Drive section: sign-in, account and
-│   │                        # storage, what syncs unless an instance chooses itself
+│   ├── cloud_sync.rs        # Settings' Cloud Sync section: the storages that are set up, which
+│   │                        # one is in use, what syncs unless an instance chooses itself
 │   ├── instance_icon.rs     # An instance's icon with a button to choose another picture
 │   ├── instance_sync.rs     # An instance's Cloud Sync: "Sync now" with which side to keep,
 │   │                        # and the settings: switch, folders

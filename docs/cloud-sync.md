@@ -9,8 +9,9 @@ tried and works, see the end, and can follow later.
 
 ## What the user sees
 
-- **Settings → Cloud Sync:** sign in to or out of Google Drive, and a switch to sync
-  all instances, also new ones.
+- **Settings → Cloud Sync:** a list of the storages that are set up, to select the one in
+  use. A button opens a dialog that sets one up: Google Drive with a sign-in, a folder or
+  NAS, or a WebDAV server. And a switch to sync all instances, also new ones.
 - **Instance page:** a "Sync now" button left of the play button, while the instance
   is synced. If both sides have changed, a dialog asks which one to keep.
 - **Instance → Settings:** a sync switch, a checkbox with its size for each
@@ -64,6 +65,35 @@ deletes it.
 In return the user cannot take a world out in the browser, only with a launcher. If
 they remove the app from their Google Drive, or delete its hidden data in the settings
 there, the cloud's copies are gone. Those on the computers stay.
+
+### A folder, a NAS or WebDAV
+
+Since 2.3.0 the same files can also be kept in a folder of the user's choice, on a drive
+or a network share, or on a WebDAV server. The launcher makes the folder
+`Yaminabe Launcher` in it. What is said here about Google Drive holds for all of them,
+with these differences:
+
+- Google gives each file an ID, and two files can have the same name. Elsewhere every name
+  begins with the time and a random part, as in
+  `1798091788713-0f3a9c21~saves-7.tar.gz`, and the path is the ID. IDs come from files of
+  other computers, so one that leads out of the folder is refused.
+- An upload goes to a `part-…` file and is renamed once it is whole. Nobody finds half of it.
+- The names follow the clocks of the computers, not that of one server. So of two that
+  lock an instance at once, both give way, and not only the later one.
+- Windows can show an outdated list of a network share for some seconds. If two computers
+  so upload at once, the next sync asks which version to keep.
+- A chosen folder that is not there, as its drive is not connected, is not made.
+- WebDAV has no uploads in parts, so one that breaks off starts over. The server's limits
+  for the size of a file and the time of an upload have to allow the largest archive.
+- The WebDAV password is only in the system's credential store. `http://` is allowed, as many
+  NAS in a home network offer no more, but the settings warn that all is sent unencrypted.
+- A folder that another app syncs, such as OneDrive, works too. That app has to be done
+  before another computer syncs, or that one sees old or missing files.
+
+All instances use one storage. Another one starts empty: each instance is uploaded there
+again, and if another computer was first, the launcher asks once which version to keep. The
+old copies stay. Several storages can be set up. The first one is used at once, and after
+that only the user switches.
 
 ### registry.json
 
@@ -277,7 +307,7 @@ table. Before the release, by hand: two computers and one real world.
 
 ## Not in 1.7.0
 
-- OneDrive and Dropbox.
+- OneDrive and Dropbox, other than as a folder that their own app syncs.
 - Merging two changed worlds. One of them is kept, the other is a backup.
 - Uploading only the changed parts of a world. A changed world uploads its whole
   `saves` archive again.

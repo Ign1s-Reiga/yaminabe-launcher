@@ -67,7 +67,7 @@ impl<'a> Step<'a> {
             // Never uploaded, or gone without the launcher's note that it was deleted.
             [] => Step::Upload,
             _ if in_step => Step::Upload,
-            // An older one than before is Google not showing the newest yet, or the
+            // An older one than before is the storage not showing the newest yet, or the
             // user having deleted that.
             [only] if !changed && synced.is_some_and(|s| s.instance.revision < only.instance.revision) => Step::Download(only),
             _ => Step::Ask,
@@ -123,7 +123,7 @@ impl SyncRun<'_> {
             && let Some(deleted_at) = self.in_time(cloud.deleted_at(&meta.id)).await?
         {
             state.stop();
-            // shortcut: compares the clocks of two computers, use Google's times if they differ too much.
+            // shortcut: compares the clocks of two computers, use the storage's times if they differ too much.
             if state.switched_on_at.is_none_or(|at| at <= deleted_at) {
                 state.save(dir)?;
                 return Ok(SyncOutcome::Removed);
@@ -294,10 +294,10 @@ fn conflict(newest: &[Manifest], state: &SyncState) -> SyncOutcome {
 /// Do `work` in the cloud, but give up after `limit`, before all the repeats.
 pub async fn answer_within<T>(limit: Duration, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
     let answer = tokio::time::timeout(limit, work).await;
-    answer.unwrap_or_else(|_| Err(Error::Cloud("it did not answer in time.".into())))
+    answer.unwrap_or_else(|_| Err(Error::Cloud("the storage did not answer in time.".into())))
 }
 
 /// Run file work that takes long off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
+pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Result<T, Error> {
     tokio::task::spawn_blocking(work).await.map_err(std::io::Error::other)?
 }

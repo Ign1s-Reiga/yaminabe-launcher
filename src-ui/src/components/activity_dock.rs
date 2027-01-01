@@ -384,7 +384,7 @@ pub fn LaunchQuestionDialog(registry: RunningRegistry) -> impl IntoView {
                 format!(
                     "\"{name}\" has changed both here and on another computer. If you keep the \
                      other one, this computer's is saved in .launcher/sync-backup until the next \
-                     download. If you keep this one, Google Drive holds the other until the next upload."
+                     download. If you keep this one, the cloud holds the other until the next upload."
                 ),
                 conflict(id, cloud, answers).into_any(),
             ),

@@ -6,16 +6,19 @@ use log::warn;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
-    AppSettings, CloudInstance, CloudLibrary, DriveAccount, GoogleDriveStatus, InstanceMeta, LaunchAnswers,
-    LaunchQuestion, SyncChoice, SyncOutcome, SyncSettings, SyncedInstance,
+    AppSettings, CloudInstance, CloudLibrary, DriveAccount, InstanceMeta, LaunchAnswers,
+    LaunchQuestion, SyncChoice, SyncOutcome, SyncSettings, SyncProvider, SyncStorages, SyncedInstance, WebDavServer,
 };
 use yaminabe_launcher_shared::error::Error;
 use crate::{ActivityGuard, AppState, InstanceActivity, settings_path};
 use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
+use crate::cloud::folder::LocalFolder;
 use crate::cloud::google::{self, GoogleClient};
 use crate::cloud::registry::CloudFolder;
+use crate::cloud::storage::Storage;
 use crate::cloud::sync::{Folders, LAUNCH_ANSWER_TIMEOUT, PackState, SyncRun, SyncState, Transfer, answer_within};
+use crate::cloud::webdav::{WebDav, parse_address};
 use crate::commands::instance::{
     create_instance_dir, find_instance_dir, hold_off_sync, instance_meta_file, is_bare_file_name, missing_mods,
 };
@@ -27,6 +30,12 @@ use crate::sandbox::remove_new_links;
 
 /// The user's sign-in, kept only in the system's credential store.
 const REFRESH_ENTRY: &str = "google_drive:refresh";
+
+/// The password of the WebDAV server, kept as the sign-in is.
+const WEBDAV_ENTRY: &str = "webdav:password";
+
+/// How long a storage may take to answer before it is used.
+const TRY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the browser's sign-in page may stay unanswered.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -48,28 +57,29 @@ fn client() -> Result<GoogleClient, Error> {
     GoogleClient::built_in().ok_or_else(|| Error::Auth("this build of the launcher has no Google sign-in.".into()))
 }
 
-fn status() -> Result<GoogleDriveStatus, Error> {
-    Ok(if GoogleClient::built_in().is_none() {
-        GoogleDriveStatus::Unavailable
-    } else if read_optional(REFRESH_ENTRY)?.is_none() {
-        GoogleDriveStatus::SignedOut
-    } else {
-        GoogleDriveStatus::SignedIn
+/// The storages that are set up on this computer, and which one is in use.
+#[tauri::command(async)]
+pub fn get_sync_storages(state: State<'_, AppState>) -> Result<SyncStorages, Error> {
+    let settings = state.settings.read().unwrap().clone();
+    let mut set_up = Vec::new();
+    for provider in [SyncProvider::GoogleDrive, SyncProvider::Folder, SyncProvider::WebDav] {
+        if state.is_set_up(provider)? {
+            set_up.push(provider);
+        }
+    }
+    Ok(SyncStorages {
+        in_use: set_up.contains(&settings.sync_provider).then_some(settings.sync_provider),
+        set_up,
+        folder: settings.sync_folder,
+        webdav: settings.sync_webdav.unwrap_or_default(),
+        has_google: GoogleClient::built_in().is_some(),
     })
 }
 
-#[tauri::command(async)]
-pub fn get_google_drive_status() -> Result<GoogleDriveStatus, Error> {
-    status()
-}
-
-/// Sign in to Google Drive in the user's browser. Cancelling it is not an error:
-/// the returned status then says that nobody is signed in.
+/// Set up Google Drive by signing in to it in the user's browser. Returns whether that
+/// was done, as the user can also cancel it.
 #[tauri::command]
-pub async fn connect_google_drive(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<GoogleDriveStatus, Error> {
+pub async fn connect_google_drive(app: AppHandle, state: State<'_, AppState>) -> Result<bool, Error> {
     let client = client()?;
     // One started earlier, as before the Settings page was left, is given up.
     state.google_sign_in_cancel.notify_waiters();
@@ -78,14 +88,81 @@ pub async fn connect_google_drive(
             .open_url(url, Option::<String>::None)
             .map_err(|e| Error::ChildProcess(e.to_string()))
     };
-    tokio::select! {
-        token = google::sign_in(&state.http_client, client, open_browser) => write_one(REFRESH_ENTRY, &token?)?,
-        () = state.google_sign_in_cancel.notified() => {}
+    let token = tokio::select! {
+        token = google::sign_in(&state.http_client, client, open_browser) => token?,
+        () = state.google_sign_in_cancel.notified() => return Ok(false),
         () = tokio::time::sleep(SIGN_IN_TIMEOUT) => {
             return Err(Error::Auth("the sign-in took too long. Try again.".into()));
         }
+    };
+    state.set_up(SyncProvider::GoogleDrive, Some((REFRESH_ENTRY, &token)), |_| ()).await?;
+    Ok(true)
+}
+
+/// Set up a folder as a storage, also on a network share.
+#[tauri::command]
+pub async fn set_up_sync_folder(path: String, state: State<'_, AppState>) -> Result<(), Error> {
+    // It could else sync itself.
+    if Path::new(&path.to_lowercase()).starts_with(state.install_dir().to_lowercase()) {
+        return Err(Error::Invalid("choose a folder outside the Instance Root.".into()));
     }
-    status()
+    let folder = Storage::Folder(LocalFolder::new(Path::new(&path)));
+    answer_within(TRY_TIMEOUT, CloudFolder::open(&folder)).await?;
+    state.set_up(SyncProvider::Folder, None, |settings| settings.sync_folder = path).await
+}
+
+/// Set up a WebDAV server as a storage.
+#[tauri::command]
+pub async fn set_up_webdav(url: String, user: String, password: String, state: State<'_, AppState>) -> Result<(), Error> {
+    let url = parse_address(&url)?.to_string();
+    let server = Storage::WebDav(WebDav::new(state.http_client.clone(), &url, user.clone(), password.clone())?);
+    answer_within(TRY_TIMEOUT, CloudFolder::open(&server)).await?;
+    let server = WebDavServer { url, user };
+    let password = Some((WEBDAV_ENTRY, password.as_str()));
+    state.set_up(SyncProvider::WebDav, password, |settings| settings.sync_webdav = Some(server)).await
+}
+
+/// Sync with another storage from now on. What is in the old one stays there.
+#[tauri::command]
+pub async fn use_storage(provider: SyncProvider, state: State<'_, AppState>) -> Result<(), Error> {
+    if !state.is_set_up(provider)? {
+        return Err(Error::Cloud("this storage is not set up.".into()));
+    }
+    state.leave_storage().await;
+    state.change_settings(|settings| settings.sync_provider = provider)
+}
+
+/// Forget on this computer how to reach a storage. What is in it stays, and Google is
+/// not asked to revoke the sign-in: that would sign the user out on all their computers.
+#[tauri::command]
+pub async fn remove_storage(provider: SyncProvider, state: State<'_, AppState>) -> Result<(), Error> {
+    if state.settings.read().unwrap().sync_provider == provider {
+        state.leave_storage().await;
+    }
+    match provider {
+        SyncProvider::GoogleDrive => delete_one(REFRESH_ENTRY),
+        SyncProvider::Folder => state.change_settings(|settings| settings.sync_folder.clear()),
+        SyncProvider::WebDav => {
+            delete_one(WEBDAV_ENTRY)?;
+            state.change_settings(|settings| settings.sync_webdav = None)
+        }
+    }
+}
+
+/// Check that a storage can be reached. Google also says whose account it is.
+#[tauri::command]
+pub async fn check_storage(provider: SyncProvider, state: State<'_, AppState>) -> Result<Option<DriveAccount>, Error> {
+    if provider == SyncProvider::GoogleDrive {
+        return state.drive()?.account().await.map(Some);
+    }
+    CloudFolder::open(&state.storage(provider)?).await?;
+    Ok(None)
+}
+
+/// Whether there is a storage that instances can sync with.
+#[tauri::command(async)]
+pub fn is_cloud_connected(state: State<'_, AppState>) -> Result<bool, Error> {
+    state.is_connected()
 }
 
 #[tauri::command]
@@ -102,10 +179,66 @@ impl AppState {
         Ok(Drive::new(self.http_client.clone(), client, refresh_token))
     }
 
-    /// Whether the instance in `dir` is to be synced, and somebody is signed in.
+    fn storage(&self, provider: SyncProvider) -> Result<Storage, Error> {
+        let settings = self.settings.read().unwrap().clone();
+        let missing = || Error::Cloud("set up a storage in the settings first.".into());
+        Ok(match provider {
+            SyncProvider::GoogleDrive => Storage::Drive(self.drive()?),
+            SyncProvider::Folder if settings.sync_folder.is_empty() => return Err(missing()),
+            SyncProvider::Folder => Storage::Folder(LocalFolder::new(Path::new(&settings.sync_folder))),
+            SyncProvider::WebDav => {
+                let server = settings.sync_webdav.ok_or_else(missing)?;
+                let password = read_optional(WEBDAV_ENTRY)?.ok_or_else(missing)?;
+                Storage::WebDav(WebDav::new(self.http_client.clone(), &server.url, server.user, password)?)
+            }
+        })
+    }
+
+    /// The storage that the instances sync with.
+    fn storage_in_use(&self) -> Result<Storage, Error> {
+        let provider = self.settings.read().unwrap().sync_provider;
+        self.storage(provider)
+    }
+
+    fn is_set_up(&self, provider: SyncProvider) -> Result<bool, Error> {
+        let settings = self.settings.read().unwrap().clone();
+        Ok(match provider {
+            SyncProvider::GoogleDrive => GoogleClient::built_in().is_some() && read_optional(REFRESH_ENTRY)?.is_some(),
+            SyncProvider::Folder => !settings.sync_folder.is_empty(),
+            SyncProvider::WebDav => settings.sync_webdav.is_some() && read_optional(WEBDAV_ENTRY)?.is_some(),
+        })
+    }
+
+    fn is_connected(&self) -> Result<bool, Error> {
+        let provider = self.settings.read().unwrap().sync_provider;
+        self.is_set_up(provider)
+    }
+
+    /// Save how to reach a storage, with its `secret` and the entry for that. It is used
+    /// at once only if no other is.
+    async fn set_up(
+        &self,
+        provider: SyncProvider,
+        secret: Option<(&str, &str)>,
+        change: impl FnOnce(&mut AppSettings),
+    ) -> Result<(), Error> {
+        let in_use = self.is_connected()?.then(|| self.settings.read().unwrap().sync_provider);
+        if in_use == Some(provider) {
+            self.leave_storage().await;
+        }
+        if let Some((entry, value)) = secret {
+            write_one(entry, value)?;
+        }
+        self.change_settings(|settings| {
+            change(settings);
+            settings.sync_provider = in_use.unwrap_or(provider);
+        })
+    }
+
+    /// Whether the instance in `dir` is to be synced, and there is a storage for it.
     fn is_synced(&self, dir: &Path) -> Result<bool, Error> {
         let sync_all = self.settings.read().unwrap().sync_all;
-        Ok(SyncState::load(dir)?.is_enabled(sync_all) && status()? == GoogleDriveStatus::SignedIn)
+        Ok(SyncState::load(dir)?.is_enabled(sync_all) && self.is_connected()?)
     }
 
     /// Change the launcher's settings and save them.
@@ -122,8 +255,8 @@ impl AppState {
     /// will. Without a connection they are warned for up to a day.
     async fn unmark_running(&self, ids: &[String]) {
         let unmark = async {
-            let drive = self.drive()?;
-            let cloud = CloudFolder::open(&drive).await?;
+            let storage = self.storage_in_use()?;
+            let cloud = CloudFolder::open(&storage).await?;
             for id in ids {
                 cloud.set_running(id, &crate::computer_name(), false).await?;
                 self.marked_running.lock().unwrap().remove(id);
@@ -134,11 +267,14 @@ impl AppState {
             warn!("cannot tell other computers that nothing runs here: {e}");
         }
     }
-}
 
-#[tauri::command]
-pub async fn check_google_drive(state: State<'_, AppState>) -> Result<DriveAccount, Error> {
-    state.drive()?.account().await
+    /// Do what has to be done before another storage is used, which may be gone for good.
+    async fn leave_storage(&self) {
+        let marked: Vec<String> = self.marked_running.lock().unwrap().iter().cloned().collect();
+        if !marked.is_empty() {
+            self.unmark_running(&marked).await;
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -174,7 +310,7 @@ pub fn set_sync_excluded(folders: Vec<String>, state: State<'_, AppState>) -> Re
     state.change_settings(|settings| settings.sync_excluded = folders.into())
 }
 
-/// Bring an instance and its copy in Google Drive in step. The activity dock shows how
+/// Bring an instance and its copy in the cloud in step. The activity dock shows how
 /// it ends, so only a sync that cannot begin is an error here. If both have changed,
 /// nothing happens but returning the cloud's versions, until it is called again with
 /// the user's choice in `keep`.
@@ -191,8 +327,8 @@ pub async fn sync_instance(
     let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name, category: "" }, state: &state, dir: &dir };
     sync.job.step("Checking for changes");
     let outcome = async {
-        let drive = state.drive()?;
-        let cloud = CloudFolder::open(&drive).await?;
+        let storage = state.storage_in_use()?;
+        let cloud = CloudFolder::open(&storage).await?;
         sync.run(&cloud, keep.as_ref(), None).await
     }
     .await;
@@ -204,7 +340,7 @@ pub async fn sync_instance(
 }
 
 /// Get an instance ready to launch: if it is synced, download what is newer in
-/// Google Drive. Returns what the user has to decide first, if anything, to be
+/// the cloud. Returns what the user has to decide first, if anything, to be
 /// called again with that among the `answers`.
 #[tauri::command]
 pub async fn prepare_launch(
@@ -257,14 +393,14 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
     let outcome = async {
         // The launch only warns if they could not be removed, but a sync would follow them.
         remove_new_links(&dir)?;
-        let drive = state.drive()?;
+        let storage = state.storage_in_use()?;
         let launch_waits = async {
             tokio::time::sleep(CONNECT_TIMEOUT).await;
             state.launch_waits.notified().await;
         };
         let cloud = tokio::select! {
-            cloud = CloudFolder::open(&drive) => cloud?,
-            () = launch_waits => return Err(Error::Cloud("it did not answer in time.".into())),
+            cloud = CloudFolder::open(&storage) => cloud?,
+            () = launch_waits => return Err(Error::Cloud("the storage did not answer in time.".into())),
         };
         sync.run(&cloud, None, None).await
     }
@@ -347,10 +483,10 @@ impl InstanceSync<'_> {
         if asks_about_last_game(self.dir, answers.game_ended).await? {
             return Ok(Some(LaunchQuestion::MaybeRunning));
         }
-        emit_log(app, id, "Checking Google Drive for a newer version...");
-        let drive = self.state.drive()?;
+        emit_log(app, id, "Checking the cloud for a newer version...");
+        let storage = self.state.storage_in_use()?;
         let check = async {
-            let cloud = CloudFolder::open(&drive).await?;
+            let cloud = CloudFolder::open(&storage).await?;
             if answers.despite_others {
                 return Ok((cloud, None));
             }
@@ -368,7 +504,7 @@ impl InstanceSync<'_> {
         Ok(match self.run(&cloud, answers.keep.as_ref(), Some(answers)).await? {
             SyncOutcome::Conflict(cloud) => Some(LaunchQuestion::Conflict(cloud)),
             SyncOutcome::Removed => {
-                emit_log(app, id, "Its copy in Google Drive was deleted, so this instance is no longer synced.");
+                emit_log(app, id, "Its copy in the cloud was deleted, so this instance is no longer synced.");
                 None
             }
             _ => None,
@@ -446,7 +582,7 @@ impl InstanceSync<'_> {
                 "It has changed here and on another computer. Its next launch or sync asks which version to keep.",
             ),
             Ok(SyncOutcome::Removed) => self.job.fail(
-                "Its copy in Google Drive was deleted, so it is no longer synced here. Its files on this computer stay.",
+                "Its copy in the cloud was deleted, so it is no longer synced here. Its files on this computer stay.",
             ),
             Ok(outcome) => self.job.done(*outcome != SyncOutcome::Downloaded),
             Err(e) => self.job.fail(e),
@@ -485,15 +621,14 @@ fn ask_about_pack(dir: &Path, answers: &LaunchAnswers) -> Result<Option<LaunchQu
     Ok(None)
 }
 
-/// The instances in the user's Google Drive, for the Library. Empty while nobody
-/// is signed in.
+/// The instances in the cloud, for the Library. Empty while there is no storage.
 #[tauri::command]
 pub async fn get_cloud_library(state: State<'_, AppState>) -> Result<CloudLibrary, Error> {
-    if status()? != GoogleDriveStatus::SignedIn {
+    if !state.is_connected()? {
         return Ok(CloudLibrary::default());
     }
-    let drive = state.drive()?;
-    let cloud = CloudFolder::open(&drive).await?;
+    let storage = state.storage_in_use()?;
+    let cloud = CloudFolder::open(&storage).await?;
     let in_cloud = cloud.repair().await?.instances;
     let (install_dir, sync_all) = {
         let settings = state.settings.read().unwrap();
@@ -547,8 +682,8 @@ pub async fn download_cloud_instance(
             // It may be this one, and must not be there twice.
             Err(e) => return Err(e),
         }
-        let drive = state.drive()?;
-        let cloud = CloudFolder::open(&drive).await?;
+        let storage = state.storage_in_use()?;
+        let cloud = CloudFolder::open(&storage).await?;
         let new_dir = || create_instance_dir(&install_dir, &free_name(Path::new(&install_dir), &name));
         let mut dir = new_dir()?;
         let report = |step: &str| job.step(step);
@@ -589,7 +724,7 @@ pub async fn download_cloud_instance(
     downloaded
 }
 
-/// Delete an instance's copy in Google Drive for good. What is on this computer stays,
+/// Delete an instance's copy in the cloud for good. What is on this computer stays,
 /// but is no longer synced. The other computers stop at their next sync.
 #[tauri::command]
 pub async fn delete_cloud_instance(id: String, state: State<'_, AppState>) -> Result<(), Error> {
@@ -599,8 +734,8 @@ pub async fn delete_cloud_instance(id: String, state: State<'_, AppState>) -> Re
         Err(Error::NotExists(_)) => None,
         Err(e) => return Err(e),
     };
-    let drive = state.drive()?;
-    CloudFolder::open(&drive).await?.delete_instance(&id, &crate::computer_name()).await?;
+    let storage = state.storage_in_use()?;
+    CloudFolder::open(&storage).await?.delete_instance(&id, &crate::computer_name()).await?;
     dir.map_or(Ok(()), |dir| SyncState::stop_in(&dir))
 }
 
@@ -615,20 +750,6 @@ pub fn free_name(root: &Path, name: &str) -> String {
         .chain((2..).map(|n| format!("{} ({n})", name.trim())))
         .find(is_free)
         .expect("the numbers do not end")
-}
-
-/// Forget the sign-in on this computer. Google is not asked to revoke it: that
-/// would sign the user out on all their computers.
-#[tauri::command]
-pub async fn disconnect_google_drive(state: State<'_, AppState>) -> Result<GoogleDriveStatus, Error> {
-    state.google_sign_in_cancel.notify_waiters();
-    // Not possible any more once signed out.
-    let marked: Vec<String> = state.marked_running.lock().unwrap().iter().cloned().collect();
-    if !marked.is_empty() {
-        state.unmark_running(&marked).await;
-    }
-    delete_one(REFRESH_ENTRY)?;
-    status()
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use yaminabe_launcher_shared::datamodels::{CloudInstance, RunningMarker};
 use yaminabe_launcher_shared::error::Error;
-use super::drive::{APP_FOLDER, Drive, DriveFile, Target};
+use super::storage::{CloudFile, Storage, Target};
 use crate::commands::launch::now_ms;
 use crate::http_utils::sha1_hex;
 
@@ -136,24 +136,25 @@ fn revision_in(name: &str, extension: &str) -> Option<u64> {
     name.strip_suffix(extension)?.rsplit_once('-')?.1.parse().ok()
 }
 
-fn manifest_revision(file: &DriveFile) -> Option<u64> {
+fn manifest_revision(file: &CloudFile) -> Option<u64> {
     file.name.starts_with("manifest-").then(|| revision_in(&file.name, ".json"))?
 }
 
-fn newest_revision(files: &[DriveFile]) -> Option<u64> {
+fn newest_revision(files: &[CloudFile]) -> Option<u64> {
     files.iter().filter_map(manifest_revision).max()
 }
 
-/// The launcher's hidden folder in the user's Google Drive.
+/// The launcher's folder in the storage that the user has chosen.
 pub struct CloudFolder<'a> {
-    pub(super) drive: &'a Drive,
+    pub(super) storage: &'a Storage,
     instances: String,
 }
 
 impl<'a> CloudFolder<'a> {
-    pub async fn open(drive: &'a Drive) -> Result<Self, Error> {
-        let instances = drive.ensure_folder(APP_FOLDER, INSTANCES_FOLDER).await?;
-        Ok(CloudFolder { drive, instances })
+    pub async fn open(storage: &'a Storage) -> Result<Self, Error> {
+        storage.prepare().await?;
+        let instances = storage.ensure_folder(storage.top(), INSTANCES_FOLDER).await?;
+        Ok(CloudFolder { storage, instances })
     }
 
     /// Tells this cloud from others, such as another account's.
@@ -163,7 +164,7 @@ impl<'a> CloudFolder<'a> {
 
     /// The ID of the folder that holds an instance's archives and manifests.
     pub async fn instance_folder(&self, id: &str) -> Result<String, Error> {
-        self.drive.ensure_folder(&self.instances, id).await
+        self.storage.ensure_folder(&self.instances, id).await
     }
 
     pub async fn registry(&self) -> Result<Registry, Error> {
@@ -174,15 +175,15 @@ impl<'a> CloudFolder<'a> {
     }
 
     /// Every launcher uses the oldest, should two have made one at once.
-    async fn registry_file(&self) -> Result<Option<DriveFile>, Error> {
-        Ok(self.drive.list(APP_FOLDER).await?.into_iter().find(|f| f.name == REGISTRY_FILE))
+    async fn registry_file(&self) -> Result<Option<CloudFile>, Error> {
+        Ok(self.storage.list(self.storage.top()).await?.into_iter().find(|f| f.name == REGISTRY_FILE))
     }
 
     async fn write_registry(&self, registry: &Registry) -> Result<(), Error> {
         let existing = self.registry_file().await?;
         let target = match &existing {
             Some(file) => Target::Replace(&file.id),
-            None => Target::New { folder: APP_FOLDER, name: REGISTRY_FILE },
+            None => Target::New { folder: self.storage.top(), name: REGISTRY_FILE },
         };
         self.write(target, registry).await?;
         Ok(())
@@ -201,8 +202,8 @@ impl<'a> CloudFolder<'a> {
             Err(e) => return Err(e),
         };
         let mut instances: Vec<CloudInstance> = Vec::new();
-        for folder in self.drive.list(&self.instances).await? {
-            let files = self.drive.list(&folder.id).await?;
+        for folder in self.storage.list(&self.instances).await? {
+            let files = self.storage.list(&folder.id).await?;
             // Without a manifest, its first upload is unfinished.
             let Some(revision) = newest_revision(&files) else { continue };
             let known = old.instances.iter().find(|i| i.id == folder.name && i.revision == revision);
@@ -229,7 +230,7 @@ impl<'a> CloudFolder<'a> {
     /// The manifests of an instance's newest revision. More than one means that
     /// computers uploaded at once, and the user has to say which to keep.
     pub async fn newest(&self, id: &str) -> Result<Vec<Manifest>, Error> {
-        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        let files = self.storage.list(&self.instance_folder(id).await?).await?;
         match newest_revision(&files) {
             Some(revision) => self.manifests(&files, revision).await,
             None => Ok(Vec::new()),
@@ -238,7 +239,7 @@ impl<'a> CloudFolder<'a> {
 
     /// Whether a revision was published, also if a later one is there by now.
     pub async fn has(&self, manifest: &Manifest) -> Result<bool, Error> {
-        let files = self.drive.list(&self.instance_folder(&manifest.instance.id).await?).await?;
+        let files = self.storage.list(&self.instance_folder(&manifest.instance.id).await?).await?;
         Ok(self.manifests(&files, manifest.instance.revision).await?.contains(manifest))
     }
 
@@ -253,10 +254,10 @@ impl<'a> CloudFolder<'a> {
         let folder = self.instance_folder(id).await?;
         let name = lock_file(computer);
         // Left by a crash.
-        for old in self.drive.list(&folder).await?.iter().filter(|f| f.name == name) {
-            self.drive.delete(&old.id).await?;
+        for old in self.storage.list(&folder).await?.iter().filter(|f| f.name == name) {
+            self.storage.delete(&old.id).await?;
         }
-        let lock = self.write(Target::New { folder: &folder, name: &name }, &marker_of(computer)).await?.id;
+        let lock = self.write(Target::New { folder: &folder, name: &name }, &marker_of(computer)).await?;
         let renew = async {
             loop {
                 tokio::time::sleep(LOCK_RENEWAL).await;
@@ -275,23 +276,26 @@ impl<'a> CloudFolder<'a> {
             ))),
             Err(e) => Err(e),
         };
-        if let Err(e) = self.drive.delete(&lock).await {
+        if let Err(e) = self.storage.delete(&lock).await {
             warn!("cannot remove the lock of '{id}' in the cloud, which other computers now wait for: {e}");
         }
         done
     }
 
     /// The computer whose lock on an instance is older than `lock` and still counts.
-    /// Of two that lock at once, only the later one so gives way.
+    /// Of two that lock at once, only the later one so gives way, or both where it
+    /// cannot be told which that is.
     async fn locked_before(&self, folder: &str, lock: &str) -> Result<Option<String>, Error> {
-        let files = self.drive.list(folder).await?;
-        let earlier = files.iter().take_while(|f| f.id != lock).filter(|f| f.name.starts_with("uploading-"));
+        let files = self.storage.list(folder).await?;
+        let own = files.iter().position(|f| f.id == lock).unwrap_or(files.len());
+        let end = if self.storage.knows_order() { own } else { files.len() };
+        let earlier = files[..end].iter().filter(|f| f.id != lock && f.name.starts_with("uploading-"));
         let now = now_ms();
         let holder = self.markers(earlier).await.into_iter().find(|m| (now - m.seen).abs() < LOCK_LIFETIME_MS);
         Ok(holder.map(|marker| marker.computer))
     }
 
-    async fn manifests(&self, files: &[DriveFile], revision: u64) -> Result<Vec<Manifest>, Error> {
+    async fn manifests(&self, files: &[CloudFile], revision: u64) -> Result<Vec<Manifest>, Error> {
         let mut manifests = Vec::new();
         for file in files.iter().filter(|f| manifest_revision(f) == Some(revision)) {
             manifests.push(self.read(&file.id).await?);
@@ -305,13 +309,13 @@ impl<'a> CloudFolder<'a> {
     pub async fn publish(&self, manifest: &Manifest) -> Result<bool, Error> {
         let instance = &manifest.instance;
         let folder = self.instance_folder(&instance.id).await?;
-        if newest_revision(&self.drive.list(&folder).await?).is_some_and(|newest| newest >= instance.revision) {
+        if newest_revision(&self.storage.list(&folder).await?).is_some_and(|newest| newest >= instance.revision) {
             return Ok(false);
         }
         let name = format!("manifest-{}.json", instance.revision);
         self.write(Target::New { folder: &folder, name: &name }, manifest).await?;
         // Another computer may have done the same since the look above.
-        let published = self.drive.list(&folder).await?.iter().filter_map(manifest_revision).filter(|r| *r >= instance.revision).count();
+        let published = self.storage.list(&folder).await?.iter().filter_map(manifest_revision).filter(|r| *r >= instance.revision).count();
         if published > 1 {
             return Ok(false);
         }
@@ -342,7 +346,7 @@ impl<'a> CloudFolder<'a> {
     }
 
     /// Put an instance into the registry, and take back that its computer is
-    /// uploading it. Google can't refuse a save based on an
+    /// uploading it. The storage can't refuse a save based on an
     /// old registry, so this looks again after each one whether the entry stayed.
     pub(super) async fn save_entry(&self, instance: &CloudInstance) -> Result<(), Error> {
         for _ in 0..MAX_SAVES {
@@ -370,7 +374,7 @@ impl<'a> CloudFolder<'a> {
     /// Delete what neither the newest revision nor the one before it uses. An
     /// archive as new as the newest revision stays, as an upload may be under way.
     pub async fn clean(&self, id: &str) -> Result<(), Error> {
-        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        let files = self.storage.list(&self.instance_folder(id).await?).await?;
         let mut revisions: Vec<u64> = files.iter().filter_map(manifest_revision).collect();
         revisions.sort_unstable_by(|a, b| b.cmp(a));
         revisions.dedup();
@@ -384,11 +388,11 @@ impl<'a> CloudFolder<'a> {
         }
         // Old manifests go first, so that none is left without its archives.
         for file in files.iter().filter(|f| manifest_revision(f).is_some_and(|r| r < previous)) {
-            self.drive.delete(&file.id).await?;
+            self.storage.delete(&file.id).await?;
         }
         for file in &files {
             if revision_in(&file.name, ".tar.gz").is_some_and(|r| r < newest) && !used.contains(&file.id) {
-                self.drive.delete(&file.id).await?;
+                self.storage.delete(&file.id).await?;
             }
         }
         Ok(())
@@ -399,8 +403,8 @@ impl<'a> CloudFolder<'a> {
     /// Another try finishes one that broke off.
     pub async fn delete_instance(&self, id: &str, computer: &str) -> Result<(), Error> {
         let mut found = Vec::new();
-        for folder in self.drive.list(&self.instances).await?.iter().filter(|folder| folder.name == id) {
-            found.extend(self.drive.list(&folder.id).await?);
+        for folder in self.storage.list(&self.instances).await?.iter().filter(|folder| folder.name == id) {
+            found.extend(self.storage.list(&folder.id).await?);
         }
         if newest_revision(&found).is_none() {
             // Also after a try that was complete, but whose answer was lost.
@@ -410,7 +414,7 @@ impl<'a> CloudFolder<'a> {
         let delete = async {
             // First, so that no other computer finds it gone without the note. In a folder of
             // its own, which counts once the older one is gone, with all its files in one step.
-            let folder = self.drive.create_folder(&self.instances, id).await?;
+            let folder = self.storage.create_folder(&self.instances, id).await?;
             self.write(Target::New { folder: &folder, name: DELETED_FILE }, &marker_of(computer)).await?;
             let mut registry = match self.registry().await {
                 Err(Error::ParseJson(_)) => self.repair().await?,
@@ -422,9 +426,9 @@ impl<'a> CloudFolder<'a> {
             self.write_registry(&registry).await?;
             // Listed only now, as a repeated request can have made another empty one. The
             // oldest goes last, as that is the one in use.
-            for other in self.drive.list(&self.instances).await?.iter().rev() {
+            for other in self.storage.list(&self.instances).await?.iter().rev() {
                 if other.name == id && other.id != folder {
-                    self.drive.delete(&other.id).await?;
+                    self.storage.delete(&other.id).await?;
                 }
             }
             Ok(())
@@ -434,24 +438,24 @@ impl<'a> CloudFolder<'a> {
 
     /// When an instance without a revision was deleted, if it was not just never uploaded.
     pub async fn deleted_at(&self, id: &str) -> Result<Option<i64>, Error> {
-        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        let files = self.storage.list(&self.instance_folder(id).await?).await?;
         let Some(note) = files.iter().find(|f| f.name == DELETED_FILE) else { return Ok(None) };
-        let marker = serde_json::from_slice::<RunningMarker>(&self.drive.read(&note.id).await?);
+        let marker = serde_json::from_slice::<RunningMarker>(&self.storage.read(&note.id).await?);
         // A damaged note still says that it was deleted.
         Ok(Some(marker.map_or(i64::MAX, |marker| marker.seen)))
     }
 
     /// The markers of the computers that run an instance, or did until a crash.
     pub async fn running(&self, id: &str) -> Result<Vec<RunningMarker>, Error> {
-        let files = self.drive.list(&self.instance_folder(id).await?).await?;
+        let files = self.storage.list(&self.instance_folder(id).await?).await?;
         Ok(self.markers(files.iter().filter(|f| f.name.starts_with("running-"))).await)
     }
 
-    async fn markers(&self, files: impl Iterator<Item = &DriveFile>) -> Vec<RunningMarker> {
+    async fn markers(&self, files: impl Iterator<Item = &CloudFile>) -> Vec<RunningMarker> {
         let mut markers = Vec::new();
         for file in files {
             // It may be deleted meanwhile, which says the same as none.
-            let marker = self.drive.read(&file.id).await.and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
+            let marker = self.storage.read(&file.id).await.and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
             match marker {
                 Ok(marker) => markers.push(marker),
                 Err(e) => warn!("cannot read {} in the cloud: {e}", file.name),
@@ -466,18 +470,18 @@ impl<'a> CloudFolder<'a> {
     pub async fn set_running(&self, id: &str, computer: &str, runs: bool) -> Result<(), Error> {
         let folder = self.instance_folder(id).await?;
         let name = running_file(computer);
-        let old: Vec<DriveFile> = self.drive.list(&folder).await?.into_iter().filter(|f| f.name == name).collect();
+        let old: Vec<CloudFile> = self.storage.list(&folder).await?.into_iter().filter(|f| f.name == name).collect();
         if runs {
             self.write(Target::New { folder: &folder, name: &name }, &marker_of(computer)).await?;
         }
         for file in old {
-            self.drive.delete(&file.id).await?;
+            self.storage.delete(&file.id).await?;
         }
         Ok(())
     }
 
     async fn read<T: DeserializeOwned + Versioned>(&self, id: &str) -> Result<T, Error> {
-        let bytes = self.drive.read(id).await?;
+        let bytes = self.storage.read(id).await?;
         // First, as the rest of a newer format may not be readable.
         if serde_json::from_slice::<FormatOnly>(&bytes)?.format > T::FORMAT {
             return Err(Error::Cloud("a newer version of the launcher made these files. Update this launcher to sync.".into()));
@@ -485,10 +489,10 @@ impl<'a> CloudFolder<'a> {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    async fn write<T: Serialize>(&self, target: Target<'_>, value: &T) -> Result<DriveFile, Error> {
+    async fn write<T: Serialize>(&self, target: Target<'_>, value: &T) -> Result<String, Error> {
         let bytes = serde_json::to_vec_pretty(value)?;
         let (size, sha1) = (bytes.len() as u64, sha1_hex(&bytes));
-        self.drive.upload(target, &mut Cursor::new(bytes), size, &sha1, |_| {}).await
+        self.storage.upload(target, &mut Cursor::new(bytes), size, &sha1, |_| {}).await
     }
 }
 

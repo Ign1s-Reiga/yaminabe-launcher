@@ -1,17 +1,21 @@
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use percent_encoding::percent_decode_str;
 use reqwest::Url;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use super::drive::{APP_FOLDER, Drive};
+use super::storage::Storage;
+use super::webdav::WebDav;
 use crate::http_utils::sha1_hex;
 
 const FOLDER_TYPE: &str = "application/vnd.google-apps.folder";
 
 /// A Google Drive in memory, reached over HTTP like the real one.
 pub struct FakeDrive {
-    pub drive: Drive,
+    pub drive: Storage,
     store: Arc<Mutex<Store>>,
 }
 
@@ -172,7 +176,7 @@ impl FakeDrive {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let store = Arc::new(Mutex::new(Store::default()));
-        let drive = Drive::for_test(&base);
+        let drive = Storage::Drive(Drive::for_test(&base));
         let served = store.clone();
         tokio::spawn(async move {
             loop {
@@ -230,6 +234,83 @@ impl FakeDrive {
 
     pub fn uploads(&self) -> u32 {
         self.store.lock().unwrap().uploads
+    }
+}
+
+impl AsRef<Storage> for FakeDrive {
+    fn as_ref(&self) -> &Storage {
+        &self.drive
+    }
+}
+
+impl AsRef<Storage> for Storage {
+    fn as_ref(&self) -> &Storage {
+        self
+    }
+}
+
+/// A WebDAV server with what is in the folder `root`.
+pub async fn serve_webdav(root: PathBuf) -> WebDav {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = format!("http://{}/dav/my%20files", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (head, body) = read_request(&mut stream).await;
+            let (status, body) = answer_webdav(&root, &head, &body);
+            let head_only = head.starts_with("HEAD ");
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).await.unwrap();
+            if !head_only {
+                stream.write_all(&body).await.unwrap();
+            }
+        }
+    });
+    WebDav::for_test(&address)
+}
+
+fn answer_webdav(root: &Path, head: &str, body: &[u8]) -> (&'static str, Vec<u8>) {
+    // "user:password"
+    if header(head, "authorization") != Some("Basic dXNlcjpwYXNzd29yZA==") {
+        return ("401 Unauthorized", Vec::new());
+    }
+    let to_path = |address: &str| {
+        let path = percent_decode_str(address).decode_utf8().unwrap().into_owned();
+        root.join(path.split_once("/dav/my files").expect("an address of the server").1.trim_matches('/'))
+    };
+    let mut line = head.split(' ');
+    let (method, target) = (line.next().unwrap(), line.next().unwrap());
+    let path = to_path(target);
+    let done = |result: std::io::Result<()>| match result {
+        Ok(()) => ("201 Created", Vec::new()),
+        Err(_) => ("409 Conflict", Vec::new()),
+    };
+    match method {
+        "MKCOL" if path.exists() => ("405 Method Not Allowed", Vec::new()),
+        "MKCOL" => done(std::fs::create_dir(path)),
+        "PUT" => done(std::fs::write(path, body)),
+        _ if !path.exists() => ("404 Not Found", Vec::new()),
+        "GET" | "HEAD" => ("200 OK", std::fs::read(path).unwrap()),
+        "MOVE" => done(std::fs::rename(path, to_path(header(head, "destination").unwrap()))),
+        "DELETE" if path.is_dir() => done(std::fs::remove_dir_all(path)),
+        "DELETE" => done(std::fs::remove_file(path)),
+        "PROPFIND" => {
+            let describe = |address: &str, is_folder: bool| {
+                let kind = if is_folder { "<d:collection/>" } else { "" };
+                format!("<d:response><d:href>{address}</d:href><d:propstat><d:prop><d:resourcetype>{kind}</d:resourcetype></d:prop></d:propstat></d:response>")
+            };
+            let mut list = describe(target, path.is_dir());
+            if header(head, "depth") == Some("1") {
+                for entry in std::fs::read_dir(path).unwrap().flatten() {
+                    let mut url = Url::parse("http://server").unwrap();
+                    url.path_segments_mut().unwrap().push(entry.file_name().to_str().unwrap());
+                    let address = format!("{}{}", target.trim_end_matches('/'), url.path().replace('&', "&amp;"));
+                    list += &describe(&address, entry.path().is_dir());
+                }
+            }
+            ("207 Multi-Status", format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">{list}</d:multistatus>"#).into())
+        }
+        _ => panic!("unexpected request: {method}"),
     }
 }
 

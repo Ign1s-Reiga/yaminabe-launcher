@@ -5,7 +5,7 @@ use leptos_router::components::A;
 use phosphor_leptos::{CARET_DOWN, CARET_RIGHT, Icon, IconWeight, WARNING};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{
-    CloudInstance, DEFAULT_FOLDERS, GoogleDriveStatus, OTHER_FILES, SyncChoice, SyncFolder, SyncSettings,
+    CloudInstance, DEFAULT_FOLDERS, OTHER_FILES, SyncChoice, SyncFolder, SyncSettings,
 };
 
 use crate::components::activity_dock::{ago, InstallJob};
@@ -36,12 +36,12 @@ pub fn sync_folder_label(name: &str) -> &str {
     if name == OTHER_FILES { "Other files in the instance's folder" } else { name }
 }
 
-/// An instance's sync with the user's Google Drive, shared by the page's button and
+/// An instance's sync with the cloud, shared by the page's button and
 /// its settings.
 #[derive(Clone, Copy)]
 pub struct InstanceSync {
     id: StoredValue<String>,
-    signed_in: RwSignal<Option<bool>>,
+    connected: RwSignal<Option<bool>>,
     settings: RwSignal<Option<SyncSettings>>,
     error: RwSignal<Option<String>>,
     /// While a change is saved or a sync runs, nothing else can be changed.
@@ -55,16 +55,16 @@ impl InstanceSync {
     pub fn new(instance_id: String) -> Self {
         let sync = Self {
             id: StoredValue::new(instance_id),
-            signed_in: RwSignal::new(None),
+            connected: RwSignal::new(None),
             settings: RwSignal::new(None),
             error: RwSignal::new(None),
             busy: RwSignal::new(false),
             latest: StoredValue::new(0),
         };
         leptos::task::spawn_local(async move {
-            match ipc::call_noargs::<GoogleDriveStatus>("get_google_drive_status").await {
-                Ok(status) => {
-                    sync.signed_in.try_set(Some(status == GoogleDriveStatus::SignedIn));
+            match ipc::call_noargs("is_cloud_connected").await {
+                Ok(connected) => {
+                    sync.connected.try_set(Some(connected));
                     sync.load().await;
                 }
                 Err(e) => { sync.error.try_set(Some(e)); }
@@ -119,7 +119,7 @@ impl InstanceSync {
     }
 
     fn is_enabled(self) -> bool {
-        self.signed_in.get() == Some(true) && self.settings.with(|s| s.as_ref().is_some_and(|s| s.enabled))
+        self.connected.get() == Some(true) && self.settings.with(|s| s.as_ref().is_some_and(|s| s.enabled))
     }
 }
 
@@ -191,7 +191,7 @@ pub fn SyncNowButton(sync: InstanceSync, running: Signal<bool>) -> impl IntoView
                     <div role="alert">
                         <p class=title>"Which version do you want to keep?"</p>
                         <p class=text>
-                            "This instance has changed both here and on another computer. If you keep the other one, this computer's is saved in .launcher/sync-backup until the next download. If you keep this one, Google Drive holds the other until the next upload."
+                            "This instance has changed both here and on another computer. If you keep the other one, this computer's is saved in .launcher/sync-backup until the next download. If you keep this one, the cloud holds the other until the next upload."
                         </p>
                     </div>
                     <div class=versions>
@@ -323,7 +323,7 @@ fn FolderGroup(
 /// once.
 #[component]
 pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
-    let InstanceSync { signed_in, settings, error, busy, .. } = sync;
+    let InstanceSync { connected, settings, error, busy, .. } = sync;
     // The folders can have changed since the page was opened.
     if !busy.get_untracked() {
         leptos::task::spawn_local(sync.load());
@@ -401,14 +401,14 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
 
     view! {
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
-        <Show when=move || signed_in.get() == Some(false)>
+        <Show when=move || connected.get() == Some(false)>
             <p class=text>
-                "To sync this instance between computers, first connect your Google Drive in "
+                "To sync this instance between computers, first set up Cloud Sync in "
                 <A href="/settings">"Settings"</A>
                 "."
             </p>
         </Show>
-        <Show when=move || signed_in.get() == Some(true) && settings.with(Option::is_some)>
+        <Show when=move || connected.get() == Some(true) && settings.with(Option::is_some)>
             <div class=switch_row>
                 <Switch
                     checked=enabled
@@ -416,11 +416,11 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
                     on_change=Callback::new(move |on| sync.save(Some(on), None))
                     label="Sync this instance"
                 />
-                <span>"Sync this instance with your Google Drive"</span>
+                <span>"Sync this instance between your computers"</span>
             </div>
             <Show
                 when=move || enabled.get()
-                fallback=move || view! { <p class=hint>"Switching it off leaves the copy in Google Drive as it is."</p> }
+                fallback=move || view! { <p class=hint>"Switching it off leaves the copy in the cloud as it is."</p> }
             >
                 <p class=hint>
                     "The launcher downloads a newer version before each launch, and uploads what changed after the game ends. Its settings are always included. \"Other files\" are those beside the folders, such as the server list, but no logs. The box of a group ticks all that is in it. What is not ticked is left out, and stays as it is on each computer. Do not use this for an instance in a folder that a sync app already syncs."
@@ -435,9 +435,9 @@ pub fn InstanceSyncSection(sync: InstanceSync) -> impl IntoView {
             <Show when=move || settings.with(|s| s.as_ref().is_some_and(|s| s.last.is_some()))>
                 <DeleteCloudCopy
                     id=sync.id.get_value()
-                    label="Delete from Google Drive"
-                    question="Delete this instance's copy from Google Drive? This cannot be undone. What is on this \
-                              computer stays, but anything newer that only Google Drive has is lost. This and your \
+                    label="Delete from the cloud"
+                    question="Delete this instance's copy from the cloud? This cannot be undone. What is on this \
+                              computer stays, but anything newer that only the cloud has is lost. This and your \
                               other computers stop syncing the instance.".to_string()
                     disabled=busy
                     on_deleted=Callback::new(move |()| leptos::task::spawn_local(sync.load()))

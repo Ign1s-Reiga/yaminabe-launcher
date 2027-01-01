@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 use reqwest::header::{CONTENT_RANGE, LOCATION, RANGE};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio::sync::Mutex;
 use yaminabe_launcher_shared::datamodels::DriveAccount;
 use yaminabe_launcher_shared::error::Error;
 use super::google::{self, GoogleClient};
+use super::http::{self, Failure, MAX_RETRIES, REQUEST_TIMEOUT};
+use super::storage::{CloudFile, Target};
 use crate::http_utils::rejected_status;
 
 const API_URL: &str = "https://www.googleapis.com";
@@ -18,12 +20,6 @@ const FOLDER_TYPE: &str = "application/vnd.google-apps.folder";
 /// apps. It is both the name of the space to search and the ID of its top folder.
 pub const APP_FOLDER: &str = "appDataFolder";
 const FILE_FIELDS: &str = "id,name,sha1Checksum";
-
-/// How long a request may take that carries no file.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How often a request is repeated while Google can't be reached or is busy.
-const MAX_RETRIES: u32 = 4;
 
 /// The size of one part of an upload, halved whenever one gets no answer, as on
 /// a slow line. Google takes only multiples of the smallest.
@@ -42,23 +38,6 @@ pub struct Drive {
     pause: Duration,
 }
 
-/// A folder has no SHA-1.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DriveFile {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "sha1Checksum")]
-    pub sha1: Option<String>,
-}
-
-/// Where an upload goes.
-pub enum Target<'a> {
-    New { folder: &'a str, name: &'a str },
-    /// The file with this ID gets new content.
-    Replace(&'a str),
-}
-
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NewFile<'a> {
@@ -73,7 +52,7 @@ struct NewFile<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FileList {
-    files: Vec<DriveFile>,
+    files: Vec<CloudFile>,
     next_page_token: Option<String>,
 }
 
@@ -128,19 +107,6 @@ struct ErrorItem {
     reason: String,
 }
 
-/// Why a request failed, and whether repeating it may help.
-struct Failure {
-    error: Error,
-    retry: bool,
-}
-
-impl From<reqwest::Error> for Failure {
-    fn from(e: reqwest::Error) -> Self {
-        // Without the address: an upload's lets anyone who has it continue it.
-        Failure { error: Error::NetworkError(e.without_url()), retry: true }
-    }
-}
-
 /// Read a reply that is not a success.
 async fn failure(resp: Response) -> Failure {
     let status = resp.status();
@@ -167,7 +133,7 @@ fn quoted(value: &str) -> String {
 
 /// What one part of an upload got back.
 enum Part {
-    Done(DriveFile),
+    Done(CloudFile),
     /// Google has this many bytes so far.
     Received(u64),
 }
@@ -208,7 +174,7 @@ impl Drive {
     }
 
     /// The files and folders in a folder, oldest first.
-    pub async fn list(&self, folder: &str) -> Result<Vec<DriveFile>, Error> {
+    pub async fn list(&self, folder: &str) -> Result<Vec<CloudFile>, Error> {
         self.search(&format!("'{}' in parents and trashed = false", quoted(folder))).await
     }
 
@@ -231,7 +197,7 @@ impl Drive {
     /// The ID of a new folder in `parent`, also if another one has that name.
     pub async fn create_folder(&self, parent: &str, name: &str) -> Result<String, Error> {
         let body = NewFile { name: Some(name), mime_type: Some(FOLDER_TYPE), parents: Some([parent]) };
-        let made: DriveFile = self
+        let made: CloudFile = self
             .json(|| {
                 self.http.post(format!("{}/drive/v3/files", self.api_url)).query(&[("fields", FILE_FIELDS)]).json(&body)
             })
@@ -252,61 +218,12 @@ impl Drive {
         Ok(resp.bytes().await.map_err(Error::InvalidResponse)?.to_vec())
     }
 
-    /// Download a file of `size` bytes to the new file `to`, going on where it
-    /// stopped after a break. `progress` gets the bytes so far. Whether the
-    /// content is right is for the caller to check, as unpacking an archive does.
+    /// Download a file of `size` bytes to the new file `to`.
     pub async fn download(&self, id: &str, size: u64, to: &Path, progress: impl Fn(u64)) -> Result<(), Error> {
-        let mut file = tokio::fs::File::create_new(to).await?;
-        let downloaded = self.download_into(id, size, &mut file, progress).await;
-        drop(file);
-        if downloaded.is_err() {
-            tokio::fs::remove_file(to).await.ok();
-        }
-        downloaded
-    }
-
-    async fn download_into(
-        &self,
-        id: &str,
-        size: u64,
-        file: &mut tokio::fs::File,
-        progress: impl Fn(u64),
-    ) -> Result<(), Error> {
-        let mut done = 0u64;
-        let mut failures = 0;
-        while done < size {
-            let mut resp = self.send(&[], || self.content(id).header(RANGE, format!("bytes={done}-"))).await?;
-            if resp.status() != StatusCode::PARTIAL_CONTENT && done > 0 {
-                // The whole file again, so start over.
-                file.set_len(0).await?;
-                file.seek(SeekFrom::Start(0)).await?;
-                done = 0;
-            }
-            let start = done;
-            let broken = loop {
-                match resp.chunk().await {
-                    Ok(Some(bytes)) => {
-                        done += bytes.len() as u64;
-                        if done > size {
-                            return Err(Error::Cloud("the file is larger than it should be.".into()));
-                        }
-                        file.write_all(&bytes).await?;
-                        progress(done);
-                    }
-                    Ok(None) => break None,
-                    Err(e) => break Some(Failure::from(e).error),
-                }
-            };
-            if done < size {
-                failures = if done > start { 1 } else { failures + 1 };
-                if failures > MAX_RETRIES {
-                    return Err(broken.unwrap_or_else(|| Error::Cloud("the file is smaller than it should be.".into())));
-                }
-                self.wait(failures).await;
-            }
-        }
-        file.sync_all().await?;
-        Ok(())
+        http::download(to, size, self.pause, progress, |done| async move {
+            self.send(&[], || self.content(id).header(RANGE, format!("bytes={done}-"))).await
+        })
+        .await
     }
 
     fn content(&self, id: &str) -> RequestBuilder {
@@ -323,7 +240,7 @@ impl Drive {
         size: u64,
         sha1: &str,
         progress: impl Fn(u64),
-    ) -> Result<DriveFile, Error> {
+    ) -> Result<String, Error> {
         let session = self.start_upload(target, size).await?;
         let mut done = 0u64;
         let mut failures = 0;
@@ -344,7 +261,7 @@ impl Drive {
                 Ok(Part::Done(file)) => {
                     progress(size);
                     return match &file.sha1 {
-                        Some(hex) if hex.eq_ignore_ascii_case(sha1) => Ok(file),
+                        Some(hex) if hex.eq_ignore_ascii_case(sha1) => Ok(file.id),
                         other => Err(Error::ChecksumMismatch {
                             resource: file.name,
                             sha1: sha1.to_string(),
@@ -372,7 +289,7 @@ impl Drive {
                     }
                     ask = true;
                     part_size = (part_size / 2).max(MIN_PART);
-                    self.wait(failures).await;
+                    http::wait(self.pause, failures).await;
                 }
             }
         }
@@ -417,7 +334,7 @@ impl Drive {
         Ok(Part::Done(resp.json().await?))
     }
 
-    async fn search(&self, query: &str) -> Result<Vec<DriveFile>, Error> {
+    async fn search(&self, query: &str) -> Result<Vec<CloudFile>, Error> {
         let fields = format!("nextPageToken,files({FILE_FIELDS})");
         let mut found = Vec::new();
         let mut page: Option<String> = None;
@@ -471,7 +388,7 @@ impl Drive {
             if !failed.retry || failures > MAX_RETRIES {
                 return Err(failed.error);
             }
-            self.wait(failures).await;
+            http::wait(self.pause, failures).await;
         }
     }
 
@@ -492,10 +409,6 @@ impl Drive {
         *access = Some((token.clone(), Instant::now() + lifetime.saturating_sub(Duration::from_secs(60))));
         Ok(token)
     }
-
-    async fn wait(&self, failures: u32) {
-        tokio::time::sleep(self.pause * 2u32.pow(failures.saturating_sub(1))).await;
-    }
 }
 
 #[cfg(test)]
@@ -505,6 +418,7 @@ mod tests {
     use crate::http_utils::sha1_hex;
     use std::io::Cursor;
     use std::path::PathBuf;
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
 
@@ -559,7 +473,7 @@ mod tests {
         .await;
         let target = Target::New { folder: "parent", name: "saves-1.tar.gz" };
         let made = drive.upload(target, &mut Cursor::new(data), 1_000_000, &sha1, |_| {}).await.unwrap();
-        assert_eq!(made.id, "new");
+        assert_eq!(made, "new");
         let heads = server.await.unwrap();
         assert!(heads[0].starts_with("POST /upload/drive/v3/files?uploadType=resumable"), "{}", heads[0]);
         assert_eq!(header(&heads[0], "authorization"), Some("Bearer token"));

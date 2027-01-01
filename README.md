@@ -66,8 +66,10 @@ It is also a full instance launcher. It is a desktop app powered by
   deletion are mutually exclusive, so an instance can't be removed mid-launch.
 
 ### Cloud Sync
-- Keep instances in sync between computers through your own Google Drive, before
-  each launch and after the game. You choose the instances and their folders.
+- Keep instances in sync between computers, before each launch and after the game.
+  You choose the instances and their folders.
+- They are kept in your own Google Drive, in a folder, also on a NAS or another network
+  share, or on a WebDAV server such as Nextcloud.
 
 ### CurseForge
 - Search for modpacks on CurseForge and install them directly into your library.
