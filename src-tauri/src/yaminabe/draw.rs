@@ -100,7 +100,10 @@ async fn draw_one(
         }
         let page = market.page(*site, ticket).await?;
         return match page.items.into_iter().find(|found| is_allowed(recipe, found)) {
-            Some(found) => with_needed(market, recipe, pot, &found.id).await,
+            Some(found) => {
+                let has_modrinth = pools.iter().any(|(site, _)| *site == Platform::Modrinth);
+                with_needed(market, recipe, pot, &found.id, has_modrinth).await
+            }
             None => Ok(None),
         };
     }
@@ -135,21 +138,26 @@ async fn pool(market: &impl Market, site: Platform, min_downloads: u64) -> Resul
 }
 
 /// The mod `id` and those it needs, without what is in the `pot`. `None` if it does
-/// not fit in.
+/// not fit in. `has_modrinth` is false while Modrinth is down.
 async fn with_needed(
     market: &impl Market,
     recipe: &Recipe,
     pot: &[ModBuild],
     id: &ProjectId,
+    has_modrinth: bool,
 ) -> Result<Option<Vec<ModBuild>>, Error> {
     let mut new: Vec<ModBuild> = Vec::new();
     let mut wanted = vec![id.clone()];
     while let Some(id) = wanted.pop() {
         let is_drawn = new.is_empty();
-        if pot.iter().chain(&new).any(|there| there.is_of(&id) || (is_fabric_api(&id) && has_fabric_api(there))) {
+        if pot.iter().chain(&new).any(|there| there.is_of(&id) || (is_fabric_api(&id) && is_quilted_or_plain(there))) {
             if is_drawn { return Ok(None) } else { continue }
         }
-        let Some(build) = find_build(market, &recipe.mod_loader, &id).await? else { return Ok(None) };
+        // Quilt's own version has more in it than Fabric API, and the game takes only one.
+        if id == quilted_fabric_api() && pot.iter().chain(&new).any(is_quilted_or_plain) {
+            return Ok(None);
+        }
+        let Some(build) = find_build(market, &recipe.mod_loader, &id, has_modrinth).await? else { return Ok(None) };
         if recipe.bans(&build.file.project_name) || new.len() > MAX_NEEDED {
             return Ok(None);
         }
@@ -166,31 +174,39 @@ async fn with_needed(
     Ok(fits.then_some(new))
 }
 
-/// Whether `id` is Fabric API or Quilt's own version of it. The game takes only one.
 fn is_fabric_api(id: &ProjectId) -> bool {
     match id {
-        ProjectId::Modrinth(id) => id == FABRIC_API.0 || id == QUILTED_FABRIC_API,
+        ProjectId::Modrinth(id) => id == FABRIC_API.0,
         ProjectId::CurseForge(id) => *id == FABRIC_API.1,
     }
 }
 
-fn has_fabric_api(build: &ModBuild) -> bool {
-    build.file.source.project_id().is_some_and(|id| is_fabric_api(&id))
+fn quilted_fabric_api() -> ProjectId {
+    ProjectId::Modrinth(QUILTED_FABRIC_API.into())
+}
+
+/// Whether a build is Fabric API, or Quilt's own version of it, which also serves the
+/// mods that need Fabric API.
+fn is_quilted_or_plain(build: &ModBuild) -> bool {
+    build.file.source.project_id().is_some_and(|id| is_fabric_api(&id) || id == quilted_fabric_api())
 }
 
 /// The build of a mod to take. Quilt also runs the builds for Fabric, and many mods that
 /// others need have no build of their own for it.
-async fn find_build(market: &impl Market, loader: &ModLoader, id: &ProjectId) -> Result<Option<ModBuild>, Error> {
+async fn find_build(
+    market: &impl Market,
+    loader: &ModLoader,
+    id: &ProjectId,
+    has_modrinth: bool,
+) -> Result<Option<ModBuild>, Error> {
     let own = best(market.builds(id, loader).await?);
     if own.is_some() || *loader != ModLoader::Quilt {
         return Ok(own);
     }
-    if is_fabric_api(id) {
-        match market.builds(&ProjectId::Modrinth(QUILTED_FABRIC_API.into()), loader).await.map(best) {
-            Ok(None) => {}
-            Ok(quilted) => return Ok(quilted),
-            // Modrinth may be down while the mods come from CurseForge.
-            Err(e) => warn!("Fabric API is taken instead of Quilt's own version: {e}"),
+    if is_fabric_api(id) && has_modrinth {
+        let quilted = best(market.builds(&quilted_fabric_api(), loader).await?);
+        if quilted.is_some() {
+            return Ok(quilted);
         }
     }
     Ok(best(market.builds(id, &ModLoader::Fabric).await?))
@@ -355,7 +371,7 @@ pub mod tests {
         let mut lost = build("lost", "Lost");
         lost.needs = vec![modrinth("gone")];
         let stall = Stall([enemy, twin, needy, lost, pot[0].clone()].map(|b| (b, 1, "")).to_vec());
-        let fits = async |id: &str| with_needed(&stall, &recipe(), &pot, &modrinth(id)).await.unwrap().map(|new| new.len());
+        let fits = async |id: &str| with_needed(&stall, &recipe(), &pot, &modrinth(id), true).await.unwrap().map(|new| new.len());
         assert_eq!(fits("a").await, None);
         assert_eq!(fits("twin").await, None);
         assert_eq!(fits("enemy").await, None);
@@ -363,7 +379,7 @@ pub mod tests {
         assert_eq!(fits("needy").await, Some(1), "what it needs is there");
     }
 
-    /// Mods with the loader that each is for, and whether Quilt's Fabric API cannot be looked up.
+    /// Mods with the loader that each is for, and whether Modrinth is down.
     struct Loaders(Vec<(ModBuild, ModLoader)>, bool);
 
     impl Market for Loaders {
@@ -393,7 +409,7 @@ pub mod tests {
         ], false);
         let quilt = Recipe { mod_loader: ModLoader::Quilt, ..recipe() };
         let with = async |market: &Loaders, recipe: &Recipe, pot: &[ModBuild]| {
-            let new = with_needed(market, recipe, pot, &modrinth("a")).await.unwrap()?;
+            let new = with_needed(market, recipe, pot, &modrinth("a"), !market.1).await.unwrap()?;
             Some(ids(&new.into_iter().map(|build| build.file.source).collect::<Vec<_>>()))
         };
         assert_eq!(with(&market, &quilt, &[]).await.unwrap(), [FABRIC_API.0, "a", "lib"]);
@@ -407,6 +423,14 @@ pub mod tests {
         assert_eq!(with(&market, &quilt, &fabric).await.unwrap(), ["a", "lib"], "one of the two is enough");
         market.1 = true;
         assert_eq!(with(&market, &quilt, &[]).await.unwrap(), [FABRIC_API.0, "a", "lib"]);
+        // A short error is for the draw to wait out, and does not change what is taken.
+        assert!(with_needed(&market, &quilt, &[], &modrinth("a"), true).await.is_err());
+
+        market.1 = false;
+        market.0.push(needing("b", &[QUILTED_FABRIC_API]));
+        let b = async |pot: &[ModBuild]| with_needed(&market, &quilt, pot, &modrinth("b"), true).await.unwrap();
+        assert!(b(&fabric).await.is_none(), "Fabric API lacks what Quilt's own version has");
+        assert_eq!(b(&[]).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
