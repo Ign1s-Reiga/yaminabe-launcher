@@ -188,7 +188,7 @@ pub async fn sync_instance(
     let _activity = state.claim(&id, InstanceActivity::Syncing)?;
     let dir = state.instance_dir(&id)?;
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
-    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
+    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name, category: "" }, state: &state, dir: &dir };
     sync.job.step("Checking for changes");
     let outcome = async {
         let drive = state.drive()?;
@@ -218,7 +218,7 @@ pub async fn prepare_launch(
         return Ok(Some(LaunchQuestion::RunningElsewhere(marker)));
     }
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir))?.name;
-    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
+    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name, category: "" }, state: &state, dir: &dir };
     let prepared = sync.prepare_launch(&answers).await;
     if let Ok(Some(_)) = prepared {
         return prepared;
@@ -252,7 +252,7 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
     // The game's process is gone, so nothing may try to stop it.
     state.instance_activity.lock().unwrap().insert(id.clone(), InstanceActivity::Syncing);
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir)).map_or_else(|_| id.clone(), |meta| meta.name);
-    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name }, state: &state, dir: &dir };
+    let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name, category: "" }, state: &state, dir: &dir };
     sync.job.step("Checking for changes");
     let outcome = async {
         // The launch only warns if they could not be removed, but a sync would follow them.
@@ -535,7 +535,7 @@ pub async fn download_cloud_instance(
 ) -> Result<(), Error> {
     let CloudInstance { id, name, .. } = instance;
     let _activity = state.claim(&id, InstanceActivity::Syncing)?;
-    let job = Job { app: &app, id: &id, name: &name };
+    let job = Job { app: &app, id: &id, name: &name, category: "" };
     let downloaded = async {
         let (install_dir, ram_mb) = {
             let settings = state.settings.read().unwrap();

@@ -61,8 +61,8 @@ pub async fn install_modpack(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     let id = new_instance_id();
-    let job = Job { app: &app_handle, id: &id, name: &instance_name };
-    let result = mod_repo::install_modpack(job, category, source, &state).await;
+    let job = Job { app: &app_handle, id: &id, name: &instance_name, category: &category };
+    let result = mod_repo::install_modpack(job, category.clone(), source, &state).await;
     // Before "Done", which refreshes the library, so the new card finds it.
     // Cosmetic, so a pack whose icon fails still counts as installed.
     if result.is_ok()
@@ -84,7 +84,7 @@ pub async fn upgrade_modpack(
 ) -> Result<(), Error> {
     // The upgrade modal closes before this runs, so an Err alone would be
     // invisible. Until the instance's name is read, its id stands in for it.
-    let unnamed = Job { app: &app_handle, id: &instance_id, name: &instance_id };
+    let unnamed = Job { app: &app_handle, id: &instance_id, name: &instance_id, category: "" };
     let found = || {
         let activity = state.claim(&instance_id, InstanceActivity::Upgrading)?;
         let dir = state.instance_dir(&instance_id)?;
@@ -355,8 +355,8 @@ pub async fn install_modpack_from_file(
     state: State<'_, AppState>,
 ) -> Result<(), Error> {
     let id = new_instance_id();
-    let job = Job { app: &app_handle, id: &id, name: &instance_name };
-    let result = mod_repo::install_modpack_from_file(job, category, Path::new(&file_path), &state).await;
+    let job = Job { app: &app_handle, id: &id, name: &instance_name, category: &category };
+    let result = mod_repo::install_modpack_from_file(job, category.clone(), Path::new(&file_path), &state).await;
     job.end(&result);
     result
 }

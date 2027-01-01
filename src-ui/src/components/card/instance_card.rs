@@ -34,13 +34,15 @@ enum DeleteDialog {
 #[component]
 pub fn InstanceCard(
     instance: InstanceMeta,
-    #[prop(optional)] pending: bool,
+    /// What is being done for an instance that is not there yet, or `None` for one that is.
+    #[prop(optional, into)] installing: Option<Signal<String>>,
     /// A square tile for a grid, or a full-width row for a list.
     #[prop(optional)] layout: Layout,
     /// Whether Google Drive has a newer version, or `None` for an instance that
     /// is not there.
     #[prop(optional, into)] cloud: Signal<Option<bool>>,
 ) -> impl IntoView {
+    let pending = installing.is_some();
     // StoredValue keeps these Copy so they can be captured by the `Fn` closures
     // the context-menu's `<Show>` children require.
     let navigate = StoredValue::new(use_navigate());
@@ -329,6 +331,7 @@ pub fn InstanceCard(
         }
         _ => format!("MC {} · {}", instance.game_version, instance.mod_loader),
     };
+    let details = move || installing.map_or_else(|| details.clone(), |step| step.get());
     let description = Some(instance.description.trim().to_string()).filter(|text| !text.is_empty());
     // A pending instance has no folder yet to keep an icon in.
     let icon = LocalResource::new(move || {
@@ -460,6 +463,8 @@ pub fn InstanceCard(
         <A
             href=format!("/library/{}", instance_id.get_value())
             attr:class=wrapper
+            // It has no page yet.
+            on:click=move |ev: web_sys::MouseEvent| if pending { ev.prevent_default() }
             on:contextmenu=move |ev: web_sys::MouseEvent| {
                 ev.prevent_default();
                 if pending { return; }

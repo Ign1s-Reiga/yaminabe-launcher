@@ -187,7 +187,7 @@ async fn run_launch(
             fail!(Error::Invalid("The required versions for launch could not be found.".to_string()));
         };
         log!(format!("Minecraft {} is not installed on this computer; installing it...", meta.game_version));
-        let job = Job { app: &app_handle, id: &instance_id, name: &meta.name };
+        let job = Job { app: &app_handle, id: &instance_id, name: &meta.name, category: "" };
         let installed = ensure_game_and_loader(
             job, &meta.game_version, &meta.mod_loader, &meta.mod_loader_version, &state,
         ).await;

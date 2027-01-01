@@ -320,8 +320,8 @@ pub async fn create_instance(
     if instance_meta.id.is_empty() {
         instance_meta.id = new_instance_id();
     }
-    let (id, name) = (instance_meta.id.clone(), instance_meta.name.clone());
-    let job = Job { app: &app_handle, id: &id, name: &name };
+    let InstanceMeta { id, name, category, .. } = instance_meta.clone();
+    let job = Job { app: &app_handle, id: &id, name: &name, category: &category };
     let created = install_game_for(job, instance_meta, &state).await;
     job.end(&created);
     created

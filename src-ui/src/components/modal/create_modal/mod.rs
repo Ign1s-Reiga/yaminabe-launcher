@@ -52,8 +52,6 @@ pub(super) struct WizardState {
 #[component]
 pub fn CreateInstanceModal(
     show: RwSignal<bool>,
-    #[prop(optional)] on_creating: Option<Callback<InstanceMeta>>,
-    #[prop(optional)] on_created: Option<Callback<String>>,
 ) -> impl IntoView {
     let modal_step: RwSignal<u8> = RwSignal::new(1);
     let selected_method: RwSignal<Option<u8>> = RwSignal::new(None);
@@ -184,8 +182,6 @@ pub fn CreateInstanceModal(
         });
     });
 
-    // Step 3 Create handler: close modal, notify parent of pending tile, run
-    // the IPC, notify parent again on success.
     // Installing from a zip runs on the same job stream as a search-page
     // install, so the dock reports it and the modal can close immediately
     // rather than holding the user through a long download.
@@ -229,15 +225,10 @@ pub fn CreateInstanceModal(
         leptos::task::spawn_local(async move {
             show.set(false);
             reset();
-            if let Some(cb) = on_creating { cb.run(meta.clone()); }
-
-            let name = meta.name.clone();
             let args = CreateInstanceArgs { instance_meta: meta };
             if let Err(e) = ipc::call::<_, ()>("create_instance", args).await {
                 log::error!("create_instance failed: {e}");
             }
-            // The page that opened the wizard may be gone by now.
-            if let Some(cb) = on_created { cb.try_run(name); }
         });
     };
 
