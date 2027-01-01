@@ -2,7 +2,7 @@ use bamboo_css_macro::{css, cx};
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use leptos_router::components::A;
-use phosphor_leptos::{CLOUD, FOLDER, Icon, IconWeight, WARNING};
+use phosphor_leptos::{CARET_DOWN, CHECK_CIRCLE, CLOUD, FOLDER, GOOGLE_DRIVE_LOGO, Icon, IconData, IconWeight, WARNING};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{AppSettings, DEFAULT_FOLDERS, OTHER_FILES, SyncStorage};
 
@@ -53,11 +53,11 @@ pub fn CloudSyncSection() -> impl IntoView {
     // The storage in use and whether it is set up, `None` until the backend has answered.
     let storage: RwSignal<Option<(SyncStorage, bool)>> = RwSignal::new(None);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
-    // The kind whose panel is open. It need not be the one in use.
-    let shown = RwSignal::new(GOOGLE_DRIVE.to_string());
+    // The kind whose row is open. It need not be the one in use.
+    let shown: RwSignal<Option<&'static str>> = RwSignal::new(None);
 
     // An answer can arrive after the page was left, hence the `try_set`s.
-    let load = move |open_it: bool| {
+    let load = move || {
         leptos::task::spawn_local(async move {
             let loaded = async {
                 let settings = ipc::call_noargs::<AppSettings>("get_settings").await?;
@@ -65,8 +65,9 @@ pub fn CloudSyncSection() -> impl IntoView {
             };
             match loaded.await {
                 Ok(new) => {
-                    if open_it {
-                        shown.try_set(kind_of(&new.0).to_string());
+                    // Opened at first, to show whether it can be reached.
+                    if new.1 && storage.try_with_untracked(Option::is_none) == Some(true) {
+                        shown.try_set(Some(kind_of(&new.0)));
                     }
                     storage.try_set(Some(new));
                 }
@@ -74,13 +75,13 @@ pub fn CloudSyncSection() -> impl IntoView {
             }
         });
     };
-    load(true);
-    let on_change = Callback::new(move |()| load(false));
+    load();
+    let on_change = Callback::new(move |()| load());
     let connected = Memo::new(move |_| storage.with(|s| s.as_ref().filter(|(_, connected)| *connected).map(|(s, _)| kind_of(s))));
     let loaded = Memo::new(move |_| storage.with(Option::is_some));
     let in_use = move |kind: &'static str| Signal::derive(move || connected.get() == Some(kind));
 
-    let text = css! {
+    let intro = css! {
         font-size: 0.88rem;
         margin: 0 0 14px 0;
     };
@@ -89,42 +90,140 @@ pub fn CloudSyncSection() -> impl IntoView {
         color: #c0392b;
         margin: 0 0 14px 0;
     };
-    let panel = css! { margin-top: 18px; };
+    let list = css! {
+        border: 1px solid var(--tertiary-color);
+        border-radius: 10px;
+        overflow: hidden;
+        margin-bottom: 24px;
+        & > div + div { border-top: 1px solid var(--tertiary-color); }
+    };
 
     view! {
         {move || error.get().map(|e| view! { <p class=problem role="alert">{e}</p> })}
-        <SettingsProp
-            label="Storage"
-            hint="Where all your computers keep the instances. Choose the same one on each. After a change they are uploaded again, and the copies in the old one stay."
-        >
-            <SegmentedControl
-                items=vec![(GOOGLE_DRIVE, "Google Drive"), (SYNC_FOLDER, "Folder or NAS"), (WEBDAV, "WebDAV")]
-                selected=shown
-                on_change=Callback::new(move |kind| shown.set(kind))
-            />
-        </SettingsProp>
-        <div class=panel>
-            {move || {
-                let kind = shown.get();
-                connected.get().is_some_and(|used| used != kind).then(|| {
-                    let name = match connected.get() {
-                        Some(SYNC_FOLDER) => "a folder",
-                        Some(WEBDAV) => "a WebDAV server",
-                        _ => "Google Drive",
-                    };
-                    view! { <p class=text>{format!("Your instances are kept in {name} now, until you connect this one.")}</p> }
-                })
-            }}
-            {move || match shown.get().as_str() {
-                _ if !loaded.get() => ().into_any(),
-                SYNC_FOLDER => view! { <FolderPanel storage in_use=in_use(SYNC_FOLDER) on_change /> }.into_any(),
-                WEBDAV => view! { <WebDavPanel storage in_use=in_use(WEBDAV) on_change /> }.into_any(),
-                _ => view! { <GoogleDrivePanel in_use=in_use(GOOGLE_DRIVE) on_change /> }.into_any(),
-            }}
-        </div>
+        <p class=intro>"Play the same worlds on all your computers. Choose where to keep them, and the same place on each computer."</p>
+        <Show when=move || loaded.get()>
+            <div class=list>
+                <StorageOption kind=GOOGLE_DRIVE icon=GOOGLE_DRIVE_LOGO name="Google Drive" about="In your own Google account" shown connected>
+                    <GoogleDrivePanel in_use=in_use(GOOGLE_DRIVE) on_change />
+                </StorageOption>
+                <StorageOption kind=SYNC_FOLDER icon=FOLDER name="Folder or NAS" about="On a network share or an external drive" shown connected>
+                    <FolderPanel storage in_use=in_use(SYNC_FOLDER) on_change />
+                </StorageOption>
+                <StorageOption kind=WEBDAV icon=CLOUD name="WebDAV" about="On a server such as Nextcloud" shown connected>
+                    <WebDavPanel storage in_use=in_use(WEBDAV) on_change />
+                </StorageOption>
+            </div>
+        </Show>
         <Show when=move || connected.get().is_some()>
             <SyncDefaults />
         </Show>
+    }
+}
+
+/// One storage in the list. Its row opens what sets it up, and says whether it is in use.
+#[component]
+fn StorageOption(
+    kind: &'static str,
+    icon: IconData,
+    name: &'static str,
+    about: &'static str,
+    shown: RwSignal<Option<&'static str>>,
+    connected: Memo<Option<&'static str>>,
+    children: ChildrenFn,
+) -> impl IntoView {
+    let children = StoredValue::new(children);
+    let is_open = Memo::new(move |_| shown.get() == Some(kind));
+    let row = css! {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        width: 100%;
+        padding: 14px 16px;
+        border: none;
+        background: none;
+        color: inherit;
+        font-family: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+        &:hover { background-color: var(--primary-color); }
+        &:focus-visible { outline: 2px solid #3a9e5f; outline-offset: -2px; }
+        & > svg { flex-shrink: 0; }
+    };
+    let names = css! {
+        flex: 1;
+        min-width: 0;
+        display: grid;
+        gap: 3px;
+    };
+    let title = css! {
+        font-size: 0.95rem;
+        font-weight: 600;
+    };
+    let description = css! {
+        font-size: 0.8rem;
+        opacity: 0.7;
+    };
+    let used = css! {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        color: color-mix(in srgb, #3a9e5f 65%, var(--text-color));
+    };
+    let caret = css! {
+        display: flex;
+        opacity: 0.7;
+        transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1);
+    };
+    let body = css! { padding: 6px 16px 18px 16px; };
+    let moving = css! {
+        font-size: 0.85rem;
+        margin: 0 0 14px 0;
+    };
+    view! {
+        <div>
+            <button
+                type="button"
+                class=row
+                aria-expanded=move || is_open.get().to_string()
+                on:click=move |_| shown.set((!is_open.get_untracked()).then_some(kind))
+            >
+                <Icon icon=icon size="26px" />
+                <span class=names>
+                    <span class=title>{name}</span>
+                    <span class=description>{about}</span>
+                </span>
+                <Show when=move || connected.get() == Some(kind)>
+                    <span class=used>
+                        <Icon icon=CHECK_CIRCLE weight=IconWeight::Fill size="18px" />
+                        "In use"
+                    </span>
+                </Show>
+                <span class=caret style:transform=move || if is_open.get() { "rotate(180deg)" } else { "none" }>
+                    <Icon icon=CARET_DOWN size="16px" />
+                </span>
+            </button>
+            <Show when=move || is_open.get()>
+                <div class=body>
+                    {move || connected.get().filter(|used| *used != kind).map(|used| view! {
+                        <p class=moving>
+                            {format!("If you switch to this, your instances are uploaded here. The copies in {} stay.", place_of(used))}
+                        </p>
+                    })}
+                    {children.with_value(|children| children())}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+fn place_of(kind: &str) -> &'static str {
+    match kind {
+        SYNC_FOLDER => "the folder",
+        WEBDAV => "the WebDAV server",
+        _ => "Google Drive",
     }
 }
 
@@ -193,7 +292,7 @@ fn WebDavPanel(
         gap: 10px;
         font-size: 0.85rem;
         line-height: 1.45;
-        margin: 0 0 18px 0;
+        margin: 14px 0 18px 0;
         color: color-mix(in srgb, #c0392b 65%, var(--text-color));
         & > svg { flex-shrink: 0; margin-top: 1px; }
     };
@@ -292,10 +391,9 @@ fn SetupForm(
         color: #c0392b;
         margin: 0 0 14px 0;
     };
-    let form = css! { margin-bottom: 20px; };
     view! {
         // Enter would save the page's settings instead.
-        <div class=form on:keydown=move |ev| {
+        <div on:keydown=move |ev| {
             let in_field = event_target::<leptos::web_sys::Element>(&ev).tag_name() == "INPUT";
             if ev.key() == "Enter" && in_field {
                 ev.prevent_default();
@@ -334,10 +432,6 @@ fn StorageCard(title: &'static str, #[prop(into)] place: Signal<String>, setup: 
         display: flex;
         align-items: center;
         gap: 14px;
-        padding: 14px;
-        border: 1px solid var(--secondary-color);
-        border-radius: 10px;
-        margin-bottom: 20px;
     };
     let details = css! {
         flex: 1;
@@ -360,10 +454,8 @@ fn StorageCard(title: &'static str, #[prop(into)] place: Signal<String>, setup: 
         flex-shrink: 0;
         gap: 8px;
     };
-    let icon = if title.contains("folder") { FOLDER } else { CLOUD };
     view! {
         <div class=card>
-            <Icon icon=icon size="32px" />
             <div class=details>
                 <p class=state>
                     {move || match reached.get() {

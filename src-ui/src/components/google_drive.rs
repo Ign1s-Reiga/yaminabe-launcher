@@ -1,7 +1,6 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
-use phosphor_leptos::{Icon, GOOGLE_DRIVE_LOGO};
 use yaminabe_launcher_shared::datamodels::{DriveAccount, GoogleDriveStatus};
 
 use crate::components::ui::*;
@@ -102,10 +101,6 @@ pub fn GoogleDrivePanel(#[prop(into)] in_use: Signal<bool>, on_change: Callback<
         display: flex;
         align-items: center;
         gap: 14px;
-        padding: 14px;
-        border: 1px solid var(--secondary-color);
-        border-radius: 10px;
-        margin-bottom: 20px;
     };
     let details = css! {
         flex: 1;
@@ -172,7 +167,6 @@ pub fn GoogleDrivePanel(#[prop(into)] in_use: Signal<bool>, on_change: Callback<
                 <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |_| cancel())>"Cancel"</Button>
             }.into_any(),
             Some(GoogleDriveStatus::SignedOut) => view! {
-                <p class=text>"Play the same worlds on all your computers. Your instances are kept in your own Google Drive."</p>
                 <Button variant=ButtonVariant::Primary on_click=sign_in>"Sign in with Google"</Button>
                 <p class=hint>
                     "The launcher uses a hidden part of your Google Drive, so its files do not show up between yours, and it sees none of yours. Your sign-in stays in this computer's credential store."
@@ -180,7 +174,6 @@ pub fn GoogleDrivePanel(#[prop(into)] in_use: Signal<bool>, on_change: Callback<
             }.into_any(),
             Some(GoogleDriveStatus::SignedIn) => view! {
                 <div class=card>
-                    <Icon icon=GOOGLE_DRIVE_LOGO size="32px" />
                     <div class=details>{account_details}</div>
                     <div class=actions>
                         <Show when=move || !in_use.get()>
