@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.3.3 — 2027-01-02
+
+- Fixed: for up to 10 seconds after the storage was switched, a game could fail to start. It
+  now waits for the switch.
+- Fixed: after an update from 2.3.1 or older, syncs could be skipped without an error if the
+  sign-in to Google Drive could not be read.
+- Fixed: if the deletion of an instance's copy had failed in 2.3.1 or older, trying it again
+  could succeed although files were left.
+
 ## 2.3.2 — 2027-01-01
 
 - Fixed: if the storage was switched right before a game started, or a switch was refused,
