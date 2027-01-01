@@ -1,9 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::warn;
+use tokio::sync::RwLockWriteGuard;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
@@ -45,6 +46,9 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// for that sync. Without one it goes on through all the repeats.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long after an instance was marked as running its launch may take to begin.
+const LAUNCH_BEGINS: Duration = Duration::from_secs(30);
+
 /// A stored entry, or `None` where there is none.
 fn read_optional(entry: &str) -> Result<Option<String>, Error> {
     match read_one(entry) {
@@ -80,7 +84,7 @@ pub async fn connect_google_drive(app: AppHandle, state: State<'_, AppState>) ->
     let client = client()?;
     // The account may change, so it is not asked for in vain.
     if state.settings.read().unwrap().sync_provider == SyncProvider::GoogleDrive {
-        state.refuse_while_needed()?;
+        drop(state.start_leaving()?);
     }
     // One started earlier, as before the Settings page was left, is given up.
     state.google_sign_in_cancel.notify_waiters();
@@ -130,25 +134,23 @@ pub async fn use_storage(provider: SyncProvider, state: State<'_, AppState>) -> 
     if !state.is_set_up(provider) {
         return Err(Error::Cloud("this storage is not set up.".into()));
     }
-    state.leave_storage().await?;
-    state.change_settings(|settings| settings.sync_provider = provider)
+    state.leave_storage(|| state.change_settings(|settings| settings.sync_provider = provider)).await
 }
 
 /// Forget on this computer how to reach a storage. What is in it stays, and Google is
 /// not asked to revoke the sign-in: that would sign the user out on all their computers.
 #[tauri::command]
 pub async fn remove_storage(provider: SyncProvider, state: State<'_, AppState>) -> Result<(), Error> {
-    if state.settings.read().unwrap().sync_provider == provider {
-        state.leave_storage().await?;
-    }
-    match provider {
+    let forget = || match provider {
         SyncProvider::GoogleDrive => delete_one(REFRESH_ENTRY),
         SyncProvider::Folder => state.change_settings(|settings| settings.sync_folder.clear()),
         SyncProvider::WebDav => {
             delete_one(WEBDAV_ENTRY)?;
             state.change_settings(|settings| settings.sync_webdav = None)
         }
-    }
+    };
+    let is_in_use = state.settings.read().unwrap().sync_provider == provider;
+    if is_in_use { state.leave_storage(forget).await } else { forget() }
 }
 
 /// Check that a storage can be reached. Google also says whose account it is.
@@ -226,19 +228,19 @@ impl AppState {
         &self,
         provider: SyncProvider,
         secret: Option<(&str, &str)>,
-        change: impl FnOnce(&mut AppSettings),
+        change: impl FnOnce(&mut AppSettings) + Send,
     ) -> Result<(), Error> {
         let in_use = self.is_connected().then(|| self.settings.read().unwrap().sync_provider);
-        if in_use == Some(provider) {
-            self.leave_storage().await?;
-        }
-        if let Some((entry, value)) = secret {
-            write_one(entry, value)?;
-        }
-        self.change_settings(|settings| {
-            change(settings);
-            settings.sync_provider = in_use.unwrap_or(provider);
-        })
+        let save = || {
+            if let Some((entry, value)) = secret {
+                write_one(entry, value)?;
+            }
+            self.change_settings(|settings| {
+                change(settings);
+                settings.sync_provider = in_use.unwrap_or(provider);
+            })
+        };
+        if in_use == Some(provider) { self.leave_storage(save).await } else { save() }
     }
 
     /// Whether the instance in `dir` is to be synced, and there is a storage for it.
@@ -257,11 +259,11 @@ impl AppState {
         Ok(())
     }
 
-    /// Tell the other computers that these instances no longer run here, as no sync
-    /// will. Without a connection they are warned for up to a day.
-    async fn unmark_running(&self, ids: &[String]) {
+    /// Tell the other computers in `storage` that these instances no longer run here, as no
+    /// sync will. Without a connection they are warned for up to a day.
+    async fn unmark_running(&self, storage: Result<Storage, Error>, ids: &[String]) {
         let unmark = async {
-            let storage = self.storage_in_use()?;
+            let storage = storage?;
             let cloud = CloudFolder::open(&storage).await?;
             for id in ids {
                 cloud.set_running(id, &crate::computer_name(), false).await?;
@@ -274,35 +276,45 @@ impl AppState {
         }
     }
 
-    /// Do what has to be done before another storage is used. The old one may be gone for good.
-    async fn leave_storage(&self) -> Result<(), Error> {
-        self.refuse_while_needed()?;
-        // Left by games that have ended.
-        let marked: Vec<String> = self.marked_running.lock().unwrap().iter().cloned().collect();
+    /// Stop using the storage by `change`. The old one may be gone for good.
+    async fn leave_storage(&self, change: impl FnOnce() -> Result<(), Error> + Send) -> Result<(), Error> {
+        let _leaving = self.start_leaving()?;
+        let old = self.storage_in_use();
+        change()?;
+        // Left by games that have ended. Not before the change, as they stay if that fails.
+        let marked: Vec<String> = std::mem::take(&mut *self.marked_running.lock().unwrap()).into_keys().collect();
         if !marked.is_empty() {
-            self.unmark_running(&marked).await;
-        }
-        // A launch can have begun meanwhile.
-        self.refuse_while_needed()
-    }
-
-    /// Refuse to leave the storage that warns other computers of a game here.
-    fn refuse_while_needed(&self) -> Result<(), Error> {
-        let marked = self.marked_running.lock().unwrap().clone();
-        if is_storage_needed(&self.instance_activity.lock().unwrap(), &marked) {
-            return Err(Error::Busy("a synced instance is running or syncing. Try again when it is done".into()));
+            self.unmark_running(old, &marked).await;
         }
         Ok(())
     }
+
+    /// Keep syncs and launches from beginning, or fail while the storage has to warn other
+    /// computers of a game here.
+    fn start_leaving(&self) -> Result<RwLockWriteGuard<'_, ()>, Error> {
+        let busy = || Error::Busy("a synced instance is running or syncing. Try again when it is done".into());
+        // Before the check, as a claim looks at it after it was made.
+        let leaving = self.storage_change.try_write().map_err(|_| busy())?;
+        let marked = self.marked_running.lock().unwrap().clone();
+        if is_storage_needed(&self.instance_activity.lock().unwrap(), &marked, Instant::now()) {
+            return Err(busy());
+        }
+        Ok(leaving)
+    }
 }
 
-/// Whether an instance syncs, or runs and is `marked` so in the storage.
-fn is_storage_needed(activities: &HashMap<String, InstanceActivity>, marked: &HashSet<String>) -> bool {
-    activities.iter().any(|(id, activity)| match activity {
-        InstanceActivity::Syncing => true,
-        InstanceActivity::Preparing | InstanceActivity::Running { .. } => marked.contains(id),
-        _ => false,
-    })
+/// Whether an instance syncs, or is `marked` as running in the storage and runs or is about to.
+fn is_storage_needed(
+    activities: &HashMap<String, InstanceActivity>,
+    marked: &HashMap<String, Instant>,
+    now: Instant,
+) -> bool {
+    activities.values().any(|activity| matches!(activity, InstanceActivity::Syncing))
+        || marked.iter().any(|(id, since)| match activities.get(id) {
+            Some(InstanceActivity::Preparing | InstanceActivity::Running { .. }) => true,
+            // Between its sync and the launch itself.
+            _ => now.saturating_duration_since(*since) < LAUNCH_BEGINS,
+        })
 }
 
 #[tauri::command(async)]
@@ -408,13 +420,15 @@ pub async fn sync_after_launch(app: AppHandle, id: String, activity: ActivityGua
         Ok(None) => {
             drop(activity);
             // Its sync may have been switched off during the game.
-            let marked = state.marked_running.lock().unwrap().contains(&id);
-            return if marked { state.unmark_running(&[id]).await };
+            let marked = state.marked_running.lock().unwrap().contains_key(&id);
+            return if marked { state.unmark_running(state.storage_in_use(), &[id]).await };
         }
         Err(e) => return warn!("cannot tell whether '{id}' is synced: {e}"),
     };
     // The game's process is gone, so nothing may try to stop it.
     state.instance_activity.lock().unwrap().insert(id.clone(), InstanceActivity::Syncing);
+    // As the claim of any other sync, this does not begin while the storage is being changed.
+    drop(state.storage_change.read().await);
     let name = read_json::<InstanceMeta>(instance_meta_file(&dir)).map_or_else(|_| id.clone(), |meta| meta.name);
     let sync = InstanceSync { job: Job { app: &app, id: &id, name: &name, category: "" }, state: &state, dir: &dir };
     sync.job.step("Checking for changes");
@@ -570,7 +584,7 @@ impl InstanceSync<'_> {
         let marked = &self.state.marked_running;
         // Before, as an upload whose answer is lost may still have arrived.
         if runs {
-            marked.lock().unwrap().insert(id.to_string());
+            marked.lock().unwrap().insert(id.to_string(), Instant::now());
         }
         match answer_within(limit, cloud.set_running(id, &crate::computer_name(), runs)).await {
             Ok(()) if !runs => { marked.lock().unwrap().remove(id); }
@@ -868,8 +882,10 @@ mod tests {
 
     #[test]
     fn the_storage_is_kept_while_a_synced_instance_is_busy() {
+        let (since, later) = (Instant::now(), Instant::now() + LAUNCH_BEGINS);
+        let marks = |marked: &[&str]| marked.iter().map(|id| (id.to_string(), since)).collect();
         let needed = |activity, marked: &[&str]| {
-            is_storage_needed(&HashMap::from([("1".into(), activity)]), &marked.iter().map(|id| id.to_string()).collect())
+            is_storage_needed(&HashMap::from([("1".into(), activity)]), &marks(marked), later)
         };
         let running = || InstanceActivity::Running { pid: 1, stop: Stop::No };
         assert!(needed(running(), &["1"]));
@@ -878,5 +894,8 @@ mod tests {
         // Not synced, or the mark is of a game that has ended.
         assert!(!needed(running(), &["2"]));
         assert!(!needed(InstanceActivity::Modifying, &["1"]));
+        // Its launch is about to begin.
+        assert!(is_storage_needed(&HashMap::new(), &marks(&["1"]), since));
+        assert!(!is_storage_needed(&HashMap::new(), &marks(&["1"]), later));
     }
 }
