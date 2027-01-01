@@ -57,15 +57,23 @@ use tauri::Manager;
 use yaminabe_launcher_shared::datamodels::{AppSettings, JavaInstall, ModProjectInfo};
 use yaminabe_launcher_shared::error::{Error, InitializationError};
 
+/// Whether the user has stopped a game.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stop {
+    No,
+    /// Asked for at this time, and not known to have worked.
+    Asked(std::time::Instant),
+    Worked,
+}
+
 /// What an instance id is currently busy with. Its presence in
 /// [`AppState::instance_activity`] makes launching, a second launch,
 /// deletion, and content modification mutually exclusive.
 pub enum InstanceActivity {
     /// A launch is in flight but its process hasn't spawned yet.
     Preparing,
-    /// A launch's process is running with this OS PID. `stopped_at` is when the user
-    /// last asked to end it.
-    Running { pid: u32, stopped_at: Option<std::time::Instant> },
+    /// A launch's process is running with this OS PID.
+    Running { pid: u32, stop: Stop },
     /// A delete is removing the instance directory.
     Deleting,
     /// A partial edit — a manual mod add or remove (the Mods tab stays usable).

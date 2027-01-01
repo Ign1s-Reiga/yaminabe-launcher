@@ -13,7 +13,7 @@ use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, NetworkLeve
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::{LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
 use yaminabe_launcher_shared::datamodels::ClientManifest;
-use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, AppState, InstanceActivity};
+use crate::{assets_dir, libraries_dir, runtimes_dir, versions_dir, AppState, InstanceActivity, Stop};
 use crate::auth::{hydrate_account, MinecraftAccount, MinecraftAccountRecord};
 use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::commands::cloud::sync_after_launch;
@@ -34,8 +34,8 @@ use self::running::RunningHere;
 pub use self::running::{asks_about_last_game, clear_own_markers, last_elsewhere, refuse_while_game_runs, running_elsewhere};
 use crate::install_task::load_manifest;
 
-/// How long after a Stop the game may take to end and still count as stopped. A Stop can
-/// fail, and a game that goes on can still crash.
+/// How long after a Stop that failed the game may take to end and still count as
+/// stopped. One that goes on can still crash.
 const STOP_TAKES: Duration = Duration::from_secs(30);
 
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
@@ -637,7 +637,7 @@ async fn spawn_and_drain(
         }
     };
     if let Some(pid) = process.pid {
-        state.instance_activity.lock().unwrap().insert(instance_id.to_string(), InstanceActivity::Running { pid, stopped_at: None });
+        state.instance_activity.lock().unwrap().insert(instance_id.to_string(), InstanceActivity::Running { pid, stop: Stop::No });
         // Frontend gates its Stop control on this event — without it, a click
         // during the preparation phase would reach kill_instance before a PID
         // is recorded (the entry is still InstanceActivity::Preparing).
@@ -659,7 +659,7 @@ async fn spawn_and_drain(
     let exit_code = process.exit.await?;
     // Windows ends a stopped game with an exit code of its own.
     let stopped = match state.instance_activity.lock().unwrap().get(instance_id) {
-        Some(InstanceActivity::Running { stopped_at, .. }) => was_stopped(*stopped_at, Instant::now()),
+        Some(InstanceActivity::Running { stop, .. }) => was_stopped(*stop, Instant::now()),
         _ => false,
     };
     if let Err(e) = remove_new_links(game_dir) {
@@ -698,8 +698,12 @@ async fn spawn_and_drain(
 }
 
 /// Whether a game that ended at `ended` was stopped by the user.
-fn was_stopped(stopped_at: Option<Instant>, ended: Instant) -> bool {
-    stopped_at.is_some_and(|at| ended.saturating_duration_since(at) < STOP_TAKES)
+fn was_stopped(stop: Stop, ended: Instant) -> bool {
+    match stop {
+        Stop::No => false,
+        Stop::Asked(at) => ended.saturating_duration_since(at) < STOP_TAKES,
+        Stop::Worked => true,
+    }
 }
 
 /// The links are noted only now, as those that the user makes until then are theirs.
@@ -756,8 +760,10 @@ pub async fn kill_instance(
     // being-deleted entry has none.
     let pid = match state.instance_activity.lock().unwrap().get_mut(&instance_id) {
         // Noted before the game ends, as its exit is handled at once.
-        Some(InstanceActivity::Running { pid, stopped_at }) => {
-            *stopped_at = Some(Instant::now());
+        Some(InstanceActivity::Running { pid, stop }) => {
+            if *stop != Stop::Worked {
+                *stop = Stop::Asked(Instant::now());
+            }
             Some(*pid)
         }
         _ => None,
@@ -765,7 +771,14 @@ pub async fn kill_instance(
     let Some(pid) = pid else {
         return Err(Error::NotExists(format!("running instance '{instance_id}'")));
     };
-    kill_process_tree(pid).await
+    kill_process_tree(pid).await?;
+    // It is ending, however long that takes. Not a game started since.
+    if let Some(InstanceActivity::Running { pid: now, stop }) = state.instance_activity.lock().unwrap().get_mut(&instance_id)
+        && *now == pid
+    {
+        *stop = Stop::Worked;
+    }
+    Ok(())
 }
 
 /// Terminate `pid` and, on Windows, everything it started.
@@ -797,15 +810,16 @@ pub async fn kill_process_tree(pid: u32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use yaminabe_launcher_shared::datamodels::ClientManifest;
-    use super::{build_launch_args, was_stopped, LaunchVars, STOP_TAKES};
+    use super::{build_launch_args, was_stopped, LaunchVars, Stop, STOP_TAKES};
     use std::time::{Duration, Instant};
 
     #[test]
     fn a_game_that_goes_on_after_a_stop_can_still_crash() {
         let stop = Instant::now();
-        assert!(!was_stopped(None, stop));
-        assert!(was_stopped(Some(stop), stop + Duration::from_secs(20)));
-        assert!(!was_stopped(Some(stop), stop + STOP_TAKES));
+        assert!(!was_stopped(Stop::No, stop));
+        assert!(was_stopped(Stop::Asked(stop), stop + Duration::from_secs(20)));
+        assert!(!was_stopped(Stop::Asked(stop), stop + STOP_TAKES));
+        assert!(was_stopped(Stop::Worked, stop + STOP_TAKES));
     }
 
     #[test]
