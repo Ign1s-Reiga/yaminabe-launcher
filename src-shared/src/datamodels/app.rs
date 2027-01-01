@@ -115,10 +115,22 @@ pub struct SkippedInstance {
     pub reason: String,
 }
 
+/// What Mojang's launcher starts Minecraft with: short pauses for the garbage collector.
+/// Every Java from 8 on takes them.
+pub const DEFAULT_JVM_ARGS: &str = "-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 \
+    -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M";
+
+fn jvm_args_or_default<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let args = String::deserialize(deserializer)?;
+    Ok(if args.trim().is_empty() { DEFAULT_JVM_ARGS.to_string() } else { args })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub curseforge_api_key: String,
+    /// Empty ones, as up to 2.2.4, are replaced by the default.
+    #[serde(deserialize_with = "jvm_args_or_default")]
     pub jvm_args: String,
     pub memory_mb: u32,
     #[serde(default)]
@@ -152,7 +164,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             curseforge_api_key: String::new(),
-            jvm_args: String::new(),
+            jvm_args: DEFAULT_JVM_ARGS.to_string(),
             memory_mb: 4096,
             instance_install_dir: String::new(),
             window_width: 0,

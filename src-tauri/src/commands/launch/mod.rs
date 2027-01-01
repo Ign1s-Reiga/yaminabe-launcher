@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use log::{info, warn};
 use tauri::{AppHandle, Emitter, State};
-use yaminabe_launcher_shared::datamodels::{InstanceMeta, LaunchMode, NetworkLevel};
+use yaminabe_launcher_shared::datamodels::{DEFAULT_JVM_ARGS, InstanceMeta, LaunchMode, NetworkLevel};
 use yaminabe_launcher_shared::error::Error;
 use yaminabe_launcher_shared::ipc::{LogLine, EVT_ACCOUNTS_CHANGED, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED};
 use yaminabe_launcher_shared::datamodels::ClientManifest;
@@ -548,7 +548,8 @@ fn log_config_argument(manifest: &ClientManifest) -> Option<String> {
 /// `-jar`): Forge's bootstrap needs `${classpath}` and module-path JVM args
 /// from the manifest, which `-jar` would ignore. The user's memory and
 /// `jvm_args` come after the manifest's JVM flags, since the JVM takes the last.
-/// The manifest's `default-user-jvm` is used only when `jvm_args` is empty.
+/// The manifest's `default-user-jvm`, if any, is used in place of an empty `jvm_args`
+/// and the launcher's own default.
 fn build_launch_args(
     manifest: &ClientManifest,
     vars: &LaunchVars,
@@ -558,16 +559,19 @@ fn build_launch_args(
     jvm_args: &str,
     log_config: Option<String>,
 ) -> Vec<String> {
+    // Mojang's own are made for that version and its Java. As in Mojang's launcher, the
+    // user's replace them: both may pick a garbage collector, and Java refuses two.
+    let version_jvm = manifest.arguments.as_ref()
+        .filter(|_| ["", DEFAULT_JVM_ARGS].contains(&jvm_args.trim()))
+        .map(|args| collect_default_jvm(&args.default_user_jvm))
+        .unwrap_or_default();
+    let jvm_args = if version_jvm.is_empty() { jvm_args } else { "" };
     let user_jvm = ["-Xms512M".to_string(), format!("-Xmx{ram_mb}M")]
         .into_iter()
         .chain(split_jvm_args(jvm_args));
     let mut launch_args: Vec<String> = Vec::new();
     if let Some(args) = &manifest.arguments {
-        // As in Mojang's launcher, the user's own arguments replace these: both
-        // may pick a garbage collector, and Java refuses to start with two.
-        if jvm_args.trim().is_empty() {
-            launch_args.extend(collect_default_jvm(&args.default_user_jvm));
-        }
+        launch_args.extend(version_jvm);
         launch_args.extend(process_args(&args.jvm, vars));
         launch_args.extend(log_config);
         launch_args.extend(user_jvm);
@@ -824,6 +828,8 @@ mod tests {
 
     #[test]
     fn the_users_memory_wins_and_their_jvm_arguments_replace_the_manifest_defaults() {
+        use yaminabe_launcher_shared::datamodels::DEFAULT_JVM_ARGS;
+
         let modern = r#"{"mainClass": "net.minecraft.client.main.Main", "arguments": {
             "default-user-jvm": [{"value": ["-Xmx2G", "-XX:+UseG1GC"]}], "jvm": ["-cp", "${classpath}"]
         }}"#;
@@ -838,9 +844,18 @@ mod tests {
             assert!(!args.iter().any(|a| a == "-XX:+UseG1GC"), "{args:?}");
         }
         let manifest: ClientManifest = serde_json::from_str(modern).unwrap();
-        let args = build_launch_args(&manifest, &LaunchVars::default(), "cp", "natives", 8192, " ", None);
-        assert!(args.windows(2).any(|w| w == ["-Xmx2G", "-XX:+UseG1GC"]), "{args:?}");
-        assert_eq!(args.iter().filter(|a| a.starts_with("-Xmx")).last().unwrap(), "-Xmx8192M", "{args:?}");
+        for unchanged in [" ", DEFAULT_JVM_ARGS] {
+            let args = build_launch_args(&manifest, &LaunchVars::default(), "cp", "natives", 8192, unchanged, None);
+            assert!(args.windows(2).any(|w| w == ["-Xmx2G", "-XX:+UseG1GC"]), "{args:?}");
+            assert_eq!(args.iter().filter(|a| a.starts_with("-Xmx")).last().unwrap(), "-Xmx8192M", "{args:?}");
+            assert!(!args.iter().any(|a| a.starts_with("-XX:G1")), "{args:?}");
+        }
+        // A version without its own, such as all older ones, gets the launcher's.
+        for manifest in [legacy, &modern.replace("default-user-jvm", "other")] {
+            let manifest: ClientManifest = serde_json::from_str(manifest).unwrap();
+            let args = build_launch_args(&manifest, &LaunchVars::default(), "cp", "natives", 8192, DEFAULT_JVM_ARGS, None);
+            assert!(DEFAULT_JVM_ARGS.split(' ').all(|flag| args.iter().any(|a| a == flag)), "{args:?}");
+        }
     }
 
     #[test]

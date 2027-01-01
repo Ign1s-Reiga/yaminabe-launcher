@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use leptos::{component, IntoView, view};
 use phosphor_leptos::{Icon, IconWeight, CHECK_CIRCLE, PLUS, TRASH, WARNING};
 use serde::Serialize;
-use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary, AppSettings};
+use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary, AppSettings, DEFAULT_JVM_ARGS};
 
 use crate::accounts::{avatar_url, session_problem, Accounts};
 use crate::components::activity_dock::{InstallJob, RunningRegistry};
@@ -108,12 +108,12 @@ pub fn SettingsPage() -> impl IntoView {
                                     </SettingsProp>
                                     <SettingsProp
                                         label="JVM Arguments"
-                                        hint="Extra JVM flags prepended to the launch command."
+                                        hint="For all instances without their own. While these are the default, a Minecraft version that brings its own uses those. Clear the field and save to get the default back."
                                     >
                                         <Textarea
                                             default_value=s.jvm_args
                                             name="jvm_args"
-                                            placeholder="-XX:+UseG1GC -XX:MaxGCPauseMillis=50"
+                                            placeholder=DEFAULT_JVM_ARGS
                                         />
                                     </SettingsProp>
                                     <SettingsProp
