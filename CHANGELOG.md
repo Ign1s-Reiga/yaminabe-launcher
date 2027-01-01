@@ -3,6 +3,19 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.3.1 — 2027-01-01
+
+- Fixed: an upload to a folder that was full could count as complete, with a cut-off file.
+- Fixed: uploads that broke off and deletions that failed left hidden files in a sync
+  folder or on a WebDAV server. The next sync removes them.
+- Fixed: the storage could be switched while a synced instance was running, so other
+  computers were no longer warned about it.
+- Fixed: if a saved password could not be read, Cloud Sync's settings showed only an error.
+- Fixed: the folder that holds the Instance Root could be chosen as the sync folder, even
+  if both then used the same folder.
+- Fixed: a new yaminabe was shown under Default while it was being installed.
+- Fixed: on Linux and macOS, a crash long after pressing Stop was not shown as a crash.
+
 ## 2.3.0 — 2027-01-01
 
 - New: Cloud Sync also works with a folder, such as one on a NAS, and with a WebDAV
