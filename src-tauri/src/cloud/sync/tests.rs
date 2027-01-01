@@ -1131,6 +1131,36 @@ async fn a_folder_syncs() {
     syncs("folder", Storage::Folder(LocalFolder::new(&place.0)), &place).await;
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_left_over_that_cannot_be_removed_is_in_nobodys_way() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let place = place("left");
+    let storage = Storage::Folder(LocalFolder::new(&place.0));
+    let (desktop, _laptop) = in_step("left", &storage).await;
+    let cloud = CloudFolder::open(&storage).await.unwrap();
+    let folder = place.0.join(OWN_FOLDER).join(cloud.instance_folder("1").await.unwrap());
+    let instances = folder.parent().unwrap();
+    let left = |id: &str| {
+        let left = instances.join(format!("deleting-1798091788713-0f3a9c21~{id}"));
+        fs::create_dir(&left).unwrap();
+        fs::write(left.join("saves"), "old").unwrap();
+        fs::OpenOptions::new().read(true).share_mode(0).open(left.join("saves")).unwrap()
+    };
+    let _of_another = left("2");
+    fs::write(folder.join("part-LAPTOP-saves-2.tar.gz"), "cut off").unwrap();
+    desktop.write("saves/World/region.mca", "day 2");
+    assert_eq!(desktop.sync(&storage).await, SyncOutcome::Uploaded);
+    assert!(!folder.join("part-LAPTOP-saves-2.tar.gz").exists());
+
+    // Only what is left of the same instance makes its deletion fail, until it is gone.
+    let of_this = left("1");
+    cloud.delete_instance("1", "DESKTOP").await.unwrap_err();
+    cloud.delete_instance("1", "DESKTOP").await.unwrap_err();
+    drop(of_this);
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
+}
+
 #[tokio::test]
 async fn a_webdav_server_syncs() {
     let place = place("webdav");

@@ -105,13 +105,14 @@ impl Storage {
     }
 
     /// Delete what broken uploads and deletions have left in a folder, which [`Self::list`]
-    /// does not show. No other computer may be uploading an archive to it.
-    pub async fn remove_left_overs(&self, folder: &str) -> Result<(), Error> {
+    /// does not show, or only that of folders called `name`. Goes on after one that cannot
+    /// be deleted. No other computer may be uploading an archive to it.
+    pub async fn remove_left_overs(&self, folder: &str, name: Option<&str>) -> Result<(), Error> {
         match self {
             // Google only shows an upload once it is whole.
             Storage::Drive(_) => Ok(()),
-            Storage::Folder(it) => it.remove_left_overs(folder).await,
-            Storage::WebDav(it) => it.remove_left_overs(folder).await,
+            Storage::Folder(it) => it.remove_left_overs(folder, name).await,
+            Storage::WebDav(it) => it.remove_left_overs(folder, name).await,
         }
     }
 
@@ -158,9 +159,12 @@ pub(super) fn name_in(stored: &str) -> Option<&str> {
 }
 
 /// Whether a stored file or folder is a left-over, for [`Storage::remove_left_overs`].
-pub(super) fn is_left_over(stored: &str) -> bool {
-    if stored.starts_with(DELETING) {
-        return true;
+pub(super) fn is_left_over(stored: &str, name: Option<&str>) -> bool {
+    if let Some(deleted) = stored.strip_prefix(DELETING) {
+        return name.is_none_or(|name| name_in(deleted) == Some(name));
+    }
+    if name.is_some() {
+        return false;
     }
     let Some(part) = stored.strip_prefix(PART) else { return false };
     // Small files are also written while another computer uploads, but that takes no day.
@@ -249,10 +253,12 @@ mod tests {
     fn only_what_nobody_writes_any_more_is_a_left_over() {
         let old = "1798091788713-0f3a9c21~";
         for left in ["part-PC-saves-7.tar.gz".into(), format!("part-{}", stamped("saves-7.tar.gz").unwrap()), format!("part-{old}replace"), format!("deleting-{old}folder")] {
-            assert!(is_left_over(&left), "{left}");
+            assert!(is_left_over(&left, None), "{left}");
+            assert_eq!(is_left_over(&left, Some("folder")), left.starts_with(DELETING), "{left}");
+            assert!(!is_left_over(&left, Some("1")), "{left}");
         }
         for kept in [format!("part-{}", stamped("replace").unwrap()), format!("{old}saves-7.tar.gz"), "part-of my notes.txt".into(), "my.tar.gz".into()] {
-            assert!(!is_left_over(&kept), "{kept}");
+            assert!(!is_left_over(&kept, None), "{kept}");
         }
     }
 }

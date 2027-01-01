@@ -400,10 +400,11 @@ impl<'a> CloudFolder<'a> {
 
     /// Delete what broken uploads and deletions have left, while the instance is locked.
     pub async fn remove_left_overs(&self, id: &str) -> Result<(), Error> {
-        for folder in [self.storage.top(), &self.instances, &self.instance_folder(id).await?] {
-            self.storage.remove_left_overs(folder).await?;
+        let mut all = Ok(());
+        for folder in [&self.instance_folder(id).await?, &self.instances, self.storage.top()] {
+            all = all.and(self.storage.remove_left_overs(folder, None).await);
         }
-        Ok(())
+        all
     }
 
     /// Delete all revisions of an instance for good, and leave a note for the other
@@ -420,7 +421,7 @@ impl<'a> CloudFolder<'a> {
             if !is_noted {
                 return Err(Error::Cloud("this instance is not there any more.".into()));
             }
-            return self.storage.remove_left_overs(&self.instances).await;
+            return self.storage.remove_left_overs(&self.instances, Some(id)).await;
         }
         let delete = async {
             // First, so that no other computer finds it gone without the note. In a folder of
@@ -443,7 +444,7 @@ impl<'a> CloudFolder<'a> {
                 }
             }
             // The user is told if some of it is still there, and can try again.
-            self.storage.remove_left_overs(&self.instances).await
+            self.storage.remove_left_overs(&self.instances, Some(id)).await
         };
         self.locked(id, computer, delete).await
     }

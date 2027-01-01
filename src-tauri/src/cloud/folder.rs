@@ -87,7 +87,8 @@ impl LocalFolder {
         if !id.ends_with('/') {
             return blocking(move || Ok(remove_file(&path)?)).await;
         }
-        let old = self.own.join(format!("{}{DELETING}{}", parent_of(id), stamped("folder")?));
+        let name = path.file_name().and_then(|stored| name_in(stored.to_str()?)).unwrap_or("folder");
+        let old = self.own.join(format!("{}{DELETING}{}", parent_of(id), stamped(name)?));
         blocking(move || {
             // In one step, so that nobody finds half of it.
             match replace_file(&path, &old) {
@@ -103,24 +104,22 @@ impl LocalFolder {
         .await
     }
 
-    pub async fn remove_left_overs(&self, folder: &str) -> Result<(), Error> {
-        let path = self.path(folder)?;
+    pub async fn remove_left_overs(&self, folder: &str, name: Option<&str>) -> Result<(), Error> {
+        let (path, name) = (self.path(folder)?, name.map(str::to_string));
         blocking(move || {
+            let mut all = Ok(());
             for entry in std::fs::read_dir(path)? {
                 let entry = entry?;
-                if !entry.file_name().to_str().is_some_and(is_left_over) {
+                if !entry.file_name().to_str().is_some_and(|stored| is_left_over(stored, name.as_deref())) {
                     continue;
                 }
                 let (path, is_dir) = (entry.path(), entry.file_type()?.is_dir());
                 let removed = if is_dir { retry_while_open(|| std::fs::remove_dir_all(&path)) } else { remove_file(&path) };
-                match removed {
-                    Err(e) if e.kind() != ErrorKind::NotFound => {
-                        return Err(Error::Cloud(format!("'{}' cannot be removed: {e}", path.display())));
-                    }
-                    _ => {}
+                if let Err(e) = removed && e.kind() != ErrorKind::NotFound {
+                    all = all.and(Err(Error::Cloud(format!("'{}' cannot be removed: {e}", path.display()))));
                 }
             }
-            Ok(())
+            all
         })
         .await
     }
