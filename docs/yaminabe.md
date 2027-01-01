@@ -12,7 +12,8 @@ Two or more players make one modpack out of random mods.
 The others connect to the host's computer directly. No server is in between.
 
 - **Same network:** the invite code works as it is. Windows may ask the host once whether
-  the launcher may use the network.
+  `yaminabe-launcher` may use the network. That is the launcher, and the others can only
+  join if the host allows it.
 - **Elsewhere, with a VPN such as Tailscale:** replace the address before the colon with
   the host's address in the VPN.
 - **Elsewhere, without one:** the host's router has to forward TCP port 25599 to the host's

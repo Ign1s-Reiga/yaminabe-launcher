@@ -827,7 +827,10 @@ mod tests {
         let network = UdpSocket::bind("0.0.0.0:0").unwrap();
         network.connect("192.0.2.1:9").unwrap();
         let IpAddr::V4(own_address) = network.local_addr().unwrap().ip() else { panic!("no IPv4 address") };
-        let server = echo_server(own_address).await;
+        // Elsewhere Windows would ask the developer about each new build of the tests, by a name
+        // like a virus has. So nobody answers there.
+        let is_ci = std::env::var_os("CI").is_some();
+        let server = if is_ci { echo_server(own_address).await } else { 9 };
         let local = echo_server(Ipv4Addr::LOCALHOST).await;
 
         let instance = |name: &str| {
@@ -837,7 +840,6 @@ mod tests {
             fs::write(shared.join("shared.txt"), "shared").unwrap();
             dir
         };
-        let is_ci = std::env::var_os("CI").is_some();
         let args = |dir: &Path| -> Vec<String> {
             [&shared.join("Probe.java"), dir, &outside, &shared].iter().map(|path| path.to_string_lossy().into_owned())
                 .chain([own_address.to_string(), server.to_string(), local.to_string()])
@@ -865,7 +867,8 @@ mod tests {
         let mut command = tokio::process::Command::new(&java);
         let output = command.args(args(&free)).current_dir(&free).output().await.unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
-        let failed: Vec<&str> = text.lines().filter(|line| !line.ends_with(": worked")).collect();
+        let failed: Vec<&str> = text.lines().filter(|line| !line.ends_with(": worked"))
+            .filter(|line| is_ci || !line.starts_with("socket: ") && !line.starts_with("channel: ")).collect();
         assert!(failed.is_empty() && text.lines().count() > 20, "{failed:?} {}", String::from_utf8_lossy(&output.stderr));
         fs::remove_file(outside.join("planted.txt")).unwrap();
         assert!(run("schtasks", &["/delete", "/tn", "yaminabe-sandbox-test", "/f"]));
@@ -880,7 +883,8 @@ mod tests {
                 if attempt == "write clipboard" {
                     continue;
                 }
-                let expected = needed.contains(&attempt.as_str()) || (is_allowed && network == NetworkLevel::Custom);
+                let is_answered = is_ci || attempt == "read clipboard";
+                let expected = needed.contains(&attempt.as_str()) || (is_allowed && is_answered && network == NetworkLevel::Custom);
                 assert_eq!(*worked, expected, "{name}: {attempt}");
             }
             // The strict one can empty the clipboard, but put nothing in it.
