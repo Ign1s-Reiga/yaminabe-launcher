@@ -104,7 +104,7 @@ pub fn save_settings(
     let settings = AppSettings {
         last_played_instance_id: current.last_played_instance_id.clone(),
         sync_provider: current.sync_provider,
-        google_signed_in: current.google_signed_in,
+        has_google_sign_in: current.has_google_sign_in,
         sync_folder: current.sync_folder.clone(),
         sync_webdav: current.sync_webdav.clone(),
         sync_all: current.sync_all,

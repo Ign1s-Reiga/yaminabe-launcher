@@ -220,7 +220,7 @@ fn load_settings(path: &Path) -> (AppSettings, bool) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let backup = path.with_extension(format!("json.{secs}.bak"));
     warn!("cannot read the settings in {}, keeping them in {}: {error}", path.display(), backup.display());
-    let settings = AppSettings { sandbox_all: cfg!(windows), ..AppSettings::default() };
+    let settings = AppSettings { sandbox_all: cfg!(windows), has_google_sign_in: None, ..AppSettings::default() };
     // Replaced in one step, as a start without a file would pass for the first one.
     // A link needs no read access, which may be what failed. Not every drive has links.
     // shortcut: a file this user has no rights on at all gets no backup, do more once someone meets it.
@@ -561,14 +561,21 @@ mod tests {
         let file = dir.join("settings.json");
         let (first, were_reset) = load_settings(&file);
         assert!(!first.sandbox_all && !were_reset, "a first start");
+        assert_eq!(first.has_google_sign_in, Some(false));
 
         std::fs::write(&file, r#"{"sandboxAll":tr"#).unwrap();
         let (settings, were_reset) = load_settings(&file);
         assert!(were_reset && settings.sandbox_all == cfg!(windows));
+        assert_eq!(settings.has_google_sign_in, None, "the user may have signed in");
         let (next, were_reset) = load_settings(&file);
         assert!(!were_reset && next.sandbox_all == settings.sandbox_all, "the next start");
         let is_backup = |name: &str| name.starts_with("settings.json.") && name.ends_with(".bak");
         assert!(std::fs::read_dir(&dir).unwrap().any(|entry| is_backup(&entry.unwrap().file_name().to_string_lossy())));
+
+        // As up to 2.3.1, where it was not noted.
+        std::fs::write(&file, r#"{"curseforgeApiKey":"","jvmArgs":"","memoryMb":4096}"#).unwrap();
+        let (old, were_reset) = load_settings(&file);
+        assert!(!were_reset && old.has_google_sign_in.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

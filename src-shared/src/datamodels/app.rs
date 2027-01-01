@@ -145,8 +145,9 @@ pub struct AppSettings {
     #[serde(default)]
     pub sync_provider: SyncProvider,
     /// Whether the user signed in to Google Drive, for when the sign-in cannot be read.
+    /// `None` if that is not known, as in settings from before it was noted.
     #[serde(default)]
-    pub google_signed_in: bool,
+    pub has_google_sign_in: Option<bool>,
     /// Empty unless a folder is set up as a storage.
     #[serde(default)]
     pub sync_folder: String,
@@ -174,7 +175,7 @@ impl Default for AppSettings {
             window_height: 0,
             last_played_instance_id: String::new(),
             sync_provider: SyncProvider::default(),
-            google_signed_in: false,
+            has_google_sign_in: Some(false),
             sync_folder: String::new(),
             sync_webdav: None,
             sync_all: false,

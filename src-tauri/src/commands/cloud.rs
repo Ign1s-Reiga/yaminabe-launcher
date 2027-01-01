@@ -144,7 +144,7 @@ pub async fn remove_storage(provider: SyncProvider, state: State<'_, AppState>) 
     let forget = || match provider {
         SyncProvider::GoogleDrive => {
             delete_one(REFRESH_ENTRY)?;
-            state.change_settings(|settings| settings.google_signed_in = false)
+            state.change_settings(|settings| settings.has_google_sign_in = Some(false))
         }
         SyncProvider::Folder => state.change_settings(|settings| settings.sync_folder.clear()),
         SyncProvider::WebDav => {
@@ -184,8 +184,8 @@ impl AppState {
         let refresh_token = read_optional(REFRESH_ENTRY)?
             .ok_or_else(|| Error::Auth("sign in to Google Drive first.".into()))?;
         // Here, as up to 2.3.1 it was not noted.
-        if !self.settings.read().unwrap().google_signed_in
-            && let Err(e) = self.change_settings(|settings| settings.google_signed_in = true)
+        if self.settings.read().unwrap().has_google_sign_in != Some(true)
+            && let Err(e) = self.change_settings(|settings| settings.has_google_sign_in = Some(true))
         {
             warn!("cannot note the sign-in to Google Drive: {e}");
         }
@@ -221,7 +221,7 @@ impl AppState {
         match provider {
             SyncProvider::GoogleDrive => {
                 GoogleClient::built_in().is_some()
-                    && read_optional(REFRESH_ENTRY).map_or(settings.google_signed_in, |token| token.is_some())
+                    && read_optional(REFRESH_ENTRY).map_or(settings.has_google_sign_in != Some(false), |token| token.is_some())
             }
             SyncProvider::Folder => !settings.sync_folder.is_empty(),
             SyncProvider::WebDav => settings.sync_webdav.is_some(),
