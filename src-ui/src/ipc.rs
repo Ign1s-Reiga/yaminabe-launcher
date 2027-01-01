@@ -37,6 +37,13 @@ pub async fn call_noargs<R: for<'de> serde::Deserialize<'de>>(cmd: &str) -> Resu
     call(cmd, NoArgs {}).await
 }
 
+/// Open a page in the user's browser.
+pub async fn open_url(url: String) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct UrlArgs { url: String }
+    call("plugin:opener|open_url", UrlArgs { url }).await
+}
+
 /// Calls `prevent_default()` on `ev` and returns the form's `FormData`, or
 /// `None` if the target is not an `HtmlFormElement` or `FormData` construction
 /// fails. Centralises the boilerplate every form submit handler needs.

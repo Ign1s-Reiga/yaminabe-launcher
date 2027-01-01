@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub const EVT_INSTANCE_LOG: &str = "instance-log";
 /// Carries the id of an instance whose game process has started.
 pub const EVT_PROCESS_STARTED: &str = "instance-process-started";
+/// Carries a [`PlayTime`], once a game has ended.
+pub const EVT_PLAYED: &str = "instance-played";
 /// Carries an [`InstallProgress`].
 pub const EVT_INSTALL_PROGRESS: &str = "instance-install-progress";
 /// Carries an [`MsLoginPrompt`].
@@ -76,6 +78,13 @@ impl LogLevel {
     pub fn parse(name: &str) -> Option<LogLevel> {
         LogLevel::ALL.into_iter().find(|level| level.as_str().eq_ignore_ascii_case(name))
     }
+}
+
+/// How long an instance was played in all, as [`EVT_PLAYED`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayTime {
+    pub instance_id: String,
+    pub play_ms: u64,
 }
 
 /// Install pipeline progress for a single instance creation.

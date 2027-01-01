@@ -33,6 +33,9 @@ pub struct InstanceMeta {
     /// has. Written at launch, so it also covers instances created before it.
     #[serde(default)]
     pub last_played: Option<i64>,
+    /// How many milliseconds its game ran in all. Left out while it is 0, as `sandbox` is.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub play_ms: u64,
     /// Left out unless it was changed: the sync compares this record, so a new field
     /// would read as a change of every instance.
     #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
@@ -43,6 +46,10 @@ pub struct InstanceMeta {
     /// The files of the mods that stay secret until the user asks for each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_mods: Vec<String>,
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
 }
 
 impl Default for InstanceMeta {
@@ -72,6 +79,7 @@ impl Default for InstanceMeta {
             window_height: 0,
             origin: DownloadSource::Manual,
             last_played: None,
+            play_ms: 0,
             sandbox: SandboxSettings::default(),
             players: Vec::new(),
             hidden_mods: Vec::new(),
@@ -162,6 +170,9 @@ pub struct AppSettings {
     /// Whether an instance's game is sandboxed that has no choice of its own.
     #[serde(default)]
     pub sandbox_all: bool,
+    /// Whether each game is recorded for the Statistics page.
+    #[serde(default)]
+    pub record_statistics: bool,
 }
 
 impl Default for AppSettings {
@@ -181,6 +192,7 @@ impl Default for AppSettings {
             sync_all: false,
             sync_excluded: Vec::new(),
             sandbox_all: false,
+            record_statistics: false,
         }
     }
 }

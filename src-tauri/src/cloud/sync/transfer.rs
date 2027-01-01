@@ -238,6 +238,9 @@ fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<InstanceMeta, Err
     meta.jre_path = own.jre_path.clone();
     meta.ram_mb = own.ram_mb;
     meta.last_played = meta.last_played.max(own.last_played);
+    // shortcut: play time of two computers that were not in step is not added up, keep one
+    // number for each computer if that matters.
+    meta.play_ms = meta.play_ms.max(own.play_ms);
     write_json(instance_meta_file(new), &meta)?;
     Ok(meta)
 }

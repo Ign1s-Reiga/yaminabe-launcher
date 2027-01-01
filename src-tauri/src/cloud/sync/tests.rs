@@ -317,15 +317,15 @@ async fn settings_of_one_computer_stay_there() {
     laptop.set_meta(|m| (m.ram_mb, m.jre_path) = (2048, "C:/laptop/java.exe".into()));
     laptop.write(".launcher/running-LAPTOP.json", "{}");
     // As by a launch that failed before the game.
-    laptop.set_meta(|m| m.last_played = Some(5));
+    laptop.set_meta(|m| (m.last_played, m.play_ms) = (Some(5), 50));
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
-    desktop.set_meta(|m| (m.description, m.last_played) = ("new".into(), Some(3)));
+    desktop.set_meta(|m| (m.description, m.last_played, m.play_ms) = ("new".into(), Some(3), 30));
     desktop.write(".launcher/modlist.json", "[]");
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     let meta = laptop.meta();
     assert_eq!((meta.description.as_str(), meta.ram_mb, meta.jre_path.as_str()), ("new", 2048, "C:/laptop/java.exe"));
-    assert_eq!(meta.last_played, Some(5), "the later one");
+    assert_eq!((meta.last_played, meta.play_ms), (Some(5), 50), "the later and the longer one");
     assert_eq!(laptop.read(".launcher/modlist.json").unwrap(), "[]");
     assert!(laptop.0.join(".launcher/running-LAPTOP.json").exists());
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);

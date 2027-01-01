@@ -1,5 +1,6 @@
 pub mod components;
 pub mod pages;
+mod play_time;
 pub mod app;
 pub mod ipc;
 pub mod accounts;

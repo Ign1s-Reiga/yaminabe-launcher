@@ -9,6 +9,8 @@ use crate::pages::{
     library::LibraryPage,
     search::SearchPage,
     settings::SettingsPage,
+    statistics::StatisticsPage,
+    privacy::PrivacyPage,
     instance_detail::InstanceDetailPage,
     play::PlayPage,
     yaminabe::{YaminabePage, announce_served},
@@ -31,7 +33,9 @@ use phosphor_leptos::{
 use yaminabe_launcher_shared::datamodels::{
     AppSettings, InstanceList, InstanceMeta, LaunchMode, ModProjectInfo, RoomStage, RoomView, SkippedInstance,
 };
-use yaminabe_launcher_shared::ipc::{LogLine, EVT_INSTALL_PROGRESS, EVT_INSTANCE_LOG, EVT_PROCESS_STARTED, EVT_ROOM};
+use yaminabe_launcher_shared::ipc::{
+    LogLine, PlayTime, EVT_INSTALL_PROGRESS, EVT_INSTANCE_LOG, EVT_PLAYED, EVT_PROCESS_STARTED, EVT_ROOM,
+};
 
 styled!(MainViewWrapper, div, {
     height: 100vh;
@@ -189,6 +193,14 @@ pub fn App() -> impl IntoView {
             });
         }
     });
+    ipc::on_event::<PlayTime, _>(EVT_PLAYED, move |played| {
+        // Untracked, as it would rebuild an open instance page and lose what is typed there.
+        instances.update_untracked(|list| {
+            if let Some(instance) = list.iter_mut().find(|i| i.id == played.instance_id) {
+                instance.play_ms = played.play_ms;
+            }
+        });
+    });
     ipc::on_event::<String, _>(EVT_PROCESS_STARTED, move |id| {
         running_registry.update(|list| {
             if let Some(r) = list.iter_mut().find(|r| r.id == id) {
@@ -213,6 +225,8 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("search") view=SearchPage />
                         <Route path=path!("yaminabe") view=YaminabePage />
                         <Route path=path!("settings") view=SettingsPage />
+                        <Route path=path!("settings/statistics") view=StatisticsPage />
+                        <Route path=path!("settings/privacy") view=PrivacyPage />
                     </Routes>
                 </MainView>
                 <MainViewNavbar>

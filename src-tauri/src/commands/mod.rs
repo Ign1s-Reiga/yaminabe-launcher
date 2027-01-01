@@ -7,6 +7,7 @@ pub mod launch;
 pub mod minecraft;
 pub mod modfile;
 pub mod settings;
+pub mod statistics;
 pub mod update;
 pub mod window;
 pub mod yaminabe;
