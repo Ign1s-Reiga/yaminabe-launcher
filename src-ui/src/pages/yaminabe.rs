@@ -302,7 +302,7 @@ fn Entrance(table: Table) -> impl IntoView {
                     "Open the Room"
                 </Button>
                 <p class=note_class()>
-                    "The others connect to this computer. Windows may ask whether the launcher may use the network."
+                    "The others connect to this computer, so Windows may ask once whether \"yaminabe-launcher\" may use the network. That is this launcher. Allow it, or the others cannot join."
                 </p>
             </div>
         </Show>
