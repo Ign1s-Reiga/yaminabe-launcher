@@ -59,21 +59,17 @@ fn client() -> Result<GoogleClient, Error> {
 
 /// The storages that are set up on this computer, and which one is in use.
 #[tauri::command(async)]
-pub fn get_sync_storages(state: State<'_, AppState>) -> Result<SyncStorages, Error> {
+pub fn get_sync_storages(state: State<'_, AppState>) -> SyncStorages {
     let settings = state.settings.read().unwrap().clone();
-    let mut set_up = Vec::new();
-    for provider in [SyncProvider::GoogleDrive, SyncProvider::Folder, SyncProvider::WebDav] {
-        if state.is_set_up(provider)? {
-            set_up.push(provider);
-        }
-    }
-    Ok(SyncStorages {
+    let all = [SyncProvider::GoogleDrive, SyncProvider::Folder, SyncProvider::WebDav];
+    let set_up: Vec<SyncProvider> = all.into_iter().filter(|provider| state.is_set_up(*provider)).collect();
+    SyncStorages {
         in_use: set_up.contains(&settings.sync_provider).then_some(settings.sync_provider),
         set_up,
         folder: settings.sync_folder,
         webdav: settings.sync_webdav.unwrap_or_default(),
         has_google: GoogleClient::built_in().is_some(),
-    })
+    }
 }
 
 /// Set up Google Drive by signing in to it in the user's browser. Returns whether that
@@ -125,7 +121,7 @@ pub async fn set_up_webdav(url: String, user: String, password: String, state: S
 /// Sync with another storage from now on. What is in the old one stays there.
 #[tauri::command]
 pub async fn use_storage(provider: SyncProvider, state: State<'_, AppState>) -> Result<(), Error> {
-    if !state.is_set_up(provider)? {
+    if !state.is_set_up(provider) {
         return Err(Error::Cloud("this storage is not set up.".into()));
     }
     state.leave_storage().await;
@@ -161,7 +157,7 @@ pub async fn check_storage(provider: SyncProvider, state: State<'_, AppState>) -
 
 /// Whether there is a storage that instances can sync with.
 #[tauri::command(async)]
-pub fn is_cloud_connected(state: State<'_, AppState>) -> Result<bool, Error> {
+pub fn is_cloud_connected(state: State<'_, AppState>) -> bool {
     state.is_connected()
 }
 
@@ -188,7 +184,8 @@ impl AppState {
             SyncProvider::Folder => Storage::Folder(LocalFolder::new(Path::new(&settings.sync_folder))),
             SyncProvider::WebDav => {
                 let server = settings.sync_webdav.ok_or_else(missing)?;
-                let password = read_optional(WEBDAV_ENTRY)?.ok_or_else(missing)?;
+                let password = read_optional(WEBDAV_ENTRY)?
+                    .ok_or_else(|| Error::Auth("the WebDAV server's password is missing. Set the server up again.".into()))?;
                 Storage::WebDav(WebDav::new(self.http_client.clone(), &server.url, server.user, password)?)
             }
         })
@@ -200,16 +197,19 @@ impl AppState {
         self.storage(provider)
     }
 
-    fn is_set_up(&self, provider: SyncProvider) -> Result<bool, Error> {
+    /// One whose sign-in or password cannot be read counts too, and its check says why.
+    fn is_set_up(&self, provider: SyncProvider) -> bool {
         let settings = self.settings.read().unwrap().clone();
-        Ok(match provider {
-            SyncProvider::GoogleDrive => GoogleClient::built_in().is_some() && read_optional(REFRESH_ENTRY)?.is_some(),
+        match provider {
+            SyncProvider::GoogleDrive => {
+                GoogleClient::built_in().is_some() && !matches!(read_optional(REFRESH_ENTRY), Ok(None))
+            }
             SyncProvider::Folder => !settings.sync_folder.is_empty(),
-            SyncProvider::WebDav => settings.sync_webdav.is_some() && read_optional(WEBDAV_ENTRY)?.is_some(),
-        })
+            SyncProvider::WebDav => settings.sync_webdav.is_some(),
+        }
     }
 
-    fn is_connected(&self) -> Result<bool, Error> {
+    fn is_connected(&self) -> bool {
         let provider = self.settings.read().unwrap().sync_provider;
         self.is_set_up(provider)
     }
@@ -222,7 +222,7 @@ impl AppState {
         secret: Option<(&str, &str)>,
         change: impl FnOnce(&mut AppSettings),
     ) -> Result<(), Error> {
-        let in_use = self.is_connected()?.then(|| self.settings.read().unwrap().sync_provider);
+        let in_use = self.is_connected().then(|| self.settings.read().unwrap().sync_provider);
         if in_use == Some(provider) {
             self.leave_storage().await;
         }
@@ -238,7 +238,7 @@ impl AppState {
     /// Whether the instance in `dir` is to be synced, and there is a storage for it.
     fn is_synced(&self, dir: &Path) -> Result<bool, Error> {
         let sync_all = self.settings.read().unwrap().sync_all;
-        Ok(SyncState::load(dir)?.is_enabled(sync_all) && self.is_connected()?)
+        Ok(SyncState::load(dir)?.is_enabled(sync_all) && self.is_connected())
     }
 
     /// Change the launcher's settings and save them.
@@ -624,7 +624,7 @@ fn ask_about_pack(dir: &Path, answers: &LaunchAnswers) -> Result<Option<LaunchQu
 /// The instances in the cloud, for the Library. Empty while there is no storage.
 #[tauri::command]
 pub async fn get_cloud_library(state: State<'_, AppState>) -> Result<CloudLibrary, Error> {
-    if !state.is_connected()? {
+    if !state.is_connected() {
         return Ok(CloudLibrary::default());
     }
     let storage = state.storage_in_use()?;
