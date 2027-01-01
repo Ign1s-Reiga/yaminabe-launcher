@@ -103,11 +103,12 @@ pub async fn connect_google_drive(app: AppHandle, state: State<'_, AppState>) ->
 /// Set up a folder as a storage, also on a network share.
 #[tauri::command]
 pub async fn set_up_sync_folder(path: String, state: State<'_, AppState>) -> Result<(), Error> {
+    let folder = LocalFolder::new(Path::new(&path));
     // It could else sync itself.
-    if Path::new(&path.to_lowercase()).starts_with(state.install_dir().to_lowercase()) {
+    if folder.is_in(&state.install_dir()) {
         return Err(Error::Invalid("choose a folder outside the Instance Root.".into()));
     }
-    let folder = Storage::Folder(LocalFolder::new(Path::new(&path)));
+    let folder = Storage::Folder(folder);
     answer_within(TRY_TIMEOUT, CloudFolder::open(&folder)).await?;
     state.set_up(SyncProvider::Folder, None, |settings| settings.sync_folder = path).await
 }

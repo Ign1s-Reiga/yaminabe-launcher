@@ -1149,6 +1149,17 @@ async fn another_storage_gets_a_copy_of_its_own() {
     assert_eq!(laptop.read("saves/World/level.dat").unwrap(), "day 1");
 }
 
+#[test]
+fn a_folder_in_the_instance_root_is_known() {
+    let is_in = |picked: &str, root: &str| LocalFolder::new(&PathBuf::from(picked)).is_in(root);
+    assert!(is_in("/games", "/Games"));
+    assert!(is_in("/games/cloud", "/games"));
+    // The launcher's own folder is the root.
+    assert!(is_in("/", "/Yaminabe Launcher"));
+    assert!(!is_in("/", "/games"));
+    assert!(!is_in("/games 2", "/games"));
+}
+
 #[tokio::test]
 async fn a_drive_that_is_not_there_is_not_made() {
     let place = place("gone");

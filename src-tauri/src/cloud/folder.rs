@@ -29,6 +29,11 @@ impl LocalFolder {
         LocalFolder { picked: picked.to_path_buf(), own }
     }
 
+    /// Whether the launcher's folder is `root` or in it.
+    pub fn is_in(&self, root: &str) -> bool {
+        Path::new(&self.own.to_string_lossy().to_lowercase()).starts_with(root.to_lowercase())
+    }
+
     pub async fn prepare(&self) -> Result<(), Error> {
         let (picked, own) = (self.picked.clone(), self.own.clone());
         blocking(move || {
