@@ -3,6 +3,20 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.4.0 — 2027-01-02
+
+- An instance's page shows how long it was played in all, counted from this version on.
+- New: Statistics. Switch it on in the settings to record each time you play. Its page shows
+  your play time by day, month and instance. The records stay on your computer.
+- The settings have an About section: updates, the privacy policy, the version, the license,
+  the source code, and where to report a problem.
+- The page that opens a yaminabe room says which name Windows shows when it asks about the
+  network.
+- Fixed: after an update from 2.3.2 or older, Google Drive could count as set up without a
+  sign-in if saved passwords could not be read.
+- Fixed: trying the deletion of an instance's copy again could fail because of files that
+  2.3.1 or older had left of another instance.
+
 ## 2.3.3 — 2027-01-02
 
 - Fixed: for up to 10 seconds after the storage was switched, a game could fail to start. It
