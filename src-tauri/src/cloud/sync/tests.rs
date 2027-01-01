@@ -1162,7 +1162,7 @@ async fn a_left_over_that_cannot_be_removed_is_in_nobodys_way() {
 
     // Up to 2.3.1 the name did not tell of which instance it is.
     let of_any = left("folder");
-    cloud.delete_instance("1", "DESKTOP").await.unwrap_err();
+    cloud.delete_instance("1", "DESKTOP").await.unwrap();
     drop(of_any);
     cloud.delete_instance("1", "DESKTOP").await.unwrap();
     assert!(!instances.join("deleting-1798091788713-0f3a9c21~folder").exists());
