@@ -3,6 +3,19 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.3.0 — 2027-01-01
+
+- New: Cloud Sync also works with a folder, such as one on a NAS, and with a WebDAV
+  server such as Nextcloud. Set up a storage in Settings → Cloud Sync. You can set up
+  several and choose which one is used.
+- New: the launcher comes with JVM arguments that help against stutter. If you left the
+  field empty, they are filled in. Arguments that you entered stay.
+- The Library shows every instance that is being installed, also from a modpack.
+- Fixed: in a yaminabe for Quilt, a mod that needs Quilted Fabric API could get Fabric
+  API instead.
+- Fixed: a game that took long to end after Stop could still count as crashed, which
+  showed all hidden mods.
+
 ## 2.2.4 — 2027-01-01
 
 - Fixed: a yaminabe for Quilt could hardly be drawn while Modrinth was down.
