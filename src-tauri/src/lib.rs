@@ -556,6 +556,11 @@ mod tests {
     fn settings_that_another_program_has_open_for_a_moment_are_not_reset() {
         use std::os::windows::fs::OpenOptionsExt;
         let file = std::env::temp_dir().join(format!("yaminabe-settings-open-{}.json", std::process::id()));
+        // As up to 2.2.4, where the JVM arguments were empty at first.
+        let old = AppSettings { jvm_args: " ".into(), ..AppSettings::default() };
+        crate::json::write_json(&file, &old).unwrap();
+        assert_eq!(load_settings(&file), (AppSettings::default(), false));
+
         let saved = AppSettings { sandbox_all: true, ..AppSettings::default() };
         crate::json::write_json(&file, &saved).unwrap();
         let held = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();

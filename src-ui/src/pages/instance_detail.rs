@@ -360,7 +360,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                         <Textarea
                             name="jvm_args"
                             default_value=saved.with_value(|meta| meta.jvm_args.clone())
-                            placeholder="-XX:+UseG1GC -XX:MaxGCPauseMillis=50"
+                            placeholder="Empty: as in the launcher's settings"
                         />
                     </SettingsProp>
                     <SettingsProp
