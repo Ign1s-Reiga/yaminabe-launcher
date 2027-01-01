@@ -90,7 +90,7 @@ fn enter(app: AppHandle, state: &AppState, room: Room) -> RoomView {
 async fn install(app: AppHandle, id: String, table: Table) {
     let Ok(busy) = app.state::<AppState>().claim_unchecked(&id, InstanceActivity::Upgrading) else { return };
     let name = table.recipe.name.clone();
-    let job = Job { app: &app, id: &id, name: &name, category: "" };
+    let job = Job { app: &app, id: &id, name: &name, category: "Yaminabe" };
     let installed = yaminabe::install(job, table, &app.state::<AppState>()).await;
     drop(busy);
     job.end(&installed);

@@ -717,11 +717,13 @@ pub async fn download_cloud_instance(
         let report = |step: &str| job.step(step);
         let transfer = Transfer { cloud: &cloud, dir: dir.path(), report: &report };
         let (mut manifest, InstanceMeta { category, origin, .. }) = transfer.find_new(&id).await?;
+        let job = Job { category: &category, ..job };
+        let report = |step: &str| job.step(step);
         let mut pack = PackState::Complete;
         if origin.is_managed() {
             // What the cloud holds comes over it below, so that is not downloaded twice.
             let task = PackTask { job, dir: dir.path(), keep: Keep { all: &manifest.instance.folders, present: &[] }, state: &state };
-            if let Err(e) = mod_repo::install_modpack_into(task, category, origin.clone()).await {
+            if let Err(e) = mod_repo::install_modpack_into(task, category.clone(), origin.clone()).await {
                 warn!("cannot install the modpack of '{name}', so its launch tries it again: {e}");
                 pack = PackState::Missing;
                 // The next try must not take what this one has written for the user's.
