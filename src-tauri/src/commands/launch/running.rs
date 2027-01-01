@@ -199,7 +199,7 @@ impl LastGame {
 }
 
 /// The name of the program that process `pid` runs, or `None` without such a process.
-pub(super) fn program_of(pid: u32) -> std::io::Result<Option<String>> {
+fn program_of(pid: u32) -> std::io::Result<Option<String>> {
     #[cfg(windows)]
     let output = {
         use std::os::windows::process::CommandExt;

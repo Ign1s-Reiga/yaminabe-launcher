@@ -63,9 +63,9 @@ use yaminabe_launcher_shared::error::{Error, InitializationError};
 pub enum InstanceActivity {
     /// A launch is in flight but its process hasn't spawned yet.
     Preparing,
-    /// A launch's process is running with this OS PID. `stopped` once the user asked
-    /// to end it.
-    Running { pid: u32, stopped: bool },
+    /// A launch's process is running with this OS PID. `stopped_at` is when the user
+    /// last asked to end it.
+    Running { pid: u32, stopped_at: Option<std::time::Instant> },
     /// A delete is removing the instance directory.
     Deleting,
     /// A partial edit — a manual mod add or remove (the Mods tab stays usable).
