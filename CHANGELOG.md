@@ -3,6 +3,17 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.3.2 — 2027-01-01
+
+- Fixed: if the storage was switched right before a game started, or a switch was refused,
+  other computers could miss a warning about this one.
+- Fixed: a file in the storage that could not be removed stopped the clean-up of all others,
+  and made the deletion of any instance's copy fail.
+- Fixed: Google Drive counted as set up without a sign-in if saved passwords could not be
+  read.
+- Fixed: on Linux and macOS, a game that saved for over 30 seconds after Stop was shown as
+  crashed.
+
 ## 2.3.1 — 2027-01-01
 
 - Fixed: an upload to a folder that was full could count as complete, with a cut-off file.
