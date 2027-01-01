@@ -776,8 +776,10 @@ pub async fn kill_instance(
         return Err(Error::NotExists(format!("running instance '{instance_id}'")));
     };
     kill_process_tree(pid).await?;
-    // It is ending, however long that takes. Not a game started since.
-    if let Some(InstanceActivity::Running { pid: now, stop }) = state.instance_activity.lock().unwrap().get_mut(&instance_id)
+    // It is ending, however long that takes. Elsewhere it was only asked to, and may go on.
+    // Not a game started since.
+    if cfg!(windows)
+        && let Some(InstanceActivity::Running { pid: now, stop }) = state.instance_activity.lock().unwrap().get_mut(&instance_id)
         && *now == pid
     {
         *stop = Stop::Worked;
