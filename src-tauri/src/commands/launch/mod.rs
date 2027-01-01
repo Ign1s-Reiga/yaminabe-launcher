@@ -38,6 +38,9 @@ use crate::install_task::load_manifest;
 /// stopped. One that goes on can still crash.
 const STOP_TAKES: Duration = Duration::from_secs(30);
 
+/// The exit code of a Java that was asked to end on Linux or macOS: 128 and SIGTERM's number.
+const ENDED_AS_ASKED: i32 = 143;
+
 /// Emit a progress line (`done: false`) to an instance's `instance-log` stream.
 pub fn emit_log(app: &AppHandle, instance_id: &str, line: impl Into<String>) {
     app.emit(EVT_INSTANCE_LOG, LogLine {
@@ -663,7 +666,7 @@ async fn spawn_and_drain(
     let exit_code = process.exit.await?;
     // Windows ends a stopped game with an exit code of its own.
     let stopped = match state.instance_activity.lock().unwrap().get(instance_id) {
-        Some(InstanceActivity::Running { stop, .. }) => was_stopped(*stop, Instant::now()),
+        Some(InstanceActivity::Running { stop, .. }) => was_stopped(*stop, Instant::now(), exit_code),
         _ => false,
     };
     if let Err(e) = remove_new_links(game_dir) {
@@ -702,10 +705,11 @@ async fn spawn_and_drain(
 }
 
 /// Whether a game that ended at `ended` was stopped by the user.
-fn was_stopped(stop: Stop, ended: Instant) -> bool {
+fn was_stopped(stop: Stop, ended: Instant, exit_code: i32) -> bool {
     match stop {
         Stop::No => false,
-        Stop::Asked(at) => ended.saturating_duration_since(at) < STOP_TAKES,
+        // Saving a large world can take longer.
+        Stop::Asked(at) => exit_code == ENDED_AS_ASKED || ended.saturating_duration_since(at) < STOP_TAKES,
         Stop::Worked => true,
     }
 }
@@ -816,16 +820,17 @@ pub async fn kill_process_tree(pid: u32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use yaminabe_launcher_shared::datamodels::ClientManifest;
-    use super::{build_launch_args, was_stopped, LaunchVars, Stop, STOP_TAKES};
+    use super::{build_launch_args, was_stopped, LaunchVars, Stop, ENDED_AS_ASKED, STOP_TAKES};
     use std::time::{Duration, Instant};
 
     #[test]
     fn a_game_that_goes_on_after_a_stop_can_still_crash() {
         let stop = Instant::now();
-        assert!(!was_stopped(Stop::No, stop));
-        assert!(was_stopped(Stop::Asked(stop), stop + Duration::from_secs(20)));
-        assert!(!was_stopped(Stop::Asked(stop), stop + STOP_TAKES));
-        assert!(was_stopped(Stop::Worked, stop + STOP_TAKES));
+        assert!(!was_stopped(Stop::No, stop, ENDED_AS_ASKED));
+        assert!(was_stopped(Stop::Asked(stop), stop + Duration::from_secs(20), 1));
+        assert!(!was_stopped(Stop::Asked(stop), stop + STOP_TAKES, 1));
+        assert!(was_stopped(Stop::Asked(stop), stop + STOP_TAKES, ENDED_AS_ASKED));
+        assert!(was_stopped(Stop::Worked, stop + STOP_TAKES, 1));
     }
 
     #[test]
