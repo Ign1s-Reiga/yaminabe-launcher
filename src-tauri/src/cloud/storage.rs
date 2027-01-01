@@ -11,6 +11,10 @@ use crate::commands::launch::now_ms;
 /// The folder that the launcher makes for itself where the user lets it.
 pub const OWN_FOLDER: &str = "Yaminabe Launcher";
 
+/// How the stored name of an unfinished upload begins, and that of a folder being deleted.
+const PART: &str = "part-";
+pub(super) const DELETING: &str = "deleting-";
+
 /// Where the cloud folder is kept. Files and folders have IDs, and two of them can have
 /// the same name.
 pub enum Storage {
@@ -100,6 +104,17 @@ impl Storage {
         each!(self, it => it.delete(id).await)
     }
 
+    /// Delete what broken uploads and deletions have left in a folder, which [`Self::list`]
+    /// does not show. No other computer may be uploading an archive to it.
+    pub async fn remove_left_overs(&self, folder: &str) -> Result<(), Error> {
+        match self {
+            // Google only shows an upload once it is whole.
+            Storage::Drive(_) => Ok(()),
+            Storage::Folder(it) => it.remove_left_overs(folder).await,
+            Storage::WebDav(it) => it.remove_left_overs(folder).await,
+        }
+    }
+
     /// The content of a small file, such as the registry.
     pub async fn read(&self, id: &str) -> Result<Vec<u8>, Error> {
         each!(self, it => it.read(id).await)
@@ -142,6 +157,17 @@ pub(super) fn name_in(stored: &str) -> Option<&str> {
     (is_stamp && !name.is_empty() && !name.contains(['/', '\\', ':'])).then_some(name)
 }
 
+/// Whether a stored file or folder is a left-over, for [`Storage::remove_left_overs`].
+pub(super) fn is_left_over(stored: &str) -> bool {
+    if stored.starts_with(DELETING) {
+        return true;
+    }
+    let Some(part) = stored.strip_prefix(PART) else { return false };
+    // Small files are also written while another computer uploads, but that takes no day.
+    let is_old = |time: i64| now_ms() - time > 24 * 60 * 60 * 1000;
+    part.ends_with(".tar.gz") || name_in(part).is_some() && part[..13].parse().is_ok_and(is_old)
+}
+
 /// The stored name of a new file or folder `name`.
 pub(super) fn stamped(name: &str) -> Result<String, Error> {
     stamped_at(now_ms(), name)
@@ -180,18 +206,17 @@ fn last_part(id: &str) -> &str {
     &id[path.rfind('/').map_or(0, |at| at + 1)..]
 }
 
-/// Where an upload is collected, and the ID it gets once it is whole. The same archive
-/// goes to the same place again, so that broken uploads do not pile up.
+/// Where an upload is collected, and the ID it gets once it is whole.
 pub(super) fn places(target: Target<'_>) -> Result<(String, String), Error> {
     Ok(match target {
         Target::New { folder, name } => {
             check_id(folder)?;
-            let part = format!("{folder}part-{}-{name}", crate::computer_name());
-            (part, format!("{folder}{}", stamped(name)?))
+            let stored = stamped(name)?;
+            (format!("{folder}{PART}{stored}"), format!("{folder}{stored}"))
         }
         Target::Replace(id) => {
             check_id(id)?;
-            (format!("{}part-{}", parent_of(id), stamped("replace")?), id.to_string())
+            (format!("{}{PART}{}", parent_of(id), stamped("replace")?), id.to_string())
         }
     })
 }
@@ -212,12 +237,22 @@ mod tests {
         for bad in ["..", "/", "C:/a", "saves", &format!("{folder}/../{file}"), &format!("{file}\\..\\..\\a"), &format!("{folder}//{file}")] {
             assert!(check_id(bad).is_err(), "{bad}");
         }
-        assert_eq!(name_in(&format!("part-PC-{file}")), None);
+        assert_eq!(name_in(&format!("{PART}{file}")), None);
     }
 
     #[test]
     fn a_new_folder_comes_after_the_others_of_its_name() {
         let ahead = CloudFile { id: format!("9000000000000-{:08x}~1/", 5), name: "1".into(), sha1: None };
         assert!(stamped_after("1", &[ahead]).unwrap().starts_with("9000000000001-"));
+    }
+    #[test]
+    fn only_what_nobody_writes_any_more_is_a_left_over() {
+        let old = "1798091788713-0f3a9c21~";
+        for left in ["part-PC-saves-7.tar.gz".into(), format!("part-{}", stamped("saves-7.tar.gz").unwrap()), format!("part-{old}replace"), format!("deleting-{old}folder")] {
+            assert!(is_left_over(&left), "{left}");
+        }
+        for kept in [format!("part-{}", stamped("replace").unwrap()), format!("{old}saves-7.tar.gz"), "part-of my notes.txt".into(), "my.tar.gz".into()] {
+            assert!(!is_left_over(&kept), "{kept}");
+        }
     }
 }

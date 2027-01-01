@@ -5,7 +5,9 @@ use log::warn;
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWriteExt};
 use yaminabe_launcher_shared::error::Error;
-use super::storage::{CloudFile, OWN_FOLDER, Target, check_id, name_in, parent_of, places, stamped, stamped_after};
+use super::storage::{
+    CloudFile, DELETING, OWN_FOLDER, Target, check_id, is_left_over, name_in, parent_of, places, stamped, stamped_after,
+};
 use super::sync::blocking;
 use crate::json::{remove_file, replace_file, retry_while_open};
 
@@ -80,15 +82,38 @@ impl LocalFolder {
         if !id.ends_with('/') {
             return blocking(move || Ok(remove_file(&path)?)).await;
         }
-        let old = self.own.join(format!("{}deleting-{}", parent_of(id), stamped("folder")?));
+        let old = self.own.join(format!("{}{DELETING}{}", parent_of(id), stamped("folder")?));
         blocking(move || {
             // In one step, so that nobody finds half of it.
             match replace_file(&path, &old) {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
                 renamed => renamed?,
             }
-            if let Err(e) = std::fs::remove_dir_all(&old) {
+            // Tried again by `remove_left_overs`.
+            if let Err(e) = retry_while_open(|| std::fs::remove_dir_all(&old)) {
                 warn!("cannot remove {}, which is not used any more: {e}", old.display());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn remove_left_overs(&self, folder: &str) -> Result<(), Error> {
+        let path = self.path(folder)?;
+        blocking(move || {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                if !entry.file_name().to_str().is_some_and(is_left_over) {
+                    continue;
+                }
+                let (path, is_dir) = (entry.path(), entry.file_type()?.is_dir());
+                let removed = if is_dir { retry_while_open(|| std::fs::remove_dir_all(&path)) } else { remove_file(&path) };
+                match removed {
+                    Err(e) if e.kind() != ErrorKind::NotFound => {
+                        return Err(Error::Cloud(format!("'{}' cannot be removed: {e}", path.display())));
+                    }
+                    _ => {}
+                }
             }
             Ok(())
         })

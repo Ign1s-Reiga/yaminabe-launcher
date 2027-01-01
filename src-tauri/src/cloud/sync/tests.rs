@@ -1098,8 +1098,15 @@ async fn syncs(test: &str, storage: Storage, place: &Computer) {
     let refused = cloud.locked("1", "DESKTOP", async { cloud.locked("1", "LAPTOP", async { Ok(()) }).await }).await;
     assert!(matches!(refused, Err(Error::Busy(_))), "{refused:?}");
 
-    // Only the last two revisions are left, and nothing of the uploads.
+    // Only the last two revisions are left, and nothing of the uploads, also of broken ones.
     let own = place.0.join(OWN_FOLDER);
+    let folder = own.join(cloud.instance_folder("1").await.unwrap());
+    fs::write(folder.join("part-LAPTOP-saves-2.tar.gz"), "cut off").unwrap();
+    fs::create_dir(folder.parent().unwrap().join("deleting-1798091788713-0f3a9c21~folder")).unwrap();
+    fs::write(folder.parent().unwrap().join("deleting-1798091788713-0f3a9c21~folder/saves"), "old").unwrap();
+    desktop.write("saves/World/region.mca", "day 6");
+    assert_eq!(desktop.sync(&storage).await, SyncOutcome::Uploaded);
+    assert_eq!(laptop.sync(&storage).await, SyncOutcome::Downloaded);
     let mut names = Vec::new();
     let mut folders = vec![own];
     while let Some(folder) = folders.pop() {

@@ -398,6 +398,14 @@ impl<'a> CloudFolder<'a> {
         Ok(())
     }
 
+    /// Delete what broken uploads and deletions have left, while the instance is locked.
+    pub async fn remove_left_overs(&self, id: &str) -> Result<(), Error> {
+        for folder in [self.storage.top(), &self.instances, &self.instance_folder(id).await?] {
+            self.storage.remove_left_overs(folder).await?;
+        }
+        Ok(())
+    }
+
     /// Delete all revisions of an instance for good, and leave a note for the other
     /// computers, which would upload it again. Fails while one of them uploads it.
     /// Another try finishes one that broke off.
@@ -409,7 +417,10 @@ impl<'a> CloudFolder<'a> {
         if newest_revision(&found).is_none() {
             // Also after a try that was complete, but whose answer was lost.
             let is_noted = found.iter().any(|f| f.name == DELETED_FILE);
-            return if is_noted { Ok(()) } else { Err(Error::Cloud("this instance is not there any more.".into())) };
+            if !is_noted {
+                return Err(Error::Cloud("this instance is not there any more.".into()));
+            }
+            return self.storage.remove_left_overs(&self.instances).await;
         }
         let delete = async {
             // First, so that no other computer finds it gone without the note. In a folder of
@@ -431,7 +442,8 @@ impl<'a> CloudFolder<'a> {
                     self.storage.delete(&other.id).await?;
                 }
             }
-            Ok(())
+            // The user is told if some of it is still there, and can try again.
+            self.storage.remove_left_overs(&self.instances).await
         };
         self.locked(id, computer, delete).await
     }
