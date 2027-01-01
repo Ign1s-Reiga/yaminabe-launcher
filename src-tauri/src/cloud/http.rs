@@ -88,6 +88,8 @@ async fn download_into<F: Future<Output = Result<Response, Error>>>(
             wait(pause, failures).await;
         }
     }
+    // `sync_all` alone drops the error of the last write.
+    file.flush().await?;
     file.sync_all().await?;
     Ok(())
 }

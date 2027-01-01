@@ -159,6 +159,8 @@ async fn copy(
     loop {
         let read = from.read(&mut part).await?;
         if read == 0 {
+            // `sync_all` alone drops the error of the last write, such as of a full drive.
+            to.flush().await?;
             to.sync_all().await?;
             return Ok(sha1.finalize().iter().map(|b| format!("{b:02x}")).collect());
         }
@@ -166,5 +168,23 @@ async fn copy(
         to.write_all(&part[..read]).await?;
         done += read as u64;
         progress(done);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::copy;
+
+    #[tokio::test]
+    async fn a_failed_last_write_is_an_error() {
+        let path = std::env::temp_dir().join(format!("yaminabe-last-write-{}", std::process::id()));
+        // Windows refuses a write to what another handle has locked, as it does on a full drive.
+        let locked = std::fs::File::create(&path).unwrap();
+        locked.lock().unwrap();
+        let mut file = tokio::fs::OpenOptions::new().write(true).open(&path).await.unwrap();
+        let copied = copy(&mut &b"a small file"[..], &mut file, |_| {}).await;
+        drop(locked);
+        std::fs::remove_file(&path).unwrap();
+        assert!(copied.is_err());
     }
 }
