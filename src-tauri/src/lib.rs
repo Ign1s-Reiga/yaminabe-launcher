@@ -41,6 +41,7 @@ use crate::commands::settings::{
     get_instance_subfolders, get_settings, open_instance_subfolder, pick_folder, pick_mod_files, pick_modpack_file,
     save_settings,
 };
+use crate::commands::statistics::{delete_play_sessions, get_play_sessions, set_record_statistics};
 use crate::commands::update::{
     PendingUpdate, check_for_update, checks_updates_on_launch, install_update,
 };
@@ -196,6 +197,7 @@ static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 static SETTINGS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static ACCOUNTS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static BOOKMARKS_PATH: OnceLock<PathBuf> = OnceLock::new();
+static PLAY_SESSIONS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static BIN_DIR: OnceLock<PathBuf> = OnceLock::new();
 static VERSIONS_DIR: OnceLock<PathBuf> = OnceLock::new();
 static ASSETS_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -264,6 +266,9 @@ impl Drop for TestAccountsFile {
 
 pub fn bookmarks_path() -> &'static PathBuf {
     BOOKMARKS_PATH.get().unwrap()
+}
+pub fn play_sessions_path() -> &'static PathBuf {
+    PLAY_SESSIONS_PATH.get().unwrap()
 }
 pub fn temp_dir() -> &'static PathBuf {
     TEMP_DIR.get().unwrap()
@@ -358,6 +363,7 @@ fn init_dirs(app: &tauri::App) -> Result<(), InitializationError> {
     SETTINGS_PATH.set(app_dir.join("settings.json"))?;
     ACCOUNTS_PATH.set(app_dir.join("accounts.json"))?;
     BOOKMARKS_PATH.set(app_dir.join("bookmarks.json"))?;
+    PLAY_SESSIONS_PATH.set(app_dir.join("play_sessions.json"))?;
     for p in [
         versions_dir(),
         libraries_dir(),
@@ -544,6 +550,9 @@ pub fn run() {
             get_bookmarks,
             add_bookmark,
             remove_bookmark,
+            set_record_statistics,
+            get_play_sessions,
+            delete_play_sessions,
             close_splashscreen,
         ])
         .run(tauri::generate_context!())

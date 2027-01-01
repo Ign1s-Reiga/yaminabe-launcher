@@ -65,6 +65,11 @@ It is also a full instance launcher. It is a desktop app powered by
   system file manager, or delete it with a confirmation step. Launching and
   deletion are mutually exclusive, so an instance can't be removed mid-launch.
 
+### Statistics
+- An instance's page shows how long it was played in all.
+- If you switch it on, the launcher also records each time you play. A page shows your play
+  time by day, month and instance. The records stay on your computer.
+
 ### Cloud Sync
 - Keep instances in sync between computers, before each launch and after the game.
   You choose the instances and their folders.
@@ -83,6 +88,11 @@ It is also a full instance launcher. It is a desktop app powered by
 ## Installation
 
 Work in progress...
+
+## Privacy
+
+The launcher has no server of its own and no tracking. See [PRIVACY.md](PRIVACY.md) for what
+it keeps on your computer and what it sends to which services.
 
 ## License
 

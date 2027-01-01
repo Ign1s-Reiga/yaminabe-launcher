@@ -82,8 +82,13 @@ fn hash_records(dir: &Path, with_mods: bool, with_sandbox_off: bool) -> Result<S
             let meta: InstanceMeta = read_json(instance_meta_file(dir))?;
             let add_off = with_sandbox_off && !meta.sandbox.enabled;
             let is_unset = meta.sandbox == SandboxSettings::default();
-            let mut json =
-                serde_json::to_string(&InstanceMeta { jre_path: String::new(), ram_mb: 0, last_played: None, ..meta })?;
+            let mut json = serde_json::to_string(&InstanceMeta {
+                jre_path: String::new(),
+                ram_mb: 0,
+                last_played: None,
+                play_ms: 0,
+                ..meta
+            })?;
             if add_off && is_unset {
                 json.insert_str(json.len() - 1, UNSET_IN_BETA_1);
             } else if add_off {

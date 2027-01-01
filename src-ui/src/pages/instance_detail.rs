@@ -13,6 +13,7 @@ use crate::signal_ext::VecSignalExt;
 use crate::components::settings::{SaveState, SettingsProp, SettingsSection};
 use crate::components::ui::{Button, ButtonSize, ButtonVariant, SelectInput, SliderInput, TabBar, Textarea, Toasts, input_class};
 use crate::ipc;
+use crate::play_time::play_time_text;
 use bamboo_css_macro::css;
 use leptos::control_flow::Show;
 use leptos::ev::SubmitEvent;
@@ -123,7 +124,10 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
     let header_bg = format!("background-color: {}", &instance.mod_loader.mod_loader_color());
     let instance_name = instance.name.clone();
     let category_label = if instance.category.is_empty() { "Default" } else { instance.category.as_str() };
-    let meta_text = format!("MC {}  ·  {}  ·  {}", instance.game_version, instance.mod_loader, category_label);
+    let mut meta_text = format!("MC {}  ·  {}  ·  {}", instance.game_version, instance.mod_loader, category_label);
+    if instance.play_ms > 0 {
+        meta_text.push_str(&format!("  ·  Played {}", play_time_text(instance.play_ms)));
+    }
 
     let instance_id = StoredValue::new(instance.id.clone());
     let instances_ctx = use_context::<RwSignal<Vec<InstanceMeta>>>().expect("instances context");

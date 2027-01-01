@@ -89,6 +89,8 @@ src-tauri/src/
 │   ├── minecraft.rs         # Mojang version-manifest-v2 fetch + cache
 │   ├── modfile.rs           # Bridge to mod_repo: search, files, install, download
 │   ├── settings.rs          # get/save AppSettings, pick_folder, subfolder helpers
+│   ├── statistics.rs        # Play time: an instance's total (instance.json) and, if switched on,
+│   │                        # each session (play_sessions.json)
 │   ├── yaminabe.rs          # Room commands: open, join, leave, settings, start; reveal_mods
 │   ├── window.rs            # Startup splash (public/splash.html): close_splashscreen
 │   │                        # shows the hidden main window once the frontend mounts;
@@ -128,6 +130,7 @@ src-ui/src/
 │                            # each one's sign-in state,
 │                            # shared by the navbar switcher and Settings
 ├── bookmarks.rs             # `Bookmarks`: the bookmarked modpacks + their IPC calls
+├── play_time.rs             # A play time in words
 ├── pages.rs / pages/
 │   ├── home.rs              # `/`
 │   ├── library.rs           # `/library` — instances (Cards / List layouts) + category
@@ -136,10 +139,13 @@ src-ui/src/
 │   ├── play.rs              # `/library/:id/play` — runs the launcher, shows logs
 │   ├── yaminabe.rs          # `/yaminabe` — open or join a room, its players and settings
 │   ├── search.rs            # `/search` — CurseForge modpack search
-│   └── settings.rs          # `/settings`
+│   ├── settings.rs          # `/settings`
+│   ├── statistics.rs        # `/settings/statistics` — play time by day, instance and session
+│   └── privacy.rs           # `/settings/privacy` — shows PRIVACY.md
 ├── components.rs / components/
 │   ├── ui.rs / ui/          # Atomic UI primitives (Button, IconButton, BadgeIconButton, Modal,
 │   │                        # Input, TabBar, Segmented, Skeletons)
+│   ├── about.rs             # Settings' About: privacy policy, version, license, links
 │   ├── account_switcher.rs  # Navbar's right-end account switcher (drop-up menu)
 │   ├── activity_dock.rs     # Bottom-right floating dock (collapsible) listing
 │   │                        # install jobs + running instances; also owns the
@@ -184,6 +190,7 @@ src-ui/src/
 │   ├── sandbox.rs           # Sandbox switches of all instances and of one, network level, own domains
 │   ├── pot.rs               # `Pot`: a yaminabe room's drawing, a piece for each mod thrown in
 │   ├── recipe_form.rs       # A yaminabe's settings: version, loader, filters
+│   ├── record_statistics.rs # Settings' switch for recording sessions, and the way to them
 │   ├── pagination.rs        # Numeric pager with first/last/current ± 1 visible,
 │   │                        # ellipsis gaps elsewhere
 │   └── settings.rs          # SettingsSection / SettingsProp / SaveState scaffolding

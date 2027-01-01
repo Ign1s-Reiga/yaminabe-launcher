@@ -1,3 +1,4 @@
+pub mod about;
 pub mod account_switcher;
 pub mod activity_dock;
 pub mod bookmark_toggle;
@@ -16,6 +17,7 @@ pub mod pagination;
 pub mod pot;
 pub mod project_search;
 pub mod recipe_form;
+pub mod record_statistics;
 pub mod sandbox;
 pub mod ui;
 pub mod settings;

@@ -6,9 +6,11 @@ use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary, AppSettings, DEFAULT_JVM_ARGS};
 
 use crate::accounts::{avatar_url, session_problem, Accounts};
+use crate::components::about::AboutProps;
 use crate::components::activity_dock::{InstallJob, RunningRegistry};
 use crate::components::cloud_sync::CloudSyncSection;
 use crate::components::modal::login_modal::LoginModal;
+use crate::components::record_statistics::RecordStatistics;
 use crate::components::sandbox::SandboxAllSwitch;
 use crate::components::settings::{SaveState, SettingsSection, SettingsProp};
 use crate::components::ui::*;
@@ -54,6 +56,7 @@ pub fn SettingsPage() -> impl IntoView {
             sync_all: false,
             sync_excluded: Vec::new(),
             sandbox_all: false,
+            record_statistics: false,
         };
         save_state.set(SaveState::Saving);
         leptos::task::spawn_local(async move {
@@ -170,8 +173,14 @@ pub fn SettingsPage() -> impl IntoView {
                 <SettingsSection id="accounts" heading="Accounts">
                     <AccountsSection />
                 </SettingsSection>
-                <SettingsSection id="updates" heading="Software Update">
-                    <SoftwareUpdateSection />
+                <SettingsSection id="statistics" heading="Statistics">
+                    {move || app_settings.get().map(|s| view! { <RecordStatistics saved=s.record_statistics /> })}
+                </SettingsSection>
+                <SettingsSection id="about" heading="About">
+                    <SettingsProp label="Software Update" hint="Installing an update restarts the launcher.">
+                        <SoftwareUpdate />
+                    </SettingsProp>
+                    <AboutProps />
                 </SettingsSection>
             </div>
 
@@ -182,7 +191,8 @@ pub fn SettingsPage() -> impl IntoView {
                 <SidebarLink attr:href="#cloud-sync">"Cloud Sync"</SidebarLink>
                 <SidebarLink attr:href="#api-keys">"API Keys"</SidebarLink>
                 <SidebarLink attr:href="#accounts">"Accounts"</SidebarLink>
-                <SidebarLink attr:href="#updates">"Software Update"</SidebarLink>
+                <SidebarLink attr:href="#statistics">"Statistics"</SidebarLink>
+                <SidebarLink attr:href="#about">"About"</SidebarLink>
             </Sidebar>
         </div>
     }
@@ -402,13 +412,13 @@ fn AccountsSection() -> impl IntoView {
     }
 }
 
-/// The running version and the way to a newer one: a check, then the release's
-/// notes and an install that restarts the launcher into it.
+/// The way to a newer version: a check, then the release's notes and an install
+/// that restarts the launcher into it.
 ///
 /// The install is held back while a game runs or a pack installs: the installer
 /// closes the launcher, which would cut either off part-way.
 #[component]
-fn SoftwareUpdateSection() -> impl IntoView {
+fn SoftwareUpdate() -> impl IntoView {
     let updates = use_context::<Updates>().expect("update state");
     let registry = use_context::<RunningRegistry>().expect("running registry");
     let jobs = use_context::<RwSignal<Vec<InstallJob>>>().expect("install jobs");
@@ -470,13 +480,9 @@ fn SoftwareUpdateSection() -> impl IntoView {
     });
     let check = Callback::new(move |_| leptos::task::spawn_local(updates.check()));
 
-    let intro = css! {
-        font-size: 0.8rem;
-        opacity: 0.55;
-        margin: 0 0 16px 0;
-    };
     let status_line = css! {
         font-size: 0.9rem;
+        padding-top: 9px;
         margin: 0 0 12px 0;
     };
     let notes_list = css! {
@@ -492,7 +498,6 @@ fn SoftwareUpdateSection() -> impl IntoView {
     };
 
     view! {
-        <p class=intro>{format!("Yaminabe Launcher {}", env!("CARGO_PKG_VERSION"))}</p>
         <p class=status_line>{status}</p>
         <Show when=has_notes fallback=|| ()>
             <ul class=notes_list>{notes}</ul>

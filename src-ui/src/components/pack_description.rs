@@ -1,15 +1,9 @@
 use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, web_sys, IntoView};
-use serde::Serialize;
 use wasm_bindgen::JsCast;
 
 use crate::ipc;
-
-#[derive(Serialize)]
-struct UrlArgs {
-    url: String,
-}
 
 /// What the page of an instance's modpack says on its site. `page` is HTML that the
 /// backend has made safe. Its links open in the browser.
@@ -22,7 +16,7 @@ pub fn PackDescription(page: LocalResource<Result<String, String>>) -> impl Into
         ev.prevent_default();
         let Some(url) = link.get_attribute("href") else { return };
         leptos::task::spawn_local(async move {
-            if let Err(e) = ipc::call::<_, ()>("plugin:opener|open_url", UrlArgs { url }).await {
+            if let Err(e) = ipc::open_url(url).await {
                 log::warn!("cannot open a link of the modpack's page: {e}");
             }
         });

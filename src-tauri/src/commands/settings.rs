@@ -110,6 +110,7 @@ pub fn save_settings(
         sync_all: current.sync_all,
         sync_excluded: current.sync_excluded.clone(),
         sandbox_all: current.sandbox_all,
+        record_statistics: current.record_statistics,
         ..settings
     };
     write_json(settings_path(), &settings)?;

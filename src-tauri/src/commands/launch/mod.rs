@@ -19,6 +19,7 @@ use crate::auth::session::{renew_session, save_renewal, Renewal};
 use crate::commands::cloud::sync_after_launch;
 use crate::commands::instance::instance_meta_file;
 use crate::commands::java::download_java_runtime;
+use crate::commands::statistics::{record_play, time_game};
 use crate::install_task::{ensure_game_and_loader, has_game_files};
 use crate::job::Job;
 use crate::sandbox::{Process, Sandbox, forget_links, remember_links, remove_new_links, spawn_unsandboxed};
@@ -665,7 +666,10 @@ async fn spawn_and_drain(
     let t1 = tokio::spawn(drain(process.stdout, false, emit_to(instance_id.to_string())));
     let t2 = tokio::spawn(drain(process.stderr, true, emit_to(instance_id.to_string())));
 
-    let exit_code = process.exit.await?;
+    let started = now_ms();
+    let (exit_code, played) = time_game(process.exit).await;
+    record_play(app, state, game_dir, started, played);
+    let exit_code = exit_code?;
     // Windows ends a stopped game with an exit code of its own.
     let stopped = match state.instance_activity.lock().unwrap().get(instance_id) {
         Some(InstanceActivity::Running { stop, .. }) => was_stopped(*stop, Instant::now(), exit_code),
