@@ -49,7 +49,7 @@ use crate::commands::yaminabe::{
     get_room, join_room, leave_room, open_room, retry_room, reveal_mods, set_room_mods, set_room_recipe, start_room,
 };
 use log::warn;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -140,8 +140,10 @@ pub struct AppState {
     /// Woken again and again while a launch waits for a sync to end.
     pub launch_waits: tokio::sync::Notify,
     /// The instances that the cloud says run on this computer, to take that
-    /// back also if their sync is switched off meanwhile.
-    pub marked_running: Mutex<HashSet<String>>,
+    /// back also if their sync is switched off meanwhile, and since when.
+    pub marked_running: Mutex<HashMap<String, std::time::Instant>>,
+    /// Write-locked while the storage is being left. No sync or launch can begin then.
+    pub storage_change: tokio::sync::RwLock<()>,
     /// Bookmarked modpacks, newest first. Backed by `bookmarks.json`.
     pub bookmarks: Mutex<Vec<ModProjectInfo>>,
     /// The yaminabe room that this launcher is in.
@@ -179,8 +181,14 @@ impl AppState {
 
     /// As [`Self::claim`], but whatever a sandboxed game left there, for deleting it.
     pub fn claim_unchecked(&self, id: &str, activity: InstanceActivity) -> Result<ActivityGuard, Error> {
-        ActivityGuard::claim(&self.instance_activity, id, activity)
-            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))
+        let uses_storage = matches!(activity, InstanceActivity::Syncing | InstanceActivity::Preparing);
+        let claimed = ActivityGuard::claim(&self.instance_activity, id, activity)
+            .ok_or_else(|| Error::Busy(format!("instance '{id}' is already busy")))?;
+        // Only now, as a change that begins later sees the claim.
+        if uses_storage && self.storage_change.try_read().is_err() {
+            return Err(Error::Busy("the storage of Cloud Sync is being changed. Try again in a moment".into()));
+        }
+        Ok(claimed)
     }
 }
 
@@ -441,6 +449,7 @@ pub fn run() {
                 google_sign_in_cancel: tokio::sync::Notify::new(),
                 launch_waits: tokio::sync::Notify::new(),
             marked_running: Mutex::default(),
+            storage_change: tokio::sync::RwLock::default(),
             room: Mutex::default(),
             entering_room: tokio::sync::Mutex::default(),
                 bookmarks: Mutex::new(load_bookmarks()),
