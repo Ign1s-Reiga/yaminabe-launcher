@@ -164,13 +164,13 @@ src-ui/src/
 │   │   ├── install_modpack_modal.rs  # CurseForge modpack install flow; any page
 │   │   │                             # opens it via `ModpackInstaller`
 │   │   ├── login_modal.rs   # Microsoft device-code login dialog
+│   │   ├── storage_modal.rs # Sets up a storage for Cloud Sync: kind, then its settings
 │   │   └── upgrade_modal.rs # CurseForge modpack upgrade flow
 │   ├── cloud_library.rs     # Library's Cloud view: instances only in the cloud, with their sync,
 │   │                        # and which local ones are there too
 │   ├── delete_cloud_copy.rs # Button + confirmation that deletes an instance from Google Drive
-│   ├── cloud_sync.rs        # Settings' Cloud Sync section: choice of the storage, folder and
-│   │                        # WebDAV, what syncs unless an instance chooses itself
-│   ├── google_drive.rs      # Its Google Drive part: sign-in, account and storage
+│   ├── cloud_sync.rs        # Settings' Cloud Sync section: the storages that are set up, which
+│   │                        # one is in use, what syncs unless an instance chooses itself
 │   ├── instance_icon.rs     # An instance's icon with a button to choose another picture
 │   ├── instance_sync.rs     # An instance's Cloud Sync: "Sync now" with which side to keep,
 │   │                        # and the settings: switch, folders

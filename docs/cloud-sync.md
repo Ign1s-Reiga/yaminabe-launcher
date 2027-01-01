@@ -9,7 +9,8 @@ tried and works, see the end, and can follow later.
 
 ## What the user sees
 
-- **Settings → Cloud Sync:** choose the storage: Google Drive with a sign-in, a folder or
+- **Settings → Cloud Sync:** a list of the storages that are set up, to select the one in
+  use. A button opens a dialog that sets one up: Google Drive with a sign-in, a folder or
   NAS, or a WebDAV server. And a switch to sync all instances, also new ones.
 - **Instance page:** a "Sync now" button left of the play button, while the instance
   is synced. If both sides have changed, a dialog asks which one to keep.
@@ -91,7 +92,8 @@ with these differences:
 
 All instances use one storage. Another one starts empty: each instance is uploaded there
 again, and if another computer was first, the launcher asks once which version to keep. The
-old copies stay. The launcher never switches by itself.
+old copies stay. Several storages can be set up. The first one is used at once, and after
+that only the user switches.
 
 ### registry.json
 

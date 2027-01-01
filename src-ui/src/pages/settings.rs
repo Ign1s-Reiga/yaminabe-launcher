@@ -47,7 +47,9 @@ pub fn SettingsPage() -> impl IntoView {
             window_height: get_u32("window_height"),
             // Not editable here: the backend keeps the saved ones.
             last_played_instance_id: String::new(),
-            sync_storage: Default::default(),
+            sync_provider: Default::default(),
+            sync_folder: String::new(),
+            sync_webdav: None,
             sync_all: false,
             sync_excluded: Vec::new(),
             sandbox_all: false,

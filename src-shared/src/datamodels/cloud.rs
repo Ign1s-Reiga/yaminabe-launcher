@@ -2,26 +2,34 @@ use super::app::RunningMarker;
 use super::minecraft::ModLoader;
 use serde::{Deserialize, Serialize};
 
-/// Where Cloud Sync keeps the instances of all computers. A password is never in here.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub enum SyncStorage {
-    /// The user has stopped using the last one.
-    Off,
-    /// Also before anybody has signed in.
+/// A kind of storage where Cloud Sync can keep the instances of all computers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SyncProvider {
     #[default]
     GoogleDrive,
     /// A folder on a drive or a network share.
-    Folder { path: String },
-    WebDav { url: String, user: String },
+    Folder,
+    WebDav,
 }
 
-/// Whether the user is signed in to Google Drive.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum GoogleDriveStatus {
-    /// This build has no OAuth client, so nobody can sign in.
-    Unavailable,
-    SignedOut,
-    SignedIn,
+/// A folder on a WebDAV server. Its password is only in the system's credential store.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WebDavServer {
+    pub url: String,
+    pub user: String,
+}
+
+/// The storages that are set up on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStorages {
+    pub set_up: Vec<SyncProvider>,
+    /// The one that the instances sync with.
+    pub in_use: Option<SyncProvider>,
+    pub folder: String,
+    pub webdav: WebDavServer,
+    /// Whether this build has the OAuth client that a Google sign-in needs.
+    pub has_google: bool,
 }
 
 /// The Google account behind a working sign-in, with its Drive's size in bytes.

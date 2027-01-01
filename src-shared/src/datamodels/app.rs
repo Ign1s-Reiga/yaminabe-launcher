@@ -1,4 +1,4 @@
-use super::cloud::SyncStorage;
+use super::cloud::{SyncProvider, WebDavServer};
 use super::minecraft::ModLoader;
 use super::project::DownloadSource;
 use super::sandbox::SandboxSettings;
@@ -129,8 +129,14 @@ pub struct AppSettings {
     pub window_height: u32,
     #[serde(default)]
     pub last_played_instance_id: String,
+    /// The storage that instances sync with, if it is set up.
     #[serde(default)]
-    pub sync_storage: SyncStorage,
+    pub sync_provider: SyncProvider,
+    /// Empty unless a folder is set up as a storage.
+    #[serde(default)]
+    pub sync_folder: String,
+    #[serde(default)]
+    pub sync_webdav: Option<WebDavServer>,
     /// Whether an instance is synced that has no choice of its own.
     #[serde(default)]
     pub sync_all: bool,
@@ -152,7 +158,9 @@ impl Default for AppSettings {
             window_width: 0,
             window_height: 0,
             last_played_instance_id: String::new(),
-            sync_storage: SyncStorage::default(),
+            sync_provider: SyncProvider::default(),
+            sync_folder: String::new(),
+            sync_webdav: None,
             sync_all: false,
             sync_excluded: Vec::new(),
             sandbox_all: false,
