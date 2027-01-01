@@ -3,6 +3,13 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.2.4 — 2027-01-01
+
+- Fixed: a yaminabe for Quilt could hardly be drawn while Modrinth was down.
+- Fixed: if a yaminabe cannot be drawn and a site is down, the message now names the site.
+- Fixed: a game that took a while to end after Stop could count as crashed, which showed
+  all hidden mods.
+
 ## 2.2.3 — 2027-01-01
 
 - Fixed: a copy that you deleted from Google Drive could come back from another computer
