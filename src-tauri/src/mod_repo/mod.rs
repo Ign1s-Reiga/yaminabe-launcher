@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::AppState;
@@ -148,8 +148,8 @@ pub async fn download_mods_of(
     Ok(entries)
 }
 
-/// Install the modpack version `source` as a new instance.
-pub async fn install_modpack(job: Job<'_>, category: String, source: DownloadSource, state: &AppState) -> Result<(), Error> {
+/// Install the modpack version `source` as a new instance, and return its folder.
+pub async fn install_modpack(job: Job<'_>, category: String, source: DownloadSource, state: &AppState) -> Result<PathBuf, Error> {
     match source {
         DownloadSource::CurseForge { .. } => CurseForge::install(job, category, source, state).await,
         DownloadSource::Modrinth { .. } => Modrinth::install(job, category, source, state).await,

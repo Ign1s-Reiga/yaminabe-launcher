@@ -62,15 +62,18 @@ pub async fn install_modpack(
 ) -> Result<(), Error> {
     let id = new_instance_id();
     let job = Job { app: &app_handle, id: &id, name: &instance_name, category: &category };
-    let result = mod_repo::install_modpack(job, category.clone(), source, &state).await;
-    // Before "Done", which refreshes the library, so the new card finds it.
-    // Cosmetic, so a pack whose icon fails still counts as installed.
-    if result.is_ok()
-        && let Some(url) = icon_url
-        && let Err(e) = save_instance_icon(&id, &url, &state).await
-    {
-        log::warn!("no icon for instance '{instance_name}': {e}");
+    let result = async {
+        let dir = mod_repo::install_modpack(job, category.clone(), source, &state).await?;
+        // Before "Done", which refreshes the library, so the new card finds it.
+        // Cosmetic, so a pack whose icon fails still counts as installed.
+        if let Some(url) = icon_url
+            && let Err(e) = save_instance_icon(&dir, &url, &state.http_client).await
+        {
+            log::warn!("no icon for instance '{instance_name}': {e}");
+        }
+        Ok(())
     }
+    .await;
     job.end(&result);
     result
 }

@@ -104,21 +104,22 @@ pub trait PackSite {
     /// and change nothing else.
     fn retry(task: &PackTask<'_>, source: DownloadSource) -> impl Future<Output = Result<(), Error>> + Send;
 
-    /// Install the version `source` as a new instance. If that fails, its folder
-    /// goes, so that it does not block another try under the same name.
+    /// Install the version `source` as a new instance and return its folder. If that
+    /// fails, the folder goes, so that it does not block another try under the same name.
     fn install(
         job: Job<'_>,
         category: String,
         source: DownloadSource,
         state: &AppState,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
+    ) -> impl Future<Output = Result<PathBuf, Error>> + Send {
         async move {
             let dir = create_instance_dir(&state.install_dir(), job.name)?;
             let task = PackTask { job, dir: dir.path(), keep: Keep::default(), state };
             let meta = Self::install_into(task, category, source).await?;
             write_json(instance_meta_file(dir.path()), &meta)?;
+            let path = dir.path().to_path_buf();
             dir.finish();
-            Ok(())
+            Ok(path)
         }
     }
 
