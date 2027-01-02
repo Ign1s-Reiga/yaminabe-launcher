@@ -1,5 +1,6 @@
 use crate::components::instance_icon::InstanceIconPicker;
 use crate::components::instance_sync::{InstanceSync, InstanceSyncSection, SyncNowButton};
+use crate::components::jvm_args_input::JvmArgsInput;
 use crate::components::mod_manager::ModManager;
 use crate::components::open_in_file_manager::OpenInFileManager;
 use crate::components::pack_backup::PackBackupSection;
@@ -361,8 +362,7 @@ fn InstanceDetailView(instance: InstanceMeta) -> impl IntoView {
                         label="JVM Arguments"
                         hint="Overrides global JVM flags for this instance."
                     >
-                        <Textarea
-                            name="jvm_args"
+                        <JvmArgsInput
                             default_value=saved.with_value(|meta| meta.jvm_args.clone())
                             placeholder="Empty: as in the launcher's settings"
                         />

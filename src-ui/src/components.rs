@@ -7,6 +7,7 @@ pub mod cloud_sync;
 pub mod delete_cloud_copy;
 pub mod instance_icon;
 pub mod instance_sync;
+pub mod jvm_args_input;
 pub mod log_viewer;
 pub mod mod_manager;
 pub mod modal;

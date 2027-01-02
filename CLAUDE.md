@@ -180,6 +180,7 @@ src-ui/src/
 │   ├── instance_icon.rs     # An instance's icon with a button to choose another picture
 │   ├── instance_sync.rs     # An instance's Cloud Sync: "Sync now" with which side to keep,
 │   │                        # and the settings: switch, folders
+│   ├── jvm_args_input.rs    # The "JVM Arguments" field: colours each argument by its kind
 │   ├── log_viewer.rs        # Dark sticky-tail log box used by `play.rs`. Tail mode
 │   │                        # only disengages on *upward* scrolls (downward events
 │   │                        # during log bursts are racey); text selection pauses
