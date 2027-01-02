@@ -515,8 +515,13 @@ impl InstanceSync<'_> {
             };
             let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
             self.mark_running(cloud, launches, limit).await;
-            let InstanceMeta { id, played, .. } = read_json(instance_meta_file(self.dir))?;
-            self.job.app.emit(EVT_PLAYED, PlayTime { instance_id: id, played }).ok();
+            // Only to show it, so no failure of the sync.
+            match read_json(instance_meta_file(self.dir)) {
+                Ok(InstanceMeta { id, played, .. }) => {
+                    self.job.app.emit(EVT_PLAYED, PlayTime { instance_id: id, played }).ok();
+                }
+                Err(e) => warn!("cannot show the play time of '{}': {e}", self.job.name),
+            }
         }
         if reported.load(Ordering::Relaxed) {
             self.end(&outcome);
