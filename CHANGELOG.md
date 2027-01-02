@@ -3,6 +3,13 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.4.1 — 2027-01-02
+
+- JVM arguments are colored by kind, in the settings and in those of an instance: memory,
+  `-XX:` options, `-D` properties and others. The field grows with its text.
+- Buttons in the About section have icons: check for updates, the privacy policy, the source
+  code and reporting a problem.
+
 ## 2.4.0 — 2027-01-02
 
 - An instance's page shows how long it was played in all, counted from this version on. With
