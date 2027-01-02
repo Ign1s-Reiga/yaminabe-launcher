@@ -671,9 +671,8 @@ async fn spawn_and_drain(
     let t1 = tokio::spawn(drain(process.stdout, false, emit_to(instance_id.to_string())));
     let t2 = tokio::spawn(drain(process.stderr, true, emit_to(instance_id.to_string())));
 
-    let started = now_ms();
     let (exit_code, played) = time_game(process.exit).await;
-    record_play(app, state, game_dir, started, played);
+    record_play(app, state, game_dir, played);
     let exit_code = exit_code?;
     // Windows ends a stopped game with an exit code of its own.
     let stopped = match state.instance_activity.lock().unwrap().get(instance_id) {
