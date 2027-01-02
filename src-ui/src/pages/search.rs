@@ -18,7 +18,7 @@ pub struct PendingInstall(pub RwSignal<Option<ModProjectInfo>>);
 pub fn SearchPage() -> impl IntoView {
     let installer = ModpackInstaller::new();
     let pending = use_context::<PendingInstall>().expect("pending install context");
-    let bookmarks = Bookmarks::load();
+    let bookmarks = expect_context::<Bookmarks>();
 
     // A pack picked on the Home page: open its dialog once, then clear it so a
     // later visit to Search does not reopen it.
