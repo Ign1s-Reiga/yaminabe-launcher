@@ -1,10 +1,16 @@
+use std::time::Duration;
+
 use log::{error, warn};
 use tauri::{AppHandle, Manager, Window, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use crate::AppState;
 
 /// The window shown from launch until the main one has its frontend mounted.
 const SPLASH_LABEL: &str = "splashscreen";
+
+/// How long the frontend may take to mount before the user is asked. Generous, as
+/// a debug build takes about 8 s even on a fast computer.
+const START_LIMIT: Duration = Duration::from_secs(30);
 
 /// Swap the splash screen for the main window. The frontend calls this once it
 /// has mounted, so the main window, hidden until then, is never seen blank.
@@ -31,6 +37,29 @@ pub fn close_splashscreen(app: AppHandle) {
     if let Some(text) = notice {
         app.dialog().message(text).title("Yaminabe Launcher").kind(MessageDialogKind::Warning).parent(&main).show(|_| {});
     }
+}
+
+/// Offer to quit while the splash screen stays up, as it does for good if the
+/// frontend fails to start. It has no close button of its own.
+pub fn watch_splashscreen(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(START_LIMIT);
+        let Some(splash) = app.get_webview_window(SPLASH_LABEL) else { return };
+        warn!("the frontend has not started after {} s", START_LIMIT.as_secs());
+        let quit = app
+            .dialog()
+            .message("The launcher is taking longer than usual to start. If waiting does not help, quit and start it again.")
+            .title("Yaminabe Launcher")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("Quit".to_string(), "Keep waiting".to_string()))
+            .parent(&splash)
+            .blocking_show();
+        // It may have started behind the message.
+        if quit && app.get_webview_window(SPLASH_LABEL).is_some() {
+            app.exit(0);
+            return;
+        }
+    });
 }
 
 /// Bring the main window forward when the launcher is started a second time.
