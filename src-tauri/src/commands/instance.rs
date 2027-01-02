@@ -623,14 +623,13 @@ fn icon_extension(url: &str) -> Option<String> {
     ICON_TYPES.iter().any(|(known, _)| *known == ext).then_some(ext)
 }
 
-/// Keep a copy of the modpack's icon at `url` in the instance's launcher
-/// directory, so its library card can show it without the network.
-pub async fn save_instance_icon(id: &str, url: &str, state: &State<'_, AppState>) -> Result<(), Error> {
+/// Keep a copy of the modpack's icon at `url` in the launcher directory of the
+/// instance in `dir`, so its library card can show it without the network.
+pub async fn save_instance_icon(dir: &Path, url: &str, client: &reqwest::Client) -> Result<(), Error> {
     let ext = icon_extension(url)
         .ok_or_else(|| Error::Unsupported(format!("icon type of {url}")))?;
-    let dir = state.instance_dir(id)?;
     let dest = dir.join(LAUNCHER_DIR).join(format!("icon.{ext}"));
-    download_resource(&state.http_client, url, "", dest).await
+    download_resource(client, url, "", dest).await
 }
 
 /// Let the user choose a picture as the instance's icon, and keep a copy of it. Returns it
