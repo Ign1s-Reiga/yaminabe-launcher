@@ -141,7 +141,7 @@ pub fn StatisticsPage() -> impl IntoView {
                 <div style="margin-top: 20px;"><DeleteButton asks=asks_delete /></div>
             }.into_any(),
             Some(Ok(list)) if list.is_empty() => view! {
-                <p class=hint>"Nothing is recorded yet. Play an instance, and it shows here once its game has ended."</p>
+                <p class=hint>"Nothing is recorded. While \"Record statistics\" is on in the settings, each game shows here once it has ended."</p>
             }.into_any(),
             Some(Ok(list)) => view! {
                 <Records sessions=list />
