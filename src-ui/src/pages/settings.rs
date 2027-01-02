@@ -9,6 +9,7 @@ use crate::accounts::{avatar_url, session_problem, Accounts};
 use crate::components::about::AboutProps;
 use crate::components::activity_dock::{InstallJob, RunningRegistry};
 use crate::components::cloud_sync::CloudSyncSection;
+use crate::components::jvm_args_input::JvmArgsInput;
 use crate::components::modal::login_modal::LoginModal;
 use crate::components::record_statistics::RecordStatistics;
 use crate::components::sandbox::SandboxAllSwitch;
@@ -114,9 +115,8 @@ pub fn SettingsPage() -> impl IntoView {
                                         label="JVM Arguments"
                                         hint="For all instances without their own. While these are the default, a Minecraft version that brings its own uses those. Clear the field and save to get the default back."
                                     >
-                                        <Textarea
+                                        <JvmArgsInput
                                             default_value=s.jvm_args
-                                            name="jvm_args"
                                             placeholder=DEFAULT_JVM_ARGS
                                         />
                                     </SettingsProp>

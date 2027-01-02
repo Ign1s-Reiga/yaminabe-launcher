@@ -10,6 +10,10 @@
 
     --success-color: rgb(49, 250, 49);
 
+    --jvm-memory-color: rgb(138 64 0);
+    --jvm-option-color: rgb(0 82 158);
+    --jvm-property-color: rgb(112 42 150);
+
     // TODO: Use spacing variables
     // TODO: modify color scheme from settings page
 }
@@ -25,6 +29,10 @@
 
 
         --success-color: rgb(14, 184, 14);
+
+        --jvm-memory-color: rgb(245 176 110);
+        --jvm-option-color: rgb(130 190 255);
+        --jvm-property-color: rgb(216 170 255);
     }
 }
 
