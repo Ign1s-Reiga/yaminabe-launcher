@@ -1,7 +1,7 @@
 use bamboo_css_macro::{css, styled};
 use leptos::prelude::*;
 use leptos::{component, IntoView, view};
-use phosphor_leptos::{Icon, IconWeight, CHECK_CIRCLE, PLUS, TRASH, WARNING};
+use phosphor_leptos::{Icon, IconWeight, ARROWS_CLOCKWISE, CHECK_CIRCLE, PLUS, TRASH, WARNING};
 use serde::Serialize;
 use yaminabe_launcher_shared::datamodels::{AccountSession, AccountSummary, AppSettings, DEFAULT_JVM_ARGS};
 
@@ -516,6 +516,7 @@ fn SoftwareUpdate() -> impl IntoView {
             None => view! {
                 <Button
                     variant=ButtonVariant::Secondary
+                    icon=ARROWS_CLOCKWISE
                     disabled=Signal::derive(move || state.with(UpdateState::is_busy))
                     on_click=check
                 >

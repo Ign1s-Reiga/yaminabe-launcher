@@ -91,6 +91,7 @@ impl ButtonSize {
 }
 
 /// Generic button. Use `variant` to select Primary / Secondary / Danger styling.
+/// `icon` stands left of the text.
 ///
 /// ```rust
 /// <Button variant=ButtonVariant::Primary on_click=Callback::new(move |_| do_thing())>
@@ -108,16 +109,24 @@ pub fn Button(
     #[prop(optional)] on_click: Option<Callback<web_sys::MouseEvent>>,
     #[prop(optional)] style: &'static str,
     #[prop(default = "button")] button_type: &'static str,
+    #[prop(optional)] icon: Option<IconData>,
     children: Children,
 ) -> impl IntoView {
+    let with_icon = css! {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    };
+
     view! {
         <button
             type=button_type
-            class=cx!(variant.class(), size.class())
+            class=cx!(variant.class(), size.class(), icon.map_or("", |_| with_icon))
             style=style
             prop:disabled=move || disabled.get()
             on:click=move |ev| { if let Some(cb) = on_click { cb.run(ev); } }
         >
+            {icon.map(|icon| view! { <Icon icon=icon size="18px" /> })}
             {children()}
         </button>
     }
