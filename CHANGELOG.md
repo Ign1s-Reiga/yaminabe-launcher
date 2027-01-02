@@ -5,7 +5,8 @@ each release is a `## <version> — <date>` heading followed by bullet points.
 
 ## 2.4.0 — 2027-01-02
 
-- An instance's page shows how long it was played in all, counted from this version on.
+- An instance's page shows how long it was played in all, counted from this version on. With
+  Cloud Sync that is the time on all your computers together.
 - New: Statistics. Switch it on in the settings to record each time you play. Its page shows
   your play time by day, month and instance. The records stay on your computer.
 - The settings have an About section: updates, the privacy policy, the version, the license,

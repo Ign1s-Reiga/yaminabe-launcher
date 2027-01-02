@@ -4,6 +4,7 @@ use super::project::DownloadSource;
 use super::sandbox::SandboxSettings;
 use super::yaminabe::Player;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,9 +34,10 @@ pub struct InstanceMeta {
     /// has. Written at launch, so it also covers instances created before it.
     #[serde(default)]
     pub last_played: Option<i64>,
-    /// How many milliseconds its game ran in all. Left out while it is 0, as `sandbox` is.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub play_ms: u64,
+    /// How many milliseconds its game ran on each computer, by the computer's name.
+    /// Left out while it is empty, as `sandbox` is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub played: BTreeMap<String, u64>,
     /// Left out unless it was changed: the sync compares this record, so a new field
     /// would read as a change of every instance.
     #[serde(default, skip_serializing_if = "SandboxSettings::is_default")]
@@ -48,8 +50,20 @@ pub struct InstanceMeta {
     pub hidden_mods: Vec<String>,
 }
 
-fn is_zero(number: &u64) -> bool {
-    *number == 0
+impl InstanceMeta {
+    /// How many milliseconds its game ran on all computers.
+    pub fn play_ms(&self) -> u64 {
+        self.played.values().fold(0, |sum, ms| sum.saturating_add(*ms))
+    }
+
+    /// Add what `played` knows of each computer. A computer's time only grows, so the
+    /// longer one is the newer one.
+    pub fn add_played(&mut self, played: &BTreeMap<String, u64>) {
+        for (computer, ms) in played {
+            let known = self.played.entry(computer.clone()).or_default();
+            *known = (*known).max(*ms);
+        }
+    }
 }
 
 impl Default for InstanceMeta {
@@ -79,7 +93,7 @@ impl Default for InstanceMeta {
             window_height: 0,
             origin: DownloadSource::Manual,
             last_played: None,
-            play_ms: 0,
+            played: BTreeMap::new(),
             sandbox: SandboxSettings::default(),
             players: Vec::new(),
             hidden_mods: Vec::new(),

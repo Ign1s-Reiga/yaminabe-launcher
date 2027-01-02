@@ -89,7 +89,7 @@ src-tauri/src/
 │   ├── minecraft.rs         # Mojang version-manifest-v2 fetch + cache
 │   ├── modfile.rs           # Bridge to mod_repo: search, files, install, download
 │   ├── settings.rs          # get/save AppSettings, pick_folder, subfolder helpers
-│   ├── statistics.rs        # Play time: an instance's total (instance.json) and, if switched on,
+│   ├── statistics.rs        # Play time: an instance's on each computer (instance.json) and, if switched on,
 │   │                        # each session (play_sessions.json)
 │   ├── yaminabe.rs          # Room commands: open, join, leave, settings, start; reveal_mods
 │   ├── window.rs            # Startup splash (public/splash.html): close_splashscreen

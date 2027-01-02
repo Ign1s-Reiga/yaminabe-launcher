@@ -86,7 +86,7 @@ fn hash_records(dir: &Path, with_mods: bool, with_sandbox_off: bool) -> Result<S
                 jre_path: String::new(),
                 ram_mb: 0,
                 last_played: None,
-                play_ms: 0,
+                played: Default::default(),
                 ..meta
             })?;
             if add_off && is_unset {

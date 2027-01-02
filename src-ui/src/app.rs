@@ -197,7 +197,7 @@ pub fn App() -> impl IntoView {
         // Untracked, as it would rebuild an open instance page and lose what is typed there.
         instances.update_untracked(|list| {
             if let Some(instance) = list.iter_mut().find(|i| i.id == played.instance_id) {
-                instance.play_ms = played.play_ms;
+                instance.played = played.played;
             }
         });
     });

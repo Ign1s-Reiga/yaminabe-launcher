@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 
 use log::warn;
 use tokio::sync::RwLockWriteGuard;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use yaminabe_launcher_shared::datamodels::{
     AppSettings, CloudInstance, CloudLibrary, DriveAccount, InstanceMeta, LaunchAnswers,
     LaunchQuestion, SyncChoice, SyncOutcome, SyncSettings, SyncProvider, SyncStorages, SyncedInstance, WebDavServer,
 };
 use yaminabe_launcher_shared::error::Error;
+use yaminabe_launcher_shared::ipc::{EVT_PLAYED, PlayTime};
 use crate::{ActivityGuard, AppState, InstanceActivity, settings_path};
 use crate::auth::store::{delete_one, read_one, write_one};
 use crate::cloud::drive::Drive;
@@ -514,6 +515,8 @@ impl InstanceSync<'_> {
             };
             let limit = if launching { LAUNCH_ANSWER_TIMEOUT } else { Duration::MAX };
             self.mark_running(cloud, launches, limit).await;
+            let InstanceMeta { id, played, .. } = read_json(instance_meta_file(self.dir))?;
+            self.job.app.emit(EVT_PLAYED, PlayTime { instance_id: id, played }).ok();
         }
         if reported.load(Ordering::Relaxed) {
             self.end(&outcome);
