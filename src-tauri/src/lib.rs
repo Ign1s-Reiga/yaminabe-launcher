@@ -45,7 +45,7 @@ use crate::commands::statistics::{delete_play_sessions, get_play_sessions, set_r
 use crate::commands::update::{
     PendingUpdate, check_for_update, checks_updates_on_launch, install_update,
 };
-use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher};
+use crate::commands::window::{close_splashscreen, on_window_event, show_running_launcher, watch_splashscreen};
 use crate::commands::yaminabe::{
     get_room, join_room, leave_room, open_room, retry_room, reveal_mods, set_room_mods, set_room_recipe, start_room,
 };
@@ -500,6 +500,7 @@ pub fn run() {
                     warn!("failed to fetch Minecraft version manifest: {e}");
                 }
             });
+            watch_splashscreen(app.handle().clone());
 
             Ok(())
         })
