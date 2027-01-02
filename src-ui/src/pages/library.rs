@@ -121,7 +121,7 @@ pub fn LibraryPage() -> impl IntoView {
 
     let view_mode = RwSignal::new(LibraryView::Instances);
     let cloud = CloudShelf::load(refresh);
-    let bookmarks = Bookmarks::load();
+    let bookmarks = expect_context::<Bookmarks>();
     // Kept here rather than in the list, so a trip to the instances and back
     // keeps the layout.
     let bookmark_layout = RwSignal::new(Layout::List);
@@ -487,10 +487,12 @@ fn BookmarkList(bookmarks: Bookmarks, layout: RwSignal<Layout>) -> impl IntoView
         <Show
             when=move || !bookmarks.is_empty()
             fallback=move || view! {
-                <div class=status_area>
-                    <Icon icon=BOOKMARK_SIMPLE size="40px" />
-                    "No bookmarks yet. Bookmark a modpack in the search results to keep it here."
-                </div>
+                <Show when=move || bookmarks.is_loaded()>
+                    <div class=status_area>
+                        <Icon icon=BOOKMARK_SIMPLE size="40px" />
+                        "No bookmarks yet. Bookmark a modpack in the search results to keep it here."
+                    </div>
+                </Show>
             }
         >
             <div class=toolbar>

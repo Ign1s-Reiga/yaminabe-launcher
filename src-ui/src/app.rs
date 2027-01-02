@@ -16,6 +16,7 @@ use crate::pages::{
     yaminabe::{YaminabePage, announce_served},
 };
 use crate::accounts::Accounts;
+use crate::bookmarks::Bookmarks;
 use crate::components::account_switcher::AccountSwitcher;
 use crate::components::ui::{ToastHost, Toasts};
 use crate::ipc;
@@ -105,6 +106,7 @@ pub fn App() -> impl IntoView {
     provide_context(instances);
     provide_context(refresh);
     Accounts::provide();
+    Bookmarks::provide();
 
     // Id of the most recently launched instance, seeded from persisted settings
     // and kept fresh by `PlayPage` on each launch. Drives the navbar's
