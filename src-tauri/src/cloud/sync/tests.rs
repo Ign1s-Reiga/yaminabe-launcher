@@ -311,21 +311,48 @@ async fn a_download_that_fails_changes_nothing() {
 }
 
 #[tokio::test]
+async fn play_time_of_all_computers_adds_up() {
+    let fake = FakeDrive::start().await;
+    let (desktop, laptop) = in_step("play-time", &fake).await;
+    let cloud = CloudFolder::open(&fake.drive).await.unwrap();
+    let share = async |computer: &Computer, name: &str| {
+        let transfer = Transfer { cloud: &cloud, dir: &computer.0, report: &|_| {} };
+        transfer.share_play_time(name).await.unwrap();
+        computer.meta().play_ms()
+    };
+    desktop.set_meta(|m| m.played = [("DESKTOP".into(), 30)].into());
+    laptop.set_meta(|m| m.played = [("LAPTOP".into(), 50)].into());
+    assert_eq!(share(&desktop, "DESKTOP").await, 30);
+    assert_eq!(share(&laptop, "LAPTOP").await, 80);
+    assert_eq!(share(&desktop, "DESKTOP").await, 80);
+    // Played again, also without a change of anything that is synced.
+    desktop.set_meta(|m| *m.played.get_mut("DESKTOP").unwrap() += 5);
+    assert_eq!(share(&desktop, "DESKTOP").await, 85);
+    assert_eq!(share(&laptop, "LAPTOP").await, 85);
+    let uploads = fake.uploads();
+    assert_eq!(share(&laptop, "LAPTOP").await, 85);
+    assert_eq!(fake.uploads(), uploads, "nothing new to tell");
+    for computer in [&desktop, &laptop] {
+        assert_eq!(computer.sync(&fake).await, SyncOutcome::UpToDate);
+    }
+}
+
+#[tokio::test]
 async fn settings_of_one_computer_stay_there() {
     let fake = FakeDrive::start().await;
     let (desktop, laptop) = in_step("own-settings", &fake).await;
     laptop.set_meta(|m| (m.ram_mb, m.jre_path) = (2048, "C:/laptop/java.exe".into()));
     laptop.write(".launcher/running-LAPTOP.json", "{}");
     // As by a launch that failed before the game.
-    laptop.set_meta(|m| (m.last_played, m.play_ms) = (Some(5), 50));
+    laptop.set_meta(|m| (m.last_played, m.played) = (Some(5), [("LAPTOP".into(), 50)].into()));
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);
-    desktop.set_meta(|m| (m.description, m.last_played, m.play_ms) = ("new".into(), Some(3), 30));
+    desktop.set_meta(|m| (m.description, m.last_played, m.played) = ("new".into(), Some(3), [("DESKTOP".into(), 30)].into()));
     desktop.write(".launcher/modlist.json", "[]");
     assert_eq!(desktop.sync(&fake).await, SyncOutcome::Uploaded);
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::Downloaded);
     let meta = laptop.meta();
     assert_eq!((meta.description.as_str(), meta.ram_mb, meta.jre_path.as_str()), ("new", 2048, "C:/laptop/java.exe"));
-    assert_eq!((meta.last_played, meta.play_ms), (Some(5), 50), "the later and the longer one");
+    assert_eq!((meta.last_played, meta.play_ms()), (Some(5), 80), "the later one, and both added up");
     assert_eq!(laptop.read(".launcher/modlist.json").unwrap(), "[]");
     assert!(laptop.0.join(".launcher/running-LAPTOP.json").exists());
     assert_eq!(laptop.sync(&fake).await, SyncOutcome::UpToDate);

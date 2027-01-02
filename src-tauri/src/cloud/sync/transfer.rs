@@ -197,6 +197,17 @@ impl Transfer<'_> {
         Ok(meta)
     }
 
+    /// Tell the cloud how long the instance was played on `computer`, and note here how long
+    /// on the others. No change of a revision, so that it never makes the user choose one.
+    pub(super) async fn share_play_time(&self, computer: &str) -> Result<(), Error> {
+        let file = instance_meta_file(self.dir);
+        let mut meta: InstanceMeta = read_json(&file)?;
+        let there = self.cloud.share_play_time(&meta.id, computer, meta.played.get(computer).copied()).await?;
+        let before = meta.played.clone();
+        meta.add_played(&there);
+        if meta.played != before { write_json(file, &meta) } else { Ok(()) }
+    }
+
     /// Put what `archive` holds into the staging folder's `new/`.
     async fn download_path(&self, archive: &ArchiveRef) -> Result<(), Error> {
         let staging = SwapFolders::of(self.dir).staging();
@@ -238,9 +249,7 @@ fn keep_own_settings(own: &InstanceMeta, new: &Path) -> Result<InstanceMeta, Err
     meta.jre_path = own.jre_path.clone();
     meta.ram_mb = own.ram_mb;
     meta.last_played = meta.last_played.max(own.last_played);
-    // shortcut: play time of two computers that were not in step is not added up, keep one
-    // number for each computer if that matters.
-    meta.play_ms = meta.play_ms.max(own.play_ms);
+    meta.add_played(&own.played);
     write_json(instance_meta_file(new), &meta)?;
     Ok(meta)
 }

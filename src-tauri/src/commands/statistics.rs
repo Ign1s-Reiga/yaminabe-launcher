@@ -49,7 +49,7 @@ pub fn record_play(app: &AppHandle, state: &AppState, instance_dir: &Path, start
     let added = add_play_time(&instance_meta_file(instance_dir), play_ms);
     drop(saving);
     let recorded = added.and_then(|meta| {
-        app.emit(EVT_PLAYED, PlayTime { instance_id: meta.id.clone(), play_ms: meta.play_ms }).ok();
+        app.emit(EVT_PLAYED, PlayTime { instance_id: meta.id.clone(), played: meta.played }).ok();
         if !state.settings.read().unwrap().record_statistics {
             return Ok(());
         }
@@ -63,7 +63,8 @@ pub fn record_play(app: &AppHandle, state: &AppState, instance_dir: &Path, start
 /// Read again here, as the instance's settings can be saved while the game runs.
 fn add_play_time(meta_file: &Path, play_ms: u64) -> Result<InstanceMeta, Error> {
     let mut meta: InstanceMeta = read_json(meta_file)?;
-    meta.play_ms = meta.play_ms.saturating_add(play_ms);
+    let here = meta.played.entry(crate::computer_name()).or_default();
+    *here = here.saturating_add(play_ms);
     write_json(meta_file, &meta)?;
     Ok(meta)
 }
@@ -123,7 +124,7 @@ mod tests {
         let (meta, sessions) = (dir.join("instance.json"), dir.join("play_sessions.json"));
         write_json(&meta, &InstanceMeta { id: "1".into(), ..Default::default() }).unwrap();
         add_play_time(&meta, 5).unwrap();
-        assert_eq!(add_play_time(&meta, 7).unwrap().play_ms, 12);
+        assert_eq!(add_play_time(&meta, 7).unwrap().play_ms(), 12);
 
         let session = |started| PlaySession { instance_id: "1".into(), name: "Pack".into(), started, play_ms: 5 };
         add_session(&sessions, session(1)).unwrap();

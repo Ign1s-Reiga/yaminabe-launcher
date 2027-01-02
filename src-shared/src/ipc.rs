@@ -80,11 +80,11 @@ impl LogLevel {
     }
 }
 
-/// How long an instance was played in all, as [`EVT_PLAYED`].
+/// How long an instance was played on each computer, as [`EVT_PLAYED`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayTime {
     pub instance_id: String,
-    pub play_ms: u64,
+    pub played: std::collections::BTreeMap<String, u64>,
 }
 
 /// Install pipeline progress for a single instance creation.

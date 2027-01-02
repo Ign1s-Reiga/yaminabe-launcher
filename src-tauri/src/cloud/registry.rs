@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::time::Duration;
 
@@ -129,6 +129,15 @@ fn lock_file(computer: &str) -> String {
 
 fn marker_of(computer: &str) -> RunningMarker {
     RunningMarker { computer: computer.to_string(), seen: now_ms(), pid: None, program: None }
+}
+
+/// How long an instance was played on one computer. Each has a file of its own, so that no
+/// two write the same one.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayedOn {
+    computer: String,
+    play_ms: u64,
 }
 
 /// The revision in a name such as `saves-7.tar.gz`.
@@ -496,6 +505,32 @@ impl<'a> CloudFolder<'a> {
             self.storage.delete(&file.id).await?;
         }
         Ok(())
+    }
+
+    /// Save that an instance was played for `play_ms` on `computer`, unless the cloud knows of
+    /// that or more, and return how long it was played on each computer before.
+    pub(super) async fn share_play_time(&self, id: &str, computer: &str, play_ms: Option<u64>) -> Result<BTreeMap<String, u64>, Error> {
+        let folder = self.instance_folder(id).await?;
+        let own_name = format!("played-{computer}.json");
+        let files = self.storage.list(&folder).await?;
+        let mut played = BTreeMap::new();
+        for file in files.iter().filter(|f| f.name.starts_with("played-")) {
+            match serde_json::from_slice::<PlayedOn>(&self.storage.read(&file.id).await?) {
+                Ok(on) => {
+                    let known = played.entry(on.computer).or_default();
+                    *known = on.play_ms.max(*known);
+                }
+                Err(e) => warn!("cannot read {} in the cloud: {e}", file.name),
+            }
+        }
+        if let Some(play_ms) = play_ms.filter(|ms| Some(ms) > played.get(computer)) {
+            let target = match files.iter().find(|f| f.name == own_name) {
+                Some(file) => Target::Replace(&file.id),
+                None => Target::New { folder: &folder, name: &own_name },
+            };
+            self.write(target, &PlayedOn { computer: computer.to_string(), play_ms }).await?;
+        }
+        Ok(played)
     }
 
     async fn read<T: DeserializeOwned + Versioned>(&self, id: &str) -> Result<T, Error> {
