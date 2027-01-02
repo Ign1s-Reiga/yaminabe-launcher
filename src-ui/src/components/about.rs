@@ -2,7 +2,7 @@ use bamboo_css_macro::css;
 use leptos::prelude::*;
 use leptos::{component, view, IntoView};
 use leptos_router::hooks::use_navigate;
-use phosphor_leptos::WARNING;
+use phosphor_leptos::{FILE_TEXT, GITHUB_LOGO, WARNING};
 
 use crate::components::settings::SettingsProp;
 use crate::components::ui::{Button, ButtonVariant, Toasts};
@@ -40,6 +40,7 @@ pub fn AboutProps() -> impl IntoView {
         >
             <Button
                 variant=ButtonVariant::Secondary
+                icon=FILE_TEXT
                 on_click=Callback::new(move |_| navigate("/settings/privacy", Default::default()))
             >
                 "Read the Privacy Policy"
@@ -51,9 +52,9 @@ pub fn AboutProps() -> impl IntoView {
         >
             <p class=version>{format!("Yaminabe Launcher {}", env!("CARGO_PKG_VERSION"))}</p>
             <div class=links>
-                <Button variant=ButtonVariant::Secondary on_click=open("")>"Source code"</Button>
+                <Button variant=ButtonVariant::Secondary icon=GITHUB_LOGO on_click=open("")>"Source code"</Button>
                 <Button variant=ButtonVariant::Secondary on_click=open("/blob/main/LICENSE")>"License"</Button>
-                <Button variant=ButtonVariant::Secondary on_click=open("/issues")>"Report a problem"</Button>
+                <Button variant=ButtonVariant::Secondary icon=GITHUB_LOGO on_click=open("/issues")>"Report a problem"</Button>
             </div>
         </SettingsProp>
     }
