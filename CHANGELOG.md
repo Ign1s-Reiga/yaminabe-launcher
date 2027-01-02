@@ -3,6 +3,15 @@
 Notable changes to Yaminabe Launcher. The launcher reads this file directly, so
 each release is a `## <version> — <date>` heading followed by bullet points.
 
+## 2.4.2 — 2027-01-02
+
+- The icon pinned to the taskbar no longer turns white after an update. If yours is white,
+  unpin it and pin it again once, after updating to this version.
+- If the launcher has not started after 30 seconds, it asks whether to quit or to wait.
+- Pressing a bookmark button twice quickly undoes the first press, and "No bookmarks yet" no
+  longer shows for a moment while your bookmarks load.
+- A modpack's icon is saved right into the instance that was just installed.
+
 ## 2.4.1 — 2027-01-02
 
 - JVM arguments are colored by kind, in the settings and in those of an instance: memory,
