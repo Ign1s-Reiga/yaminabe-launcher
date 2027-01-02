@@ -44,7 +44,11 @@ async fn count_ticks<T>(exit: impl Future<Output = T>, tick: Duration) -> (T, Du
 // shortcut: a game that outlives a crash of the launcher is not counted, save while it runs if that matters.
 pub fn record_play(app: &AppHandle, state: &AppState, instance_dir: &Path, started: i64, played: Duration) {
     let play_ms = played.as_millis() as u64;
-    let recorded = add_play_time(&instance_meta_file(instance_dir), play_ms).and_then(|meta| {
+    // Held as by a save of the instance's settings, so that neither undoes the other.
+    let saving = state.instance_activity.lock().unwrap();
+    let added = add_play_time(&instance_meta_file(instance_dir), play_ms);
+    drop(saving);
+    let recorded = added.and_then(|meta| {
         app.emit(EVT_PLAYED, PlayTime { instance_id: meta.id.clone(), play_ms: meta.play_ms }).ok();
         if !state.settings.read().unwrap().record_statistics {
             return Ok(());

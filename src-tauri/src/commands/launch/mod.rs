@@ -222,7 +222,12 @@ async fn run_launch(
     // knowing only which one was last. Placed past the account, version and
     // manifest checks, so a launch that never gets going does not claim to have
     // been played. Non-fatal: losing the ordering beats failing the launch.
-    if let Err(e) = stamp_last_played(&instance_meta_file(Path::new(&instance_location)), now_ms()) {
+    let stamped = {
+        // So that it cannot undo a save of the instance's settings.
+        let _saving = state.instance_activity.lock().unwrap();
+        stamp_last_played(&instance_meta_file(Path::new(&instance_location)), now_ms())
+    };
+    if let Err(e) = stamped {
         log::warn!("failed to record last_played for '{instance_id}': {e}");
     }
 
