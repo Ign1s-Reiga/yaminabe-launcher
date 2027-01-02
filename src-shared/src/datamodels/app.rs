@@ -34,8 +34,8 @@ pub struct InstanceMeta {
     /// has. Written at launch, so it also covers instances created before it.
     #[serde(default)]
     pub last_played: Option<i64>,
-    /// How many milliseconds its game ran on each computer, by the computer's name.
-    /// Left out while it is empty, as `sandbox` is.
+    /// How many milliseconds its game ran on each computer, by its name and the ID
+    /// that the launcher there gave itself. Left out while it is empty, as `sandbox` is.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub played: BTreeMap<String, u64>,
     /// Left out unless it was changed: the sync compares this record, so a new field

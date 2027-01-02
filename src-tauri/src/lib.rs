@@ -198,6 +198,7 @@ static SETTINGS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static ACCOUNTS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static BOOKMARKS_PATH: OnceLock<PathBuf> = OnceLock::new();
 static PLAY_SESSIONS_PATH: OnceLock<PathBuf> = OnceLock::new();
+static COMPUTER_ID: OnceLock<String> = OnceLock::new();
 static BIN_DIR: OnceLock<PathBuf> = OnceLock::new();
 static VERSIONS_DIR: OnceLock<PathBuf> = OnceLock::new();
 static ASSETS_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -304,6 +305,32 @@ pub fn computer_name() -> String {
         .unwrap_or_default()
 }
 
+/// Tells this computer's play time from that of the others, of which one may have the same
+/// name. Empty only in tests.
+pub fn computer_id() -> &'static str {
+    COMPUTER_ID.get().map(String::as_str).unwrap_or_default()
+}
+
+/// The ID in `file`, or a new one. One that cannot be read or saved only counts until the
+/// launcher quits. What was played under it still adds up.
+fn load_computer_id(file: &Path) -> Result<String, Error> {
+    let saved = json::retry_while_open(|| std::fs::read_to_string(file));
+    if let Ok(id) = &saved && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(id.clone());
+    }
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+    let id = format!("{:032x}", u128::from_le_bytes(random));
+    let saved = match saved {
+        Err(e) if !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData) => Err(e.into()),
+        _ => json::write_file(file, id.as_bytes()),
+    };
+    if let Err(e) = saved {
+        warn!("cannot keep this computer's ID in {}: {e}", file.display());
+    }
+    Ok(id)
+}
+
 /// The launcher's own log, under `.yaminabe/logs` beside the rest of its data.
 pub fn logs_dir() -> &'static PathBuf {
     LOGS_DIR.get().unwrap()
@@ -395,6 +422,10 @@ pub fn run() {
                 app.handle().plugin(log_plugin(false))?;
                 warn!("cannot write the log file in {}: {e}", logs_dir().display());
             }
+
+            // With the name, as the file may have been copied along to another computer.
+            let id = load_computer_id(&settings_path().with_file_name("computer_id"))?;
+            COMPUTER_ID.set(format!("{}-{id}", computer_name()))?;
 
             // Register the OS-native credential store as the keyring default
             // (DPAPI on Windows, Keychain on macOS, keyutils on Linux). A
@@ -561,7 +592,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_settings, on_one_line, AppSettings};
+    use super::{load_computer_id, load_settings, on_one_line, AppSettings};
+
+    #[test]
+    fn a_computer_keeps_its_id() {
+        let file = std::env::temp_dir().join(format!("yaminabe-computer-id-{}", std::process::id()));
+        std::fs::remove_file(&file).ok();
+        let id = load_computer_id(&file).unwrap();
+        assert_eq!((id.len(), &load_computer_id(&file).unwrap()), (32, &id));
+        std::fs::write(&file, "../cut off").unwrap();
+        let new = load_computer_id(&file).unwrap();
+        assert_ne!(new, id);
+        assert_eq!(load_computer_id(&file).unwrap(), new);
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn damaged_settings_are_kept_aside_and_do_not_drop_the_sandbox() {

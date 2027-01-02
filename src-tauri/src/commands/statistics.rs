@@ -63,7 +63,7 @@ pub fn record_play(app: &AppHandle, state: &AppState, instance_dir: &Path, start
 /// Read again here, as the instance's settings can be saved while the game runs.
 fn add_play_time(meta_file: &Path, play_ms: u64) -> Result<InstanceMeta, Error> {
     let mut meta: InstanceMeta = read_json(meta_file)?;
-    let here = meta.played.entry(crate::computer_name()).or_default();
+    let here = meta.played.entry(crate::computer_id().to_string()).or_default();
     *here = here.saturating_add(play_ms);
     write_json(meta_file, &meta)?;
     Ok(meta)

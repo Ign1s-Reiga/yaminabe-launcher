@@ -107,7 +107,7 @@ impl SyncRun<'_> {
             Ok(SyncOutcome::UpToDate | SyncOutcome::Uploaded) => !self.launching,
             _ => false,
         };
-        if shares && let Err(e) = self.in_time(self.transfer.share_play_time(&crate::computer_name())).await {
+        if shares && let Err(e) = self.in_time(self.transfer.share_play_time(crate::computer_id())).await {
             warn!("cannot share the play time of {}: {e}", self.transfer.dir.display());
         }
         outcome
@@ -260,7 +260,7 @@ impl Transfer<'_> {
     pub async fn download_new(&self, manifest: &Manifest, own: InstanceMeta, pack: PackState) -> Result<(), Error> {
         let state = SyncState { enabled: Some(true), pack, ..Default::default() };
         self.download(&Local { meta: own, state, current: Fingerprints::default() }, manifest).await?;
-        if let Err(e) = self.share_play_time(&crate::computer_name()).await {
+        if let Err(e) = self.share_play_time(crate::computer_id()).await {
             warn!("cannot get the play time of {}: {e}", self.dir.display());
         }
         // Only what the modpack had just brought, and nothing of the user. The instance

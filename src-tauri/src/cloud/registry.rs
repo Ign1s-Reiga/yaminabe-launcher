@@ -5,7 +5,7 @@ use std::time::Duration;
 use log::warn;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use yaminabe_launcher_shared::datamodels::{CloudInstance, RunningMarker};
+use yaminabe_launcher_shared::datamodels::{CloudInstance, InstanceMeta, RunningMarker};
 use yaminabe_launcher_shared::error::Error;
 use super::storage::{CloudFile, Storage, Target};
 use crate::commands::launch::now_ms;
@@ -129,15 +129,6 @@ fn lock_file(computer: &str) -> String {
 
 fn marker_of(computer: &str) -> RunningMarker {
     RunningMarker { computer: computer.to_string(), seen: now_ms(), pid: None, program: None }
-}
-
-/// How long an instance was played on one computer. Each has a file of its own, so that no
-/// two write the same one.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PlayedOn {
-    computer: String,
-    play_ms: u64,
 }
 
 /// The revision in a name such as `saves-7.tar.gz`.
@@ -507,30 +498,31 @@ impl<'a> CloudFolder<'a> {
         Ok(())
     }
 
-    /// Save that an instance was played for `play_ms` on `computer`, unless the cloud knows of
-    /// that or more, and return how long it was played on each computer before.
-    pub(super) async fn share_play_time(&self, id: &str, computer: &str, play_ms: Option<u64>) -> Result<BTreeMap<String, u64>, Error> {
+    /// Tell the cloud how long an instance was played on each computer, if that is news, and
+    /// return what it knew before. Each computer writes to a file of its own, so that no two
+    /// write the same one. It holds all that the computer knows, as only the longest time of
+    /// each counts, and an ID that could not be kept is only known there.
+    pub(super) async fn share_play_time(&self, id: &str, computer: &str, here: &BTreeMap<String, u64>) -> Result<BTreeMap<String, u64>, Error> {
         let folder = self.instance_folder(id).await?;
         let own_name = format!("played-{computer}.json");
         let files = self.storage.list(&folder).await?;
-        let mut played = BTreeMap::new();
+        let mut there = InstanceMeta::default();
         for file in files.iter().filter(|f| f.name.starts_with("played-")) {
-            match serde_json::from_slice::<PlayedOn>(&self.storage.read(&file.id).await?) {
-                Ok(on) => {
-                    let known = played.entry(on.computer).or_default();
-                    *known = on.play_ms.max(*known);
-                }
+            match serde_json::from_slice(&self.storage.read(&file.id).await?) {
+                Ok(played) => there.add_played(&played),
                 Err(e) => warn!("cannot read {} in the cloud: {e}", file.name),
             }
         }
-        if let Some(play_ms) = play_ms.filter(|ms| Some(ms) > played.get(computer)) {
+        let mut all = there.clone();
+        all.add_played(here);
+        if all.played != there.played {
             let target = match files.iter().find(|f| f.name == own_name) {
                 Some(file) => Target::Replace(&file.id),
                 None => Target::New { folder: &folder, name: &own_name },
             };
-            self.write(target, &PlayedOn { computer: computer.to_string(), play_ms }).await?;
+            self.write(target, &all.played).await?;
         }
-        Ok(played)
+        Ok(there.played)
     }
 
     async fn read<T: DeserializeOwned + Versioned>(&self, id: &str) -> Result<T, Error> {

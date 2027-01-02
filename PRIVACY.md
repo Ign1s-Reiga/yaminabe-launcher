@@ -36,8 +36,8 @@ address. Their own privacy policies apply.
 
 Cloud Sync is off until you set it up. It then keeps the instances that you choose in your
 own Google Drive, in a folder or on a WebDAV server. With them go their settings, how
-long they were played on each computer, and the names of the computers that play or upload
-them.
+long they were played on each computer, under its name and a random ID, and the names of
+the computers that play or upload them.
 
 In Google Drive the launcher can open only files that it made itself. It also reads your
 email address and how much space is used, to show them in the settings. Your data goes only

@@ -197,12 +197,13 @@ impl Transfer<'_> {
         Ok(meta)
     }
 
-    /// Tell the cloud how long the instance was played on `computer`, and note here how long
-    /// on the others. No change of a revision, so that it never makes the user choose one.
+    /// Tell the cloud how long the instance was played, and note here what it knows of other
+    /// computers. `computer` is the ID of this one. No change of a revision, so that it
+    /// never makes the user choose one.
     pub(super) async fn share_play_time(&self, computer: &str) -> Result<(), Error> {
         let file = instance_meta_file(self.dir);
         let mut meta: InstanceMeta = read_json(&file)?;
-        let there = self.cloud.share_play_time(&meta.id, computer, meta.played.get(computer).copied()).await?;
+        let there = self.cloud.share_play_time(&meta.id, computer, &meta.played).await?;
         let before = meta.played.clone();
         meta.add_played(&there);
         if meta.played != before { write_json(file, &meta) } else { Ok(()) }

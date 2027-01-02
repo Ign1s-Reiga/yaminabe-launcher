@@ -332,6 +332,10 @@ async fn play_time_of_all_computers_adds_up() {
     let uploads = fake.uploads();
     assert_eq!(share(&laptop, "LAPTOP").await, 85);
     assert_eq!(fake.uploads(), uploads, "nothing new to tell");
+    // Under an ID that could not be kept.
+    laptop.set_meta(|m| { m.played.insert("LAPTOP-lost".into(), 7); });
+    assert_eq!(share(&laptop, "LAPTOP").await, 92);
+    assert_eq!(share(&desktop, "DESKTOP").await, 92);
     for computer in [&desktop, &laptop] {
         assert_eq!(computer.sync(&fake).await, SyncOutcome::UpToDate);
     }
